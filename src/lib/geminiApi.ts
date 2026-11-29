@@ -4060,6 +4060,18 @@ async function transcribeViaFirestoreBridge(
   });
 }
 
+const DISALLOWED_TRANSCRIPT_SCRIPT_RE =
+  /[\u0A00-\u0A7F\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF\u0A80-\u0AFF\u0B00-\u0B7F\u0B80-\u0BFF\u0C00-\u0C7F\u0C80-\u0CFF\u0D00-\u0D7F\u0D80-\u0EFF\u0E00-\u0FFF\u1000-\u10FF\u1780-\u17FF\u0370-\u05FF\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF]/;
+
+/**
+ * Returns true if the transcript contains a disallowed script (such as Punjabi Gurmukhi/Shahmukhi,
+ * Urdu/Arabic, Gujarati, Tamil, etc.). Only English (Latin), Bengali (বাংলা), and Hindi (हिन्दी)
+ * are allowed for Buzz POS voice transcription.
+ */
+export function hasDisallowedTranscriptScript(text: string): boolean {
+  return DISALLOWED_TRANSCRIPT_SCRIPT_RE.test(String(text || ""));
+}
+
 export async function transcribeAudio(audioBlob: Blob): Promise<string> {
   // Convert Blob to base64 string safely in chunks
   const arrayBuffer = await audioBlob.arrayBuffer();
@@ -4098,8 +4110,12 @@ export async function transcribeAudio(audioBlob: Blob): Promise<string> {
         if (response.ok && contentType.includes("application/json")) {
           lastHttpFailureAt = 0;
           const data = await response.json();
-          if (data && typeof data.transcript === "string" && data.transcript.trim()) {
-            return data.transcript.trim();
+          const transcript = typeof data?.transcript === "string" ? data.transcript.trim() : "";
+          if (transcript) {
+            if (hasDisallowedTranscriptScript(transcript)) {
+              throw new Error("Rejected non-English/Bengali/Hindi transcript script");
+            }
+            return transcript;
           }
         }
         throw new Error(`HTTP transcribe status ${response.status}`);
@@ -4111,14 +4127,15 @@ export async function transcribeAudio(audioBlob: Blob): Promise<string> {
   );
 
   const bridgeTranscribePromise = transcribeViaFirestoreBridge(audioBase64, mimeType).then((t) => {
-    if (t && t.trim()) return t.trim();
-    throw new Error("Empty bridge transcript");
+    const clean = t ? t.trim() : "";
+    if (clean && !hasDisallowedTranscriptScript(clean)) return clean;
+    throw new Error("Empty or invalid bridge transcript");
   });
 
   try {
     return await Promise.any([httpTranscribePromise, bridgeTranscribePromise]);
   } catch {
-    throw new Error("Could not transcribe voice clip. Please tap the Gboard microphone on your keyboard or type your command.");
+    throw new Error("Could not transcribe voice clip in English, Bengali, or Hindi. Please try speaking again or type your command.");
   }
 }
 

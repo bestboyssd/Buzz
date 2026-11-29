@@ -441,6 +441,8 @@ export function BillReceiptModal({
     getPrinterState()
   );
   const [liveBill, setLiveBill] = useState<Bill>(selectedBill);
+  const liveBillRef = useRef<Bill>(selectedBill);
+  liveBillRef.current = liveBill;
   const [editingUdhaar, setEditingUdhaar] = useState(false);
   const [udhaarError, setUdhaarError] = useState('');
   const customerNameInputRef = useRef<HTMLInputElement | null>(null);
@@ -457,6 +459,7 @@ export function BillReceiptModal({
 
   useEffect(() => {
     setLiveBill(selectedBill);
+    liveBillRef.current = selectedBill;
     setCustomerName(
       selectedBill.customerName === 'Walk-in Customer' ? '' : selectedBill.customerName || ''
     );
@@ -557,9 +560,10 @@ export function BillReceiptModal({
       }
       triggerHaptic('success');
       setPrintStage('dispatched');
-      const sentDirect = await sendEscPosToConnectedPrinter(liveBill);
+      const currentBill = liveBillRef.current;
+      const sentDirect = await sendEscPosToConnectedPrinter(currentBill);
       if (!sentDirect) {
-        triggerIsolatedThermalPrint(liveBill);
+        triggerIsolatedThermalPrint(currentBill);
       }
     }, 550);
   };
@@ -576,9 +580,10 @@ export function BillReceiptModal({
     setPrintStage('formatting');
 
     // Trigger print / ESC-POS dispatch and replay formatting animation
-    const sentDirect = await sendEscPosToConnectedPrinter(liveBill);
+    const currentBill = liveBillRef.current;
+    const sentDirect = await sendEscPosToConnectedPrinter(currentBill);
     if (!sentDirect) {
-      triggerIsolatedThermalPrint(liveBill);
+      triggerIsolatedThermalPrint(currentBill);
     }
 
     if (timerRef.current) window.clearTimeout(timerRef.current);
@@ -851,11 +856,11 @@ export function BillReceiptModal({
                           SMART POS
                         </p>
                         <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                          #{shortId} · {formatDateToDMY(selectedBill.date)}
+                          #{shortId} · {formatDateToDMY(liveBill.date)}
                         </p>
                       </div>
                       <div className="space-y-1.5 mb-2.5">
-                        {(selectedBill.items || []).slice(0, 3).map((it, i) => (
+                        {(liveBill.items || []).slice(0, 3).map((it, i) => (
                           <div
                             key={i}
                             className="flex justify-between text-[11px] text-slate-700 dark:text-slate-300"
@@ -868,18 +873,18 @@ export function BillReceiptModal({
                             </span>
                           </div>
                         ))}
-                        {(selectedBill.items || []).length > 3 && (
+                        {(liveBill.items || []).length > 3 && (
                           <p className="text-[10px] text-slate-400">
-                            +{(selectedBill.items || []).length - 3} more items
+                            +{(liveBill.items || []).length - 3} more items
                           </p>
                         )}
                       </div>
                       <div className="border-t border-dashed border-slate-300 dark:border-slate-700 pt-2 flex justify-between items-baseline">
                         <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
-                          Total
+                          {liveBill.isUdhar ? 'Udhar Due' : 'Total Paid'}
                         </span>
                         <span className="text-sm font-extrabold text-indigo-600 dark:text-indigo-400">
-                          ₹{formatPrice(selectedBill.total)}
+                          ₹{formatPrice(liveBill.total)}
                         </span>
                       </div>
                     </motion.div>

@@ -1,32 +1,43 @@
-# Handover & Architecture Guide — Buzz POS (`v1.3.5`)
+# Handover & Architecture Guide — Buzz POS (`v1.3.8`)
 
 > [!WARNING]
 > ### 🛑 CRITICAL AGENT RULES — READ FIRST
 > 1. **DO NOT MODIFY THE UI UNSOLICITED**: Do not make visual adjustments, layout restructures, or cosmetic styling changes unless explicitly instructed by the user.
 > 2. **NO AUTHENTICATION BYPASSES**: Never add anonymous login fallbacks (`signInAnonymously`), fake admin accounts (`Demo Admin (Bypass)`), or unauthenticated database access in `Login.tsx`, `AuthContext.tsx`, or `firestore.rules`.
 > 3. **SINGLE UNIFIED DATABASE**: Always connect to the existing shared Cloud Firestore database (`ai-studio-remixbuzzv111-8ceddc6a-4499-4e60-a805-dedb47b5266b` in project `tidy-byte-g5xj8`). Never create or switch to a blank database.
-> 4. **GEMINI AI TRANSPORT POLICY**: All Gemini API calls (streaming chat, standard chat, voice synthesis/TTS, audio transcription, and multimodal media analysis) run on the server (`server.ts`) using `process.env.GEMINI_API_KEY` managed in AI Studio Secrets. Browser and native APK clients call `/api/gemini/*` and the real-time Firestore RPC bridge (`settings/ai_rpc_req_*`) via `src/lib/geminiApi.ts`—never call `generativelanguage.googleapis.com` directly from the client or store API keys in git, `vite.config.ts`, `localStorage`, or Firestore `settings/ai_bridge_config`.
+> 4. **GEMINI AI TRANSPORT POLICY**: All Gemini API calls (streaming chat, standard chat, voice synthesis/TTS, audio transcription, and multimodal media analysis) run on the server (`server.ts`) or the 24/7 Cloudflare Worker (`cloudflare-worker/buzz-ai.mjs`) using server-side `GEMINI_API_KEY` secrets. Browser and native APK clients call `/api/gemini/*` and the real-time Firestore RPC bridge (`settings/ai_rpc_req_*`) via `src/lib/geminiApi.ts`—never call `generativelanguage.googleapis.com` directly from the client or store API keys in git, `vite.config.ts`, `localStorage`, or Firestore `settings/ai_bridge_config`.
 > 5. **CONTEXT WINDOW MONITORING**: Always notify the user when your context window is getting close to full or if a context compaction occurs so they can migrate smoothly.
 > 6. **GITHUB REPO SYNC & APK RELEASE PROTOCOL**:
 >    * When the user says **`apk`**:
 >      1. Pull latest changes from the GitHub repo (`git pull origin main`).
 >      2. Build web assets (`npm run build`) and sync Capacitor (`npx cap sync android`).
 >      3. Build the Android APK (`cd android && ./gradlew assembleDebug` or release build).
->      4. Upload/publish the APK to GitHub Releases under tag `vX.Y.Z` (matching the version in `package.json` / `metadata.json`, e.g., `v1.3.5`) with only the `Buzz-vX.Y.Z.apk` asset (do not upload generic `Buzz.apk`).
+>      4. Upload/publish the APK to GitHub Releases under tag `vX.Y.Z` (matching the version in `package.json` / `metadata.json`, e.g., `v1.3.8`) with only the `Buzz-vX.Y.Z.apk` asset (do not upload generic `Buzz.apk`).
 >    * When the user says **`update`**:
 >      1. If any local files or app fixes were made, stage all changes (`git add .`).
 >      2. Commit with a clear message (`git commit -m "..."`).
 >      3. Push the updates to the GitHub repository (`git push origin main`).
+> 7. **MANDATORY ANTIGRAVITY CLOUDFLARE SERVER DIRECTIVE (`v1.3.8`)**:
+>    * **ONLY USE `gemini-3.5-flash-lite` (Gemini 3.5 Flash-Lite) ON THE CLOUDFLARE SERVER (`cloudflare-worker/buzz-ai.mjs`)**:
+>      * Antigravity MUST configure and deploy `cloudflare-worker/buzz-ai.mjs` to use **ONLY `gemini-3.5-flash-lite`** via the Google Gemini REST API (`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:...`) for **ALL** AI endpoints: `/api/gemini/chat`, `/api/gemini/chat-stream`, `/api/gemini/transcribe`, and `/api/gemini/analyze-media`.
+>      * **DO NOT use any other model** on Cloudflare — NO Llama (`@cf/meta/llama-*`), NO Gemma (`@cf/google/gemma-*`), NO Mistral, NO Whisper (`@cf/openai/whisper*`), and NO secondary Gemini fallback models. ONLY `gemini-3.5-flash-lite`.
+>      * Ensure the Cloudflare Worker secret `GEMINI_API_KEY` is set on the `buzz-ai` worker (`wrangler secret put GEMINI_API_KEY` or Cloudflare Worker Secrets) before deploying `cloudflare-worker/buzz-ai.mjs`, and verify `GET https://buzz-ai.dassusuman2009.workers.dev/api/health` returns `"version": "1.3.8"`, `"model": "gemini-3.5-flash-lite"`, and `"geminiConfigured": true`.
+>    * **STRICT ENGLISH, BENGALI & HINDI TRANSCRIPTION ONLY (NEVER PUNJABI)**:
+>      * Audio transcription (`/api/gemini/transcribe`) on both Cloudflare (`gemini-3.5-flash-lite`) and local `server.ts` MUST accept **ONLY English, Bengali (`বাংলা`), and Hindi (`हिन्दी`)** (plus mixed Banglish/Hinglish).
+>      * Keep the strict anti-Punjabi prompt AND the `hasDisallowedTranscriptScript()` script guard (blocks Gurmukhi `\u0A00-\u0A7F`, Shahmukhi/Urdu `\u0600-\u06FF`, and other non-EN/BN/HI scripts) + automatic Bengali/Hindi corrective retry so Bengali speech is **never** transcribed as Punjabi again.
 
 ---
 
 ## 📱 1. Application Overview & Tech Stack
-* **App Name**: Buzz (`Buzz - v1.3.5`)
+* **App Name**: Buzz (`Buzz - v1.3.8`)
 * **Android Package / Namespace**: `com.smartrooti.billing`
-* **Version**: `1.3.5` (`versionCode 135`, `versionName "1.3.5"`) synchronized across:
-  * `package.json` (`"version": "1.3.5"`)
-  * `android/app/build.gradle` (`versionCode 135`, `versionName "1.3.5"`)
-  * `src/lib/versionCheck.ts` (`getInitialBundledVersion()` resolves the highest semver between `package.json` and `metadata.json`, returning `"1.3.5"`)
+* **Version**: `1.3.8` (`versionCode 138`, `versionName "1.3.8"`) synchronized across:
+  * `package.json` (`"version": "1.3.8"`)
+  * `metadata.json` (`"name": "Buzz - v1.3.8"`)
+  * `index.html` (`<title>Buzz - v1.3.8</title>`)
+  * `android/app/build.gradle` (`versionCode 138`, `versionName "1.3.8"`)
+  * `cloudflare-worker/buzz-ai.mjs` (`version: "1.3.8"`)
+  * `src/lib/versionCheck.ts` (`getInitialBundledVersion()` resolves the highest semver between `package.json` and `metadata.json`, returning `"1.3.8"`)
   * `src/pages/Settings.tsx` (`getAppVersion()` resolves via `versionCheck.ts` / `package.json`)
 * **Core Tech Stack**:
   * **Frontend**: React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + `motion/react` + `lucide-react` + `recharts`.
@@ -133,10 +144,10 @@
 * **`src/lib/CartContext.tsx`**:
   * Manages active POS cart items, custom unit price overrides, discounts, hold-bill slots (`held_bills_v1`), and `MAX_BILL_AMOUNT = 10000` enforcement.
 * **`src/lib/geminiApi.ts`, `cloudflare-worker/buzz-ai.mjs` & `server.ts`**:
-  * **24/7 Production Mobile AI Backend (`cloudflare-worker/buzz-ai.mjs`)**: Deployed on Cloudflare Workers at `https://buzz-ai.dassusuman2009.workers.dev` (Account `004b1e645593363772bd49517a72bd63`, `dassusuman2009@gmail.com`, `$0/mo` free tier, zero credit card, zero cold starts, CORS `*`). Uses the Cloudflare Workers AI (`env.AI`) binding with automatic multi-model failover:
-    * **Text & Store Operations (`/api/gemini/chat`, `/api/gemini/chat-stream` SSE)**: `@cf/meta/llama-3.3-70b-instruct-fp8-fast` -> `@cf/google/gemma-4-26b-a4b-it` -> `@cf/meta/llama-3.1-8b-instruct-fp8`.
-    * **Vision & Media Analysis (`/api/gemini/analyze-media` + image attachments)**: `@cf/google/gemma-4-26b-a4b-it` -> `@cf/mistralai/mistral-small-3.1-24b-instruct` -> `@cf/meta/llama-3.2-11b-vision-instruct`.
-    * **Voice Transcription (`/api/gemini/transcribe`)**: `@cf/openai/whisper-large-v3-turbo` -> `@cf/openai/whisper` (English, Bengali/বাংলা, Banglish).
+  * **24/7 Production Mobile AI Backend (`cloudflare-worker/buzz-ai.mjs`)**: Deployed on Cloudflare Workers at `https://buzz-ai.dassusuman2009.workers.dev` (Account `004b1e645593363772bd49517a72bd63`, `dassusuman2009@gmail.com`, CORS `*`). **ANTIGRAVITY REQUIREMENT (`v1.3.8`)**: Must use **ONLY `gemini-3.5-flash-lite` (Gemini 3.5 Flash-Lite)** via Google Gemini REST API (`env.GEMINI_API_KEY` secret) — NO Cloudflare Workers AI Llama/Gemma/Mistral/Whisper models and NO fallback models:
+    * **Text & Store Operations (`/api/gemini/chat`, `/api/gemini/chat-stream` SSE)**: `gemini-3.5-flash-lite` ONLY.
+    * **Vision & Media Analysis (`/api/gemini/analyze-media` + image attachments)**: `gemini-3.5-flash-lite` ONLY.
+    * **Voice Transcription (`/api/gemini/transcribe`)**: `gemini-3.5-flash-lite` ONLY — strictly English, Bengali (`বাংলা`), and Hindi (`हिन्दी`) (plus Banglish/Hinglish), with Gurmukhi/Punjabi & disallowed-script rejection + corrective retry.
     * **Utility Routes**: `/api/health`, `/api/gemini/clear-chat`, `/api/avatar-proxy`.
   * **Local / AI Studio Preview Server (`server.ts`)**: When running inside AI Studio Preview or locally (`npm start` via `tsx server.ts`), `server.ts` executes Gemini API requests via `@google/genai` (`process.env.GEMINI_API_KEY`) and listens to the Firestore RPC bridge (`settings/ai_rpc_req_*`).
   * **Client Routing (`src/lib/geminiApi.ts`)**: `CLOUDFLARE_EDGE_AI_URL` (`https://buzz-ai.dassusuman2009.workers.dev`) is the built-in 24/7 default for native Android APKs (and web fallback). `isCookieGatedAiStudioUrl()` prevents native Capacitor WebView from calling cookie-gated `ais-dev-*.run.app` URLs (which return an HTML `"Cookie check"` page). Custom server URLs can still override via `Settings -> Buzz AI Engine` (`localStorage.buzz_api_server_url`).
@@ -216,15 +227,15 @@
      * **Live URL**: `https://buzz-ai.dassusuman2009.workers.dev`
      * **Worker Script Name**: `buzz-ai` (source tracked in `cloudflare-worker/buzz-ai.mjs`)
      * **Cloudflare Account**: `Dassusuman2009@gmail.com's Account` (Account ID: `004b1e645593363772bd49517a72bd63`, subdomain `dassusuman2009.workers.dev`)
-     * **Binding**: `{ "type": "ai", "name": "AI" }` (Cloudflare Workers AI), `compatibility_date: "2026-11-17"`, `observability: { enabled: true, traces: { enabled: true } }`
+     * **Secret & Bindings (ANTIGRAVITY)**: Set `GEMINI_API_KEY` as a Worker secret on `buzz-ai` (`wrangler secret put GEMINI_API_KEY`). Use **ONLY `gemini-3.5-flash-lite`** for chat, streaming, vision, and audio transcription (do NOT use `env.AI` / Llama / Gemma / Whisper). Keep `BUZZ_EVENTS_KV` binding and `30 19 * * *` cron trigger.
    * **How Requests Flow on Phone (`src/lib/geminiApi.ts`)**:
      1. `getApiBaseUrl()` resolves custom override (`localStorage.buzz_api_server_url`) -> non-cookie-gated `cachedBridgeServerUrl` -> default `CLOUDFLARE_EDGE_AI_URL` (`https://buzz-ai.dassusuman2009.workers.dev`).
      2. `isCookieGatedAiStudioUrl()` filters out `ais-dev-*.run.app` from native direct HTTP calls so mobile never parses an HTML cookie page as JSON.
      3. `askGeminiAssistantStream()` opens SSE streaming against `/api/gemini/chat-stream` (racing `/api/gemini/chat` and Firestore RPC bridge), receives live token chunks (`data: {"chunk":"..."}`) and final structured `action` payload (`data: {"done":true,"fullText":"...","action":{...}}`).
      4. `parseAssistantOutput()` in `buzz-ai.mjs` extracts valid POS action JSON from ` ```action `, ` ```json `, or bare ` ``` ` blocks and strips raw JSON out of the visible `reply`. `geminiApi.ts` also strips fenced action JSON mid-stream so raw JSON never flashes on screen.
-     5. Voice clips (`POST /api/gemini/transcribe`) run `@cf/openai/whisper-large-v3-turbo` (fallback `@cf/openai/whisper`) with a `15s` timeout; image attachments run Gemma 4 / Mistral Small 3.1 / Llama 3.2 Vision; TTS on Android uses zero-latency native `AndroidExporter.speakText`.
+     5. Voice clips (`POST /api/gemini/transcribe`) run **ONLY `gemini-3.5-flash-lite`** with strict **English, Bengali (`বাংলা`), and Hindi (`हिन्दी`)** rules plus `hasDisallowedTranscriptScript()` blocking Punjabi (Gurmukhi/Shahmukhi) and retrying automatically; image attachments also run **ONLY `gemini-3.5-flash-lite`**; TTS on Android uses zero-latency native `AndroidExporter.speakText`.
      6. `Settings.tsx` (`testAiConnection`) checks JSON `/api/health` against `CLOUDFLARE_EDGE_AI_URL` and confirms `"Connected! 24/7 Cloudflare Edge AI is online."`.
-   * **How to Update / Redeploy the Worker**: Edit `cloudflare-worker/buzz-ai.mjs` and upload via the Cloudflare MCP plugin (`PUT /accounts/004b1e645593363772bd49517a72bd63/workers/scripts/buzz-ai` with multipart `metadata` + `worker.js` and `bindings: [{ type: "ai", name: "AI" }]`), then verify with `GET https://buzz-ai.dassusuman2009.workers.dev/api/health`.
+   * **How Antigravity Must Update / Redeploy the Worker (`v1.3.8`)**: Ensure secret `GEMINI_API_KEY` is configured on `buzz-ai`, upload `cloudflare-worker/buzz-ai.mjs` to `buzz-ai` (Account `004b1e645593363772bd49517a72bd63`), and verify `GET https://buzz-ai.dassusuman2009.workers.dev/api/health` shows `"version": "1.3.8"`, `"model": "gemini-3.5-flash-lite"`, and `"geminiConfigured": true`.
 10. **Profile Image Stability, Zero-Flash Instant Login Avatar & Cross-UID Synchronization (`AuthContext.tsx`, `ProfileMenu.tsx`, `Account.tsx`, `Admin.tsx`, `server.ts`)**:
     * **Why the 3-Second Old Photo Flash Happened Previously & How It Is Fixed**:
       * Because custom profile photos are compressed base64 `data:image/jpeg;base64,...` strings (~15 KB), Firebase Auth's `updateProfile()` rejects them (`isPhotoTooLong > 1500`), leaving `currentUser.photoURL` and `providerData[0].photoURL` permanently stuck on the user's old Google OAuth URL (`https://lh3.googleusercontent.com/...`).
@@ -244,13 +255,13 @@
 
 ---
 
-## 🚀 5. Cloudflare 24/7 Edge Server Expansion — Implemented & Live (`v1.3.6`)
+## 🚀 5. Cloudflare 24/7 Edge Server Expansion — Implemented & Live (`v1.3.8`)
 
 > [!NOTE]
-> **Status — ALL Priority 1 & Priority 2 Features Implemented & Deployed Live (`v1.3.6`, $0/mo Free Tier, Zero Credit Card)**:
+> **Status — `v1.3.8` Antigravity Action Required (Single Model `gemini-3.5-flash-lite` + EN/BN/HI Transcription)**:
 > * **Worker URL**: `https://buzz-ai.dassusuman2009.workers.dev` (Script: `buzz-ai`, source in `cloudflare-worker/buzz-ai.mjs`)
-> * **Cloudflare Bindings**:
->   * `AI` — Cloudflare Workers AI (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`, Gemma 4, Whisper v3 Turbo)
+> * **Cloudflare Secrets & Bindings**:
+>   * `GEMINI_API_KEY` (Secret) — **MANDATORY**: Cloudflare server uses **ONLY `gemini-3.5-flash-lite`** (Gemini 3.5 Flash-Lite) for chat, streaming, vision/media analysis, and English/Bengali/Hindi-only audio transcription. Do NOT use Llama, Gemma, Mistral, Whisper, or any other model.
 >   * `BUZZ_EVENTS_KV` — Free Cloudflare KV Namespace (ID: `926ae8a03ab349449b1970d2e05f54d1`) used for the 48-hour event ring buffer, atomic stock ledger, account governance mirror, GitHub release cache, cross-platform profile photo sync (`profile_photo:<email>`), and 30-day nightly cloud backups (zero R2/card required)
 > * **Cloudflare Cron Trigger**: `30 19 * * *` (1:00 AM IST daily shift close) — snapshots `products`, `bills`, `other_costs`, and `settings` into `BUZZ_EVENTS_KV` (`backup:YYYY-MM-DD`, 30-day retention) and publishes a `"📊 Daily Store Digest"` alert (`targetAudience: "admins"`) into the Event Hub
 > * **Live Endpoints on `buzz-ai`**:

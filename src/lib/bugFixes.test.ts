@@ -1,7 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { sanitizeLatexAndMathFormatting } from "./geminiApi";
+import { sanitizeLatexAndMathFormatting, hasDisallowedTranscriptScript } from "./geminiApi";
 import { normalizeAndDedupeBills } from "./BillsContext";
+import { getInitialBundledVersion } from "./versionCheck";
 
 describe("Bug Fix Regression Suite", () => {
   it("converts LaTeX subscript digit 9 to Unicode subscript ₉ (not superscript ⁹)", () => {
@@ -41,5 +42,24 @@ describe("Bug Fix Regression Suite", () => {
     assert.equal(byId.get("bill_inf")?.total, 200);
     assert.equal(byId.get("bill_over")?.total, 10000);
     assert.equal(byId.get("bill_nan")?.total, 150);
+  });
+
+  it("allows English, Bengali, Hindi, and mixed transcripts while blocking Punjabi and other scripts", () => {
+    // Allowed: English, Bengali, Hindi, Banglish, Hinglish, currency/digits
+    assert.equal(hasDisallowedTranscriptScript("Add 10 stock for SmartRooti"), false);
+    assert.equal(hasDisallowedTranscriptScript("আজকে মোট sales কত হয়েছে? ₹500।"), false);
+    assert.equal(hasDisallowedTranscriptScript("आज की कुल बिक्री कितनी हुई?"), false);
+    assert.equal(hasDisallowedTranscriptScript("ghop ghop এর 10 টা stock add করো"), false);
+
+    // Blocked: Punjabi (Gurmukhi & Shahmukhi/Urdu) and other Indic scripts
+    assert.equal(hasDisallowedTranscriptScript("ਸਤ ਸ੍ਰੀ ਅਕਾਲ ਪੰਜਾਬੀ"), true);
+    assert.equal(hasDisallowedTranscriptScript("ਅੱਜ ਦੀ ਵਿਕਰੀ ਕਿੰਨੀ ਹੋਈ"), true);
+    assert.equal(hasDisallowedTranscriptScript("پنجابی ٹرانسکرپشن"), true);
+    assert.equal(hasDisallowedTranscriptScript("નમસ્તે ગુજરાતી"), true);
+    assert.equal(hasDisallowedTranscriptScript("வணக்கம்"), true);
+  });
+
+  it("reports bundled app version as 1.3.8", () => {
+    assert.equal(getInitialBundledVersion(), "1.3.8");
   });
 });

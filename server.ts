@@ -4868,40 +4868,67 @@ app.post("/api/gemini/tts", async (req, res) => {
 // ----------------------------------------------------------------------------
 // POST /api/gemini/transcribe (Audio Transcription)
 // ----------------------------------------------------------------------------
+const DISALLOWED_TRANSCRIPT_SCRIPT_RE =
+  /[\u0A00-\u0A7F\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF\u0A80-\u0AFF\u0B00-\u0B7F\u0B80-\u0BFF\u0C00-\u0C7F\u0C80-\u0CFF\u0D00-\u0D7F\u0D80-\u0EFF\u0E00-\u0FFF\u1000-\u10FF\u1780-\u17FF\u0370-\u05FF\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF]/;
+
+function hasDisallowedTranscriptScript(text: string): boolean {
+  return DISALLOWED_TRANSCRIPT_SCRIPT_RE.test(String(text || ""));
+}
+
 async function executeFastAudioTranscription(
   audioBase64: string,
   mimeType: string
 ): Promise<string> {
-  const transcribePrompt = `Transcribe this spoken audio clip accurately for a retail store voice assistant.
-CRITICAL MULTILINGUAL & CODE-SWITCHING RULES:
-1. The speaker may speak in Bengali (বাংলা), English, Hindi, or a natural mix of Bengali and English together ("Banglish" / code-switching, e.g., "ghop ghop এর 10 টা stock add করো" or "আজকে sales কত হয়েছে").
-2. Keep Bengali words in Bengali script (or natural romanized text if clearly spoken as English/Banglish) and keep English words/product names in English script.
-3. UNPATCHY / PAUSED SPEECH: The speaker may pause, hesitate, repeat a word, or speak in broken/patchy segments across the recording. Listen to the entire audio clip from start to finish and stitch all spoken fragments together into one smooth, complete, coherent sentence without cutting off after a pause.
-4. Convert spoken numbers (e.g., এক, দুই, পাঁচ, দশ, কুড়ি, পঞ্চাশ, একশো, ten, twenty) into standard digits (0-9, e.g. 1, 2, 5, 10, 20, 50, 100).
+  const cleanMime = (() => {
+    const base = String(mimeType || "audio/webm").split(";")[0].trim().toLowerCase();
+    return base.startsWith("audio/") ? base : "audio/webm";
+  })();
+  const cleanB64 = String(audioBase64 || "").includes(",")
+    ? String(audioBase64).split(",").pop()!.trim()
+    : String(audioBase64 || "").trim();
+
+  const transcribePrompt = `Transcribe this spoken audio clip accurately for a retail store voice assistant in West Bengal, India.
+STRICT LANGUAGE & SCRIPT RULES (MANDATORY):
+1. ALLOWED LANGUAGES ONLY: English, Bengali (বাংলা), and Hindi (हिन्दी) — including natural mixed Bengali+English ("Banglish") and Hindi+English ("Hinglish") code-switching (e.g., "ghop ghop এর 10 টা stock add করো", "আজকে sales কত হয়েছে", "आज की sale कितनी हुई").
+2. ALLOWED SCRIPTS ONLY: Latin (English), Bengali (বাংলা), and Devanagari (हिन्दी).
+3. ABSOLUTELY FORBIDDEN LANGUAGES & SCRIPTS: NEVER transcribe this audio as Punjabi (Gurmukhi ਪੰਜਾਬੀ or Shahmukhi/Urdu پنجابی), Gujarati, Marathi, Odia, Tamil, Telugu, Kannada, Malayalam, Arabic, or any other language/script.
+4. DISAMBIGUATION RULE: Short or noisy Bengali speech can sometimes sound superficially similar to Punjabi or Urdu — NEVER output Punjabi or Urdu. If speech is ambiguous between Bengali and Punjabi/Urdu/other Indic languages, ALWAYS interpret and transcribe it as Bengali (বাংলা) or Hindi (हिन्दी).
+5. UNPATCHY / PAUSED SPEECH: The speaker may pause, hesitate, repeat a word, or speak in broken/patchy segments across the recording. Listen to the entire audio clip from start to finish and stitch all spoken fragments together into one smooth, complete, coherent sentence without cutting off after a pause.
+6. Convert spoken numbers (e.g., এক, দুই, পাঁচ, দশ, কুড়ি, পঞ্চাশ, একশো, एक, दो, दस, ten, twenty) into standard ASCII digits (0-9, e.g. 1, 2, 5, 10, 20, 50, 100).
 Output ONLY the final transcription text with no quotes or commentary.`;
 
-  const transcribeContents = [
+  const correctiveRetryPrompt = `CORRECTION REQUIRED: The previous transcription used a forbidden script (such as Punjabi Gurmukhi/Shahmukhi or Urdu).
+This speaker ONLY speaks English, Bengali (বাংলা), or Hindi (हिन्दी) — NEVER Punjabi.
+Re-listen carefully to the entire audio clip and transcribe it STRICTLY using ONLY Bengali script (বাংলা), Hindi Devanagari script (हिन्दी), or English Latin script.
+NEVER output Gurmukhi (ਪੰਜਾਬੀ), Urdu/Arabic, or any other script. Convert spoken numbers to digits (0-9).
+Output ONLY the final transcription text with no quotes or commentary.`;
+
+  const buildContents = (promptText: string) => [
     {
       role: "user",
       parts: [
         {
           inlineData: {
-            mimeType,
-            data: audioBase64,
+            mimeType: cleanMime,
+            data: cleanB64,
           },
         },
         {
-          text: transcribePrompt,
+          text: promptText,
         },
       ],
     },
   ];
 
-  const callTranscribeModel = async (model: string, timeoutMs: number): Promise<string> => {
+  const callTranscribeModel = async (
+    model: string,
+    timeoutMs: number,
+    promptText: string = transcribePrompt
+  ): Promise<string> => {
     const response = await Promise.race([
       getAiClient().models.generateContent({
         model,
-        contents: transcribeContents,
+        contents: buildContents(promptText),
         config: {
           maxOutputTokens: 250,
           ...(model === "gemini-3.1-flash-lite"
@@ -4915,10 +4942,14 @@ Output ONLY the final transcription text with no quotes or commentary.`;
         setTimeout(() => reject(new Error(`Transcription timeout on ${model}`)), timeoutMs)
       ),
     ]);
-    if (response && typeof response.text === "string" && response.text.trim()) {
-      return response.text.trim();
+    const text = typeof response?.text === "string" ? response.text.trim() : "";
+    if (!text) {
+      throw new Error(`Empty transcript from ${model}`);
     }
-    throw new Error(`Empty transcript from ${model}`);
+    if (hasDisallowedTranscriptScript(text)) {
+      throw new Error(`Disallowed script detected from ${model}`);
+    }
+    return text;
   };
 
   try {
@@ -4950,12 +4981,12 @@ Output ONLY the final transcription text with no quotes or commentary.`;
     });
     return await Promise.any([p1, p2]);
   } catch {
-    for (const fallbackModel of ["gemini-3.1-flash-lite", "gemini-4-hydrogen"]) {
+    for (const fallbackModel of ["gemini-4-hydrogen", "gemini-3.1-flash-lite"]) {
       try {
-        return await callTranscribeModel(fallbackModel, 5500);
+        return await callTranscribeModel(fallbackModel, 5500, correctiveRetryPrompt);
       } catch {}
     }
-    throw new Error("Could not transcribe audio clip.");
+    throw new Error("Could not transcribe audio clip in English, Bengali, or Hindi.");
   }
 }
 
@@ -5010,7 +5041,7 @@ app.post("/api/gemini/analyze-media", async (req, res) => {
 ${userQuestion ? `User's specific request: "${userQuestion}"\n` : ""}
 Perform two comprehensive tasks:
 1. SUMMARY: Provide a clear, detailed summary of everything shown or happening in the ${mediaLabel} (visual scenes, UI elements, products, receipts, bills, actions, or spoken events).
-2. EXTRACTED & TRANSCRIBED TEXT: Extract ALL visible on-screen text (OCR from frames, receipts, labels, chat messages, numbers, prices) AND transcribe ALL spoken audio/dialogue heard in the footage verbatim in its original script (e.g. English, Bengali, Hindi), including English translations in parentheses if non-English text or speech is present. If no text or speech exists, state "No visible text or spoken audio detected."`;
+2. EXTRACTED & TRANSCRIBED TEXT: Extract ALL visible on-screen text (OCR from frames, receipts, labels, chat messages, numbers, prices) AND transcribe ALL spoken audio/dialogue heard in the footage verbatim in its original script (strictly English, Bengali/বাংলা, or Hindi/हिन्दी — NEVER misidentify Bengali speech as Punjabi), including English translations in parentheses if non-English text or speech is present. If no text or speech exists, state "No visible text or spoken audio detected."`;
 
     const mediaModels = [
       PRIMARY_AI_MODEL,

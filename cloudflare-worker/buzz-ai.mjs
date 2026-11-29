@@ -2,8 +2,8 @@
  * Buzz AI & 24/7 Edge Operations Server — Cloudflare Worker
  * Live URL: https://buzz-ai.dassusuman2009.workers.dev
  *
- * Bindings:
- *   env.AI              — Cloudflare Workers AI (Llama 3.3 70B, Gemma 4, Whisper v3 Turbo)
+ * Bindings / Secrets:
+ *   env.GEMINI_API_KEY  — Google Gemini API key secret (REQUIRED; ONLY uses gemini-3.5-flash-lite)
  *   env.BUZZ_EVENTS_KV  — Cloudflare KV (Events ring buffer, auth governance, atomic stock state, nightly backups)
  *
  * Cron Trigger:
@@ -38,17 +38,25 @@ const CORS_HEADERS = {
   "X-Content-Type-Options": "nosniff",
 };
 
-const TEXT_MODELS = [
-  "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-  "@cf/google/gemma-4-26b-a4b-it",
-  "@cf/meta/llama-3.1-8b-instruct-fp8",
-];
+// MANDATORY SINGLE-MODEL POLICY (v1.3.8):
+// Cloudflare Worker MUST use ONLY Gemini 3.5 Flash-Lite for ALL AI endpoints
+// (chat, SSE streaming, audio transcription, and vision/media analysis).
+const CLOUDFLARE_GEMINI_MODEL = "gemini-3.5-flash-lite";
+const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
 
-const VISION_MODELS = [
-  "@cf/google/gemma-4-26b-a4b-it",
-  "@cf/mistralai/mistral-small-3.1-24b-instruct",
-  "@cf/meta/llama-3.2-11b-vision-instruct",
-];
+// Only English (Latin), Bengali (\u0980-\u09FF), and Hindi Devanagari (\u0900-\u097F)
+// scripts are allowed for voice transcription. Explicitly block Punjabi (Gurmukhi
+// \u0A00-\u0A7F and Shahmukhi/Urdu \u0600-\u06FF) and all other disallowed scripts.
+const DISALLOWED_TRANSCRIPT_SCRIPT_RE =
+  /[\u0A00-\u0A7F\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF\u0A80-\u0AFF\u0B00-\u0B7F\u0B80-\u0BFF\u0C00-\u0C7F\u0C80-\u0CFF\u0D00-\u0D7F\u0D80-\u0EFF\u0E00-\u0FFF\u1000-\u10FF\u1780-\u17FF\u0370-\u05FF\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF]/;
+
+function hasDisallowedTranscriptScript(text) {
+  return DISALLOWED_TRANSCRIPT_SCRIPT_RE.test(String(text || ""));
+}
+
+function getGeminiApiKey(env) {
+  return String(env?.GEMINI_API_KEY || "").trim();
+}
 
 const VALID_ACTION_TYPES = new Set([
   "ADD_EXPENSE",
@@ -429,7 +437,7 @@ async function handleLatestRelease(request, env) {
 
   const ghHeaders = {
     Accept: "application/vnd.github+json",
-    "User-Agent": "Buzz-POS-Cloudflare-Edge/1.3.7",
+    "User-Agent": "Buzz-POS-Cloudflare-Edge/1.3.8",
   };
 
   let payload = null;
@@ -463,7 +471,7 @@ async function handleLatestRelease(request, env) {
       const redir = await fetch("https://github.com/bestboyssd/Buzz/releases/latest", {
         method: "GET",
         redirect: "manual",
-        headers: { "User-Agent": "Buzz-POS-Cloudflare-Edge/1.3.7" },
+        headers: { "User-Agent": "Buzz-POS-Cloudflare-Edge/1.3.8" },
       });
       const loc = redir.headers.get("location") || "";
       const tagMatch = loc.match(/\/releases\/tag\/([^/?#]+)/i);
@@ -528,7 +536,7 @@ async function handleApkDownloadProxy(request, url, env) {
   }
 
   const upstreamHeaders = new Headers({
-    "User-Agent": "Buzz-POS-Cloudflare-Edge/1.3.7",
+    "User-Agent": "Buzz-POS-Cloudflare-Edge/1.3.8",
     Accept: "application/octet-stream, application/vnd.android.package-archive, */*",
   });
   const rangeHeader = request.headers.get("Range");
@@ -862,7 +870,7 @@ async function handleBackupsDownload(url, env) {
 }
 
 // ============================================================================
-// 6. BUZZ AI — WORKERS AI CHAT, STREAMING, WHISPER ASR & VISION
+// 6. BUZZ AI — GEMINI 3.5 FLASH-LITE ONLY (CHAT, STREAMING, TRANSCRIBE & VISION)
 // ============================================================================
 
 function buildStoreSystemPrompt(ctx = {}) {
@@ -967,54 +975,83 @@ IMPORTANT BEHAVIOR & ACTION RULES:
 7. STRICT CATALOG GROUNDING: When recommending products to restock or bundle, ONLY recommend products that exist in CURRENT CATALOG SNAPSHOT.`;
 }
 
-function extractImageDataUrls(attachments) {
+function extractImageInlineParts(attachments) {
   if (!Array.isArray(attachments)) return [];
-  const urls = [];
+  const parts = [];
+  const pushData = (raw, fallbackMime = "image/jpeg") => {
+    const str = String(raw || "").trim();
+    if (!str || str.length < 20) return;
+    if (str.startsWith("data:")) {
+      const m = str.match(/^data:([^;]+);base64,(.+)$/i);
+      if (m && m[2]) {
+        parts.push({
+          inlineData: {
+            mimeType: m[1].trim().toLowerCase() || fallbackMime,
+            data: m[2].trim(),
+          },
+        });
+      }
+      return;
+    }
+    parts.push({
+      inlineData: {
+        mimeType: String(fallbackMime || "image/jpeg").split(";")[0].trim().toLowerCase() || "image/jpeg",
+        data: str,
+      },
+    });
+  };
+
   for (const att of attachments) {
     if (!att) continue;
     if (att.data && (att.kind === "image" || String(att.mimeType || "").startsWith("image/"))) {
-      const mime = att.mimeType || "image/jpeg";
-      urls.push(att.data.startsWith("data:") ? att.data : `data:${mime};base64,${att.data}`);
+      pushData(att.data, att.mimeType || "image/jpeg");
     } else if (Array.isArray(att.frames) && att.frames.length > 0) {
       for (const f of att.frames.slice(0, 2)) {
-        if (typeof f === "string" && f.length > 20) {
-          urls.push(f.startsWith("data:") ? f : `data:image/jpeg;base64,${f}`);
-        }
+        if (typeof f === "string") pushData(f, "image/jpeg");
       }
     }
   }
-  return urls.slice(0, 3);
+  return parts.slice(0, 3);
 }
 
-function buildChatMessages(prompt, history, storeContext, attachments) {
+function buildGeminiChatPayload(prompt, history, storeContext, attachments) {
   const systemPrompt = buildStoreSystemPrompt(storeContext);
-  const messages = [{ role: "system", content: systemPrompt }];
+  const contents = [];
 
   if (Array.isArray(history)) {
     for (const turn of history.slice(-8)) {
       const text = String(turn?.content || "").trim();
       if (!text || text === "*(Response stopped)*") continue;
-      messages.push({
-        role: turn.role === "assistant" ? "assistant" : "user",
-        content: text.slice(0, 1400),
-      });
+      const role = turn.role === "assistant" ? "model" : "user";
+      const prev = contents[contents.length - 1];
+      if (prev && prev.role === role) {
+        prev.parts.push({ text: text.slice(0, 1400) });
+      } else {
+        contents.push({ role, parts: [{ text: text.slice(0, 1400) }] });
+      }
     }
   }
 
-  const images = extractImageDataUrls(attachments);
+  const imageParts = extractImageInlineParts(attachments);
   const cleanPrompt = String(prompt || "").trim().slice(0, 2000) || "Analyze the attached media.";
+  const userParts = [{ text: cleanPrompt }, ...imageParts];
 
-  if (images.length > 0) {
-    const contentParts = [{ type: "text", text: cleanPrompt }];
-    for (const imgUrl of images) {
-      contentParts.push({ type: "image_url", image_url: { url: imgUrl } });
-    }
-    messages.push({ role: "user", content: contentParts });
+  const prev = contents[contents.length - 1];
+  if (prev && prev.role === "user") {
+    prev.parts.push(...userParts);
   } else {
-    messages.push({ role: "user", content: cleanPrompt });
+    contents.push({ role: "user", parts: userParts });
   }
 
-  return { messages, hasImages: images.length > 0 };
+  return {
+    systemInstruction: {
+      parts: [{ text: systemPrompt }],
+    },
+    contents,
+    generationConfig: {
+      maxOutputTokens: 1024,
+    },
+  };
 }
 
 function parseAssistantOutput(rawText) {
@@ -1043,92 +1080,108 @@ function parseAssistantOutput(rawText) {
   return { reply, action, thought };
 }
 
-function extractTextFromAiResult(result) {
-  if (!result) return "";
-  if (typeof result === "string") return result;
-  if (typeof result.response === "string") return result.response;
-  const choice = result?.choices?.[0];
-  if (choice?.message?.content) {
-    if (typeof choice.message.content === "string") return choice.message.content;
-    if (Array.isArray(choice.message.content)) {
-      return choice.message.content
-        .map((p) => (typeof p === "string" ? p : p?.text || ""))
-        .join("");
+function extractGeminiCandidateParts(data) {
+  const parts = data?.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) return { text: "", thought: "" };
+  let text = "";
+  let thought = "";
+  for (const part of parts) {
+    if (!part || typeof part.text !== "string") continue;
+    if (part.thought === true) {
+      thought += part.text;
+    } else {
+      text += part.text;
     }
   }
-  return "";
+  return { text, thought };
 }
 
-async function runChatCompletion(env, messages, hasImages) {
-  const models = hasImages ? VISION_MODELS : TEXT_MODELS;
-  let lastErr = null;
-
-  for (const model of models) {
-    try {
-      const result = await env.AI.run(model, {
-        messages,
-        max_tokens: 1024,
-        temperature: 0.45,
-      });
-      const rawText = extractTextFromAiResult(result);
-      if (rawText && rawText.trim()) {
-        return { rawText, model };
-      }
-    } catch (err) {
-      lastErr = err;
-    }
+async function runGeminiGenerateContent(env, payload) {
+  const apiKey = getGeminiApiKey(env);
+  if (!apiKey) {
+    throw new Error("GEMINI_API_KEY secret is not configured on the Cloudflare Worker.");
   }
-  throw new Error(lastErr?.message || "All Cloudflare Workers AI models failed to respond.");
+
+  const endpoint = `${GEMINI_API_BASE}/${CLOUDFLARE_GEMINI_MODEL}:generateContent`;
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-goog-api-key": apiKey,
+    },
+    body: JSON.stringify(payload),
+  });
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => "");
+    throw new Error(`Gemini ${CLOUDFLARE_GEMINI_MODEL} error (${response.status}): ${errText.slice(0, 220)}`);
+  }
+
+  const data = await response.json();
+  const extracted = extractGeminiCandidateParts(data);
+  if (!extracted.text || !extracted.text.trim()) {
+    throw new Error(`Empty response from ${CLOUDFLARE_GEMINI_MODEL}.`);
+  }
+  return {
+    rawText: extracted.text,
+    modelThought: extracted.thought.trim(),
+    model: CLOUDFLARE_GEMINI_MODEL,
+  };
 }
 
 async function handleChatStream(request, env) {
+  const apiKey = getGeminiApiKey(env);
+  if (!apiKey) {
+    return jsonResponse(
+      { error: "GEMINI_API_KEY secret is not configured on the Cloudflare Worker." },
+      503
+    );
+  }
+
   const body = await request.json().catch(() => ({}));
   const { prompt, conversationHistory, storeContext, attachments } = body || {};
   if (!prompt && (!Array.isArray(attachments) || attachments.length === 0)) {
     return jsonResponse({ error: "Missing prompt" }, 400);
   }
 
-  const { messages, hasImages } = buildChatMessages(
+  const payload = buildGeminiChatPayload(
     prompt,
     conversationHistory,
     storeContext,
     attachments
   );
-  const models = hasImages ? VISION_MODELS : TEXT_MODELS;
 
-  let aiStream = null;
-  let selectedModel = models[0];
+  let upstreamStream = null;
   let fallbackRawText = "";
+  let fallbackThought = "";
   let lastErr = null;
 
-  for (const model of models) {
-    selectedModel = model;
-    try {
-      const res = await env.AI.run(model, {
-        messages,
-        max_tokens: 1024,
-        temperature: 0.45,
-        stream: true,
-      });
-      if (res && typeof res.getReader === "function") {
-        aiStream = res;
-        break;
-      }
-      const text = extractTextFromAiResult(res);
-      if (text && text.trim()) {
-        fallbackRawText = text;
-        break;
-      }
-    } catch (err) {
-      lastErr = err;
+  try {
+    const endpoint = `${GEMINI_API_BASE}/${CLOUDFLARE_GEMINI_MODEL}:streamGenerateContent?alt=sse`;
+    const upstream = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey,
+      },
+      body: JSON.stringify(payload),
+    });
+
+    if (upstream.ok && upstream.body) {
+      upstreamStream = upstream.body;
+    } else {
+      const errText = await upstream.text().catch(() => "");
+      lastErr = new Error(`Gemini stream (${upstream.status}): ${errText.slice(0, 220)}`);
     }
+  } catch (err) {
+    lastErr = err;
   }
 
-  if (!aiStream && !fallbackRawText) {
+  if (!upstreamStream) {
     try {
-      const completed = await runChatCompletion(env, messages, hasImages);
+      const completed = await runGeminiGenerateContent(env, payload);
       fallbackRawText = completed.rawText;
-      selectedModel = completed.model;
+      fallbackThought = completed.modelThought;
     } catch (err) {
       return jsonResponse(
         { error: err?.message || lastErr?.message || "AI stream unavailable" },
@@ -1148,9 +1201,26 @@ async function handleChatStream(request, env) {
 
       try {
         let fullRaw = "";
+        let streamedThought = fallbackThought;
 
-        if (aiStream) {
-          const reader = aiStream.getReader();
+        const consumeSseDataLine = (rawLine) => {
+          const line = rawLine.trim();
+          if (!line || !line.startsWith("data:")) return;
+          const payloadStr = line.slice(5).trim();
+          if (!payloadStr || payloadStr === "[DONE]") return;
+          try {
+            const parsed = JSON.parse(payloadStr);
+            const { text, thought } = extractGeminiCandidateParts(parsed);
+            if (thought) streamedThought += thought;
+            if (text) {
+              fullRaw += text;
+              sendEvent({ chunk: text });
+            }
+          } catch {}
+        };
+
+        if (upstreamStream) {
+          const reader = upstreamStream.getReader();
           let buffer = "";
 
           while (true) {
@@ -1161,43 +1231,12 @@ async function handleChatStream(request, env) {
             buffer = lines.pop() || "";
 
             for (const rawLine of lines) {
-              const line = rawLine.trim();
-              if (!line || !line.startsWith("data:")) continue;
-              const payloadStr = line.slice(5).trim();
-              if (!payloadStr || payloadStr === "[DONE]") continue;
-              try {
-                const parsed = JSON.parse(payloadStr);
-                const token =
-                  typeof parsed?.response === "string"
-                    ? parsed.response
-                    : typeof parsed?.choices?.[0]?.delta?.content === "string"
-                    ? parsed.choices[0].delta.content
-                    : "";
-                if (token) {
-                  fullRaw += token;
-                  sendEvent({ chunk: token });
-                }
-              } catch {}
+              consumeSseDataLine(rawLine);
             }
           }
 
-          if (buffer.trim().startsWith("data:")) {
-            const payloadStr = buffer.trim().slice(5).trim();
-            if (payloadStr && payloadStr !== "[DONE]") {
-              try {
-                const parsed = JSON.parse(payloadStr);
-                const token =
-                  typeof parsed?.response === "string"
-                    ? parsed.response
-                    : typeof parsed?.choices?.[0]?.delta?.content === "string"
-                    ? parsed.choices[0].delta.content
-                    : "";
-                if (token) {
-                  fullRaw += token;
-                  sendEvent({ chunk: token });
-                }
-              } catch {}
-            }
+          if (buffer.trim()) {
+            consumeSseDataLine(buffer);
           }
         } else if (fallbackRawText) {
           fullRaw = fallbackRawText;
@@ -1209,8 +1248,11 @@ async function handleChatStream(request, env) {
           done: true,
           fullText: reply || fullRaw.trim(),
           action,
-          thought: thought || `Processed live store context with ${selectedModel.split("/").pop()}.`,
-          model: selectedModel,
+          thought:
+            thought ||
+            streamedThought.trim() ||
+            `Processed live store context with ${CLOUDFLARE_GEMINI_MODEL}.`,
+          model: CLOUDFLARE_GEMINI_MODEL,
         });
       } catch (err) {
         sendEvent({ error: err?.message || "Stream interrupted" });
@@ -1237,7 +1279,7 @@ async function handleChatJson(request, env) {
     return jsonResponse({ error: "Missing prompt" }, 400);
   }
 
-  const { messages, hasImages } = buildChatMessages(
+  const payload = buildGeminiChatPayload(
     prompt,
     conversationHistory,
     storeContext,
@@ -1245,12 +1287,12 @@ async function handleChatJson(request, env) {
   );
 
   try {
-    const { rawText, model } = await runChatCompletion(env, messages, hasImages);
+    const { rawText, modelThought, model } = await runGeminiGenerateContent(env, payload);
     const { reply, action, thought } = parseAssistantOutput(rawText);
     return jsonResponse({
       reply: reply || rawText.trim(),
       action,
-      thought: thought || `Processed live store context with ${model.split("/").pop()}.`,
+      thought: thought || modelThought || `Processed live store context with ${model}.`,
       model,
     });
   } catch (err) {
@@ -1258,87 +1300,132 @@ async function handleChatJson(request, env) {
   }
 }
 
-function base64ToUint8Array(base64) {
-  const clean = String(base64 || "").includes(",")
-    ? String(base64).split(",").pop()
-    : String(base64 || "");
-  const binary = atob(clean);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes;
-}
+const STRICT_TRANSCRIBE_PROMPT = `Transcribe this spoken audio clip accurately for a retail store voice assistant in West Bengal, India.
+STRICT LANGUAGE & SCRIPT RULES (MANDATORY):
+1. ALLOWED LANGUAGES ONLY: English, Bengali (বাংলা), and Hindi (हिन्दी) — including natural mixed Bengali+English ("Banglish") and Hindi+English ("Hinglish") code-switching (e.g., "ghop ghop এর 10 টা stock add করো", "আজকে sales কত হয়েছে", "आज की sale कितनी हुई").
+2. ALLOWED SCRIPTS ONLY: Latin (English), Bengali (বাংলা), and Devanagari (हिन्दी).
+3. ABSOLUTELY FORBIDDEN LANGUAGES & SCRIPTS: NEVER transcribe this audio as Punjabi (Gurmukhi ਪੰਜਾਬੀ or Shahmukhi/Urdu پنجابی), Gujarati, Marathi, Odia, Tamil, Telugu, Kannada, Malayalam, Arabic, or any other language/script.
+4. DISAMBIGUATION RULE: Short or noisy Bengali speech can sometimes sound superficially similar to Punjabi or Urdu — NEVER output Punjabi or Urdu. If speech is ambiguous between Bengali and Punjabi/Urdu/other Indic languages, ALWAYS interpret and transcribe it as Bengali (বাংলা) or Hindi (हिन्दी).
+5. PAUSED / PATCHY SPEECH: Listen to the entire audio clip from start to finish and stitch paused, hesitant, or repeated fragments into one clean, complete sentence without cutting off early.
+6. NUMBERS: Convert spoken numbers (e.g., এক, দুই, পাঁচ, দশ, কুড়ি, পঞ্চাশ, একশো, एक, दो, दस, ten, twenty) into standard ASCII digits (0-9).
+Output ONLY the final transcription text with no quotes, labels, or commentary.`;
+
+const STRICT_RETRY_TRANSCRIBE_PROMPT = `CORRECTION REQUIRED: The previous transcription used a forbidden script (such as Punjabi Gurmukhi/Shahmukhi or Urdu).
+This speaker ONLY speaks English, Bengali (বাংলা), or Hindi (हिन्दी) — NEVER Punjabi.
+Re-listen carefully to the entire audio clip and transcribe it STRICTLY using ONLY Bengali script (বাংলা), Hindi Devanagari script (हिन्दी), or English Latin script.
+NEVER output Gurmukhi (ਪੰਜਾਬੀ), Urdu/Arabic, or any other script. Convert spoken numbers to digits (0-9).
+Output ONLY the clean transcription text with no quotes or commentary.`;
 
 async function handleTranscribe(request, env) {
+  const apiKey = getGeminiApiKey(env);
+  if (!apiKey) {
+    return jsonResponse(
+      { error: "GEMINI_API_KEY secret is not configured on the Cloudflare Worker." },
+      503
+    );
+  }
+
   const body = await request.json().catch(() => ({}));
   const audioBase64 = String(body?.audioBase64 || "").trim();
+  const rawMime = String(body?.mimeType || "audio/webm").split(";")[0].trim().toLowerCase();
+  const cleanMime = rawMime.startsWith("audio/") ? rawMime : "audio/webm";
   if (!audioBase64) {
     return jsonResponse({ error: "Missing audioBase64" }, 400);
   }
 
-  try {
-    const cleanB64 = audioBase64.includes(",") ? audioBase64.split(",").pop() : audioBase64;
-    const res = await env.AI.run("@cf/openai/whisper-large-v3-turbo", {
-      audio: cleanB64,
-    });
-    const text = String(res?.text || "").trim();
-    if (text) {
-      return jsonResponse({ transcript: text, model: "whisper-large-v3-turbo" });
-    }
-  } catch {}
+  const cleanB64 = audioBase64.includes(",") ? audioBase64.split(",").pop().trim() : audioBase64;
+  if (!cleanB64) {
+    return jsonResponse({ error: "Invalid audioBase64 payload" }, 400);
+  }
+
+  const runTranscribePass = async (instructionText) => {
+    const payload = {
+      contents: [
+        {
+          role: "user",
+          parts: [
+            {
+              inlineData: {
+                mimeType: cleanMime,
+                data: cleanB64,
+              },
+            },
+            { text: instructionText },
+          ],
+        },
+      ],
+      generationConfig: {
+        maxOutputTokens: 256,
+      },
+    };
+    const { rawText } = await runGeminiGenerateContent(env, payload);
+    return String(rawText || "").trim();
+  };
 
   try {
-    const bytes = base64ToUint8Array(audioBase64);
-    const res = await env.AI.run("@cf/openai/whisper", {
-      audio: [...bytes],
-    });
-    const text = String(res?.text || "").trim();
-    if (text) {
-      return jsonResponse({ transcript: text, model: "whisper" });
+    let text = await runTranscribePass(STRICT_TRANSCRIBE_PROMPT);
+    if (text && hasDisallowedTranscriptScript(text)) {
+      text = await runTranscribePass(STRICT_RETRY_TRANSCRIBE_PROMPT);
     }
+    if (text && !hasDisallowedTranscriptScript(text)) {
+      return jsonResponse({ transcript: text, model: CLOUDFLARE_GEMINI_MODEL });
+    }
+    return jsonResponse(
+      { error: "Could not transcribe clearly in English, Bengali, or Hindi. Please speak again." },
+      422
+    );
   } catch (err) {
     return jsonResponse({ error: err?.message || "Transcription failed" }, 503);
   }
-
-  return jsonResponse({ error: "No speech detected in audio clip" }, 422);
 }
 
 async function handleAnalyzeMedia(request, env) {
   const body = await request.json().catch(() => ({}));
   const mediaBase64 = String(body?.mediaBase64 || "").trim();
-  const mimeType = String(body?.mimeType || "image/jpeg").trim();
+  const rawMime = String(body?.mimeType || "image/jpeg").split(";")[0].trim().toLowerCase();
+  const cleanMime = rawMime || "image/jpeg";
   const customPrompt = String(body?.prompt || "").trim();
   if (!mediaBase64) {
     return jsonResponse({ error: "Missing mediaBase64" }, 400);
   }
 
-  const dataUrl = mediaBase64.startsWith("data:")
-    ? mediaBase64
-    : `data:${mimeType};base64,${mediaBase64}`;
+  const cleanB64 = mediaBase64.includes(",") ? mediaBase64.split(",").pop().trim() : mediaBase64;
 
-  const messages = [
-    {
-      role: "system",
-      content:
-        "You analyze store product images, bills, and receipts for Buzz POS. Respond with valid JSON containing keys: summary (string), transcribedText (string), detectedLanguage (string), keyHighlights (array of short strings).",
-    },
-    {
-      role: "user",
-      content: [
+  const payload = {
+    systemInstruction: {
+      parts: [
         {
-          type: "text",
           text:
-            customPrompt ||
-            "Analyze this image, transcribe any visible text or prices, and summarize key details in JSON.",
+            "You analyze store product images, bills, receipts, and clips for Buzz POS. Respond with valid JSON containing keys: summary (string), transcribedText (string), detectedLanguage (string), keyHighlights (array of short strings). Spoken audio or text is in English, Bengali (বাংলা), or Hindi (हिन्दी) — never misidentify Bengali as Punjabi.",
         },
-        { type: "image_url", image_url: { url: dataUrl } },
       ],
     },
-  ];
+    contents: [
+      {
+        role: "user",
+        parts: [
+          {
+            inlineData: {
+              mimeType: cleanMime,
+              data: cleanB64,
+            },
+          },
+          {
+            text:
+              customPrompt ||
+              "Analyze this media, transcribe any visible text, prices, or spoken English/Bengali/Hindi dialogue, and summarize key details in JSON.",
+          },
+        ],
+      },
+    ],
+    generationConfig: {
+      maxOutputTokens: 1024,
+      responseMimeType: "application/json",
+    },
+  };
 
   try {
-    const { rawText } = await runChatCompletion(env, messages, true);
+    const { rawText } = await runGeminiGenerateContent(env, payload);
     const jsonMatch = rawText.match(/\{[\s\S]*\}/);
     if (jsonMatch) {
       try {
@@ -1348,6 +1435,7 @@ async function handleAnalyzeMedia(request, env) {
           transcribedText: String(parsed.transcribedText || "No visible text detected."),
           detectedLanguage: String(parsed.detectedLanguage || "Auto-detected"),
           keyHighlights: Array.isArray(parsed.keyHighlights) ? parsed.keyHighlights : [],
+          model: CLOUDFLARE_GEMINI_MODEL,
         });
       } catch {}
     }
@@ -1356,6 +1444,7 @@ async function handleAnalyzeMedia(request, env) {
       transcribedText: "See summary above.",
       detectedLanguage: "Auto-detected",
       keyHighlights: [],
+      model: CLOUDFLARE_GEMINI_MODEL,
     });
   } catch (err) {
     return jsonResponse({ error: err?.message || "Media analysis failed" }, 503);
@@ -1473,13 +1562,15 @@ export default {
         status: "ok",
         ok: true,
         service: "buzz-ai-cloudflare-worker",
-        version: "1.3.7",
-        provider: "cloudflare-workers-ai",
-        geminiConfigured: true,
+        version: "1.3.8",
+        provider: "google-gemini-api",
+        model: CLOUDFLARE_GEMINI_MODEL,
+        geminiConfigured: Boolean(getGeminiApiKey(env)),
         eventHubEnabled: Boolean(env?.BUZZ_EVENTS_KV),
         features: [
+          "gemini-3.5-flash-lite-only",
           "ai-chat-stream",
-          "whisper-asr",
+          "gemini-audio-transcribe-en-bn-hi",
           "vision-analysis",
           "event-notification-hub",
           "offline-catchup-queue",
@@ -1492,9 +1583,9 @@ export default {
           "edge-profile-photo-sync",
         ],
         models: {
-          chat: TEXT_MODELS[0],
-          vision: VISION_MODELS[0],
-          asr: "@cf/openai/whisper-large-v3-turbo",
+          chat: CLOUDFLARE_GEMINI_MODEL,
+          vision: CLOUDFLARE_GEMINI_MODEL,
+          asr: CLOUDFLARE_GEMINI_MODEL,
         },
         timestamp: Date.now(),
       });
