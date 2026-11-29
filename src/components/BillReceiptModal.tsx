@@ -37,6 +37,12 @@ import {
   connectRealPrinter,
   sendEscPosToConnectedPrinter,
 } from '../lib/printerManager';
+import {
+  buildThermalReceiptHtml,
+  formatReceiptDateDMY,
+  getReceiptPaymentStatus,
+  isBillOnUdhar,
+} from '../lib/receiptHelpers';
 
 interface BillReceiptModalProps {
   selectedBill: Bill;
@@ -44,14 +50,7 @@ interface BillReceiptModalProps {
   products: Product[];
 }
 
-const formatDateToDMY = (timestamp: number | string | Date) => {
-  const d = new Date(timestamp);
-  if (isNaN(d.getTime())) return '';
-  const day = String(d.getDate()).padStart(2, '0');
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const year = d.getFullYear();
-  return `${day}/${month}/${year}`;
-};
+const formatDateToDMY = formatReceiptDateDMY;
 
 /**
  * Triggers a clean, isolated 58mm/80mm thermal receipt print job using an
@@ -62,6 +61,18 @@ function triggerIsolatedThermalPrint(bill: Bill): boolean {
     const existingFrame = document.getElementById('smartpos-print-iframe') as HTMLIFrameElement | null;
     if (existingFrame && existingFrame.parentNode) {
       existingFrame.parentNode.removeChild(existingFrame);
+    }
+
+    const shortId = bill.id?.slice(-6).toUpperCase() || '000000';
+    const html = buildThermalReceiptHtml(bill);
+
+    const androidBridge = typeof window !== 'undefined' ? (window as any).AndroidExporter : null;
+    if (androidBridge && typeof androidBridge.printHtml === 'function') {
+      try {
+        return Boolean(androidBridge.printHtml(`Receipt_${shortId}`, html));
+      } catch (e) {
+        console.warn('Android native print bridge fallback:', e);
+      }
     }
 
     const iframe = document.createElement('iframe');
@@ -75,323 +86,6 @@ function triggerIsolatedThermalPrint(bill: Bill): boolean {
     iframe.style.opacity = '0.01';
     iframe.style.pointerEvents = 'none';
     document.body.appendChild(iframe);
-
-    const escapeHtml = (val: unknown) =>
-      String(val ?? '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
-
-    const dateStr = formatDateToDMY(bill.date);
-    const timeStr = new Date(bill.date).toLocaleTimeString([], {
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-    const shortId = bill.id?.slice(-6).toUpperCase() || '000000';
-    const items = Array.isArray(bill.items) ? bill.items : [];
-    const totalUnits = items.reduce((sum, i) => sum + (Number(i.quantity) || 0), 0);
-    const itemsSubtotal = items.reduce(
-      (sum, i) => sum + (Number(i.quantity) || 0) * (Number(i.price) || 0),
-      0
-    );
-    const discountAmount = Math.max(0, Number((bill as any).discount) || 0);
-    const cashierName = String((bill as any).userName || (bill as any).billerName || '').trim();
-    const statusLabel = bill.isUdhar
-      ? 'UDHAR DUE'
-      : bill.status === 'on_hold'
-      ? 'ON HOLD'
-      : 'PAID';
-    const statusClass = bill.isUdhar || bill.status === 'on_hold' ? 'status-outline' : 'status-solid';
-
-    const rowsHtml = items
-      .map((item) => {
-        const qty = Number(item.quantity) || 0;
-        const price = Number(item.price) || 0;
-        const lineTotal = formatPrice(qty * price);
-        const safeName = escapeHtml(item.name || 'Item');
-        return `
-          <tr>
-            <td class="item-name">
-              <div class="item-title">${safeName}</div>
-              <div class="item-sub">${qty} × ₹${formatPrice(price)}</div>
-            </td>
-            <td class="item-qty"><span class="qty-pill">${qty}</span></td>
-            <td class="item-amt">₹${lineTotal}</td>
-          </tr>
-        `;
-      })
-      .join('');
-
-    const html = `<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8" />
-  <title>SmartRooti Receipt #${shortId}</title>
-  <style>
-    @page {
-      size: 80mm auto;
-      margin: 3mm;
-    }
-    * {
-      box-sizing: border-box;
-      margin: 0;
-      padding: 0;
-    }
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-      background: #ffffff;
-      color: #000000;
-      width: 100%;
-      max-width: 76mm;
-      margin: 0 auto;
-      padding: 8px 4px 20px;
-      font-size: 11.5px;
-      line-height: 1.4;
-      -webkit-print-color-adjust: exact;
-      print-color-adjust: exact;
-    }
-    .mono {
-      font-family: 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Courier New', monospace;
-      font-variant-numeric: tabular-nums;
-    }
-    .header {
-      text-align: center;
-      padding-bottom: 10px;
-      margin-bottom: 10px;
-      border-bottom: 2px solid #000;
-    }
-    .brand {
-      font-size: 22px;
-      font-weight: 900;
-      letter-spacing: -0.4px;
-      line-height: 1.1;
-    }
-    .sub-pill {
-      display: inline-block;
-      margin-top: 4px;
-      padding: 2px 8px;
-      border: 1px solid #000;
-      border-radius: 999px;
-      font-size: 8.5px;
-      font-weight: 800;
-      text-transform: uppercase;
-      letter-spacing: 1.2px;
-    }
-    .meta-box {
-      border: 1.25px solid #000;
-      border-radius: 6px;
-      padding: 7px 9px;
-      margin-bottom: 10px;
-      background: #fafafa;
-    }
-    .meta-top {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding-bottom: 5px;
-      margin-bottom: 5px;
-      border-bottom: 1px dashed #666;
-    }
-    .receipt-id {
-      font-size: 13px;
-      font-weight: 800;
-    }
-    .status-solid {
-      background: #000;
-      color: #fff;
-      padding: 2px 7px;
-      border-radius: 4px;
-      font-size: 9px;
-      font-weight: 800;
-      letter-spacing: 0.8px;
-    }
-    .status-outline {
-      border: 1.5px solid #000;
-      color: #000;
-      padding: 1px 6px;
-      border-radius: 4px;
-      font-size: 9px;
-      font-weight: 800;
-      letter-spacing: 0.8px;
-    }
-    .meta-row {
-      display: flex;
-      justify-content: space-between;
-      gap: 8px;
-      font-size: 10.5px;
-      margin-bottom: 2px;
-    }
-    .meta-row:last-child {
-      margin-bottom: 0;
-    }
-    .meta-label {
-      color: #444;
-      font-weight: 600;
-    }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      margin-bottom: 10px;
-    }
-    th {
-      font-size: 9.5px;
-      font-weight: 800;
-      text-transform: uppercase;
-      letter-spacing: 0.6px;
-      border-top: 1.5px solid #000;
-      border-bottom: 1.5px solid #000;
-      padding: 5px 0;
-      text-align: left;
-    }
-    th.qty { text-align: center; width: 38px; }
-    th.amt { text-align: right; width: 74px; }
-    td {
-      padding: 6px 0;
-      vertical-align: top;
-      border-bottom: 1px dotted #999;
-    }
-    tr:last-child td {
-      border-bottom: none;
-    }
-    td.item-name {
-      padding-right: 6px;
-      word-break: break-word;
-    }
-    .item-title {
-      font-weight: 700;
-      font-size: 11.5px;
-      line-height: 1.25;
-    }
-    .item-sub {
-      font-size: 9.5px;
-      color: #444;
-      margin-top: 1px;
-      font-family: 'JetBrains Mono', monospace;
-    }
-    td.item-qty {
-      text-align: center;
-      padding-top: 6px;
-    }
-    .qty-pill {
-      display: inline-block;
-      min-width: 22px;
-      padding: 1px 5px;
-      border: 1px solid #888;
-      border-radius: 4px;
-      font-size: 10.5px;
-      font-weight: 700;
-      font-family: 'JetBrains Mono', monospace;
-    }
-    td.item-amt {
-      text-align: right;
-      font-weight: 800;
-      font-size: 11.5px;
-      white-space: nowrap;
-      font-family: 'JetBrains Mono', monospace;
-    }
-    .summary {
-      border-top: 1.5px dashed #000;
-      padding-top: 7px;
-    }
-    .sum-row {
-      display: flex;
-      justify-content: space-between;
-      font-size: 11px;
-      margin-bottom: 3px;
-    }
-    .grand-box {
-      margin-top: 6px;
-      padding: 8px 10px;
-      border: 2px solid #000;
-      border-radius: 6px;
-      background: #f2f2f2;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-    }
-    .grand-label {
-      font-size: 12px;
-      font-weight: 900;
-      letter-spacing: 0.4px;
-      text-transform: uppercase;
-    }
-    .grand-val {
-      font-size: 17px;
-      font-weight: 900;
-    }
-    .footer {
-      text-align: center;
-      margin-top: 12px;
-      padding-top: 8px;
-      border-top: 1px dashed #666;
-    }
-    .thanks {
-      font-size: 11px;
-      font-weight: 800;
-    }
-    .foot-meta {
-      font-size: 9px;
-      color: #444;
-      margin-top: 3px;
-    }
-  </style>
-</head>
-<body>
-  <div class="header">
-    <div class="brand">SmartRooti</div>
-    <div class="sub-pill">Official Sales Receipt</div>
-  </div>
-  <div class="meta-box">
-    <div class="meta-top">
-      <span class="receipt-id mono">#${shortId}</span>
-      <span class="${statusClass}">${statusLabel}</span>
-    </div>
-    <div class="meta-row"><span class="meta-label">Date &amp; Time</span><span class="mono">${dateStr} · ${timeStr}</span></div>
-    <div class="meta-row"><span class="meta-label">Items</span><span class="mono">${items.length} (${totalUnits} units)</span></div>
-    ${cashierName ? `<div class="meta-row"><span class="meta-label">Billed By</span><strong>${escapeHtml(cashierName)}</strong></div>` : ''}
-    ${bill.customerName ? `<div class="meta-row"><span class="meta-label">Customer</span><strong>${escapeHtml(bill.customerName)}</strong></div>` : ''}
-    ${bill.customerPhone ? `<div class="meta-row"><span class="meta-label">Phone</span><span class="mono">${escapeHtml(bill.customerPhone)}</span></div>` : ''}
-  </div>
-  <table>
-    <thead>
-      <tr>
-        <th>Item Details</th>
-        <th class="qty">Qty</th>
-        <th class="amt">Amount</th>
-      </tr>
-    </thead>
-    <tbody>
-      ${rowsHtml}
-    </tbody>
-  </table>
-  <div class="summary">
-    ${discountAmount > 0 ? `<div class="sum-row"><span>Items Subtotal</span><span class="mono">₹${formatPrice(itemsSubtotal)}</span></div>` : ''}
-    ${discountAmount > 0 ? `<div class="sum-row"><span>Discount</span><span class="mono">-₹${formatPrice(discountAmount)}</span></div>` : ''}
-    <div class="sum-row"><span>Total Quantity</span><span class="mono">${totalUnits} units</span></div>
-    <div class="grand-box">
-      <span class="grand-label">${bill.isUdhar ? 'Udhar Due' : bill.status === 'on_hold' ? 'Hold Total' : 'Total Paid'}</span>
-      <span class="grand-val mono">₹${formatPrice(bill.total)}</span>
-    </div>
-  </div>
-  <div class="footer">
-    <div class="thanks">Thank you for shopping with SmartRooti!</div>
-    <div class="foot-meta mono">Receipt #${shortId} · Please keep for your records</div>
-  </div>
-</body>
-</html>`;
-
-    const androidBridge = typeof window !== 'undefined' ? (window as any).AndroidExporter : null;
-    if (androidBridge && typeof androidBridge.printHtml === 'function') {
-      try {
-        if (iframe.parentNode) {
-          iframe.parentNode.removeChild(iframe);
-        }
-        return Boolean(androidBridge.printHtml(`Receipt_${shortId}`, html));
-      } catch (e) {
-        console.warn('Android native print bridge fallback:', e);
-      }
-    }
 
     const doc = iframe.contentWindow?.document || iframe.contentDocument;
     if (!doc || !iframe.contentWindow) {
@@ -442,6 +136,7 @@ export function BillReceiptModal({
   );
   const [liveBill, setLiveBill] = useState<Bill>(selectedBill);
   const liveBillRef = useRef<Bill>(selectedBill);
+  const localMutationGuardRef = useRef<{ billId: string; isUdhar: boolean; at: number } | null>(null);
   liveBillRef.current = liveBill;
   const [editingUdhaar, setEditingUdhaar] = useState(false);
   const [udhaarError, setUdhaarError] = useState('');
@@ -458,6 +153,16 @@ export function BillReceiptModal({
   const timerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    const guard = localMutationGuardRef.current;
+    // Ignore stale parent prop snapshots for the same bill right after a local Put-on-Udhar / Settle mutation
+    if (
+      guard &&
+      guard.billId === selectedBill.id &&
+      Date.now() - guard.at < 8000 &&
+      isBillOnUdhar(selectedBill) !== guard.isUdhar
+    ) {
+      return;
+    }
     setLiveBill(selectedBill);
     liveBillRef.current = selectedBill;
     setCustomerName(
@@ -483,7 +188,7 @@ export function BillReceiptModal({
     triggerHaptic('medium');
     try {
       const updated = await saveBillUdhaarDetails(
-        liveBill,
+        liveBillRef.current,
         {
           isHold: true,
           customerName: trimmedName,
@@ -494,6 +199,12 @@ export function BillReceiptModal({
         },
         user?.uid
       );
+      localMutationGuardRef.current = {
+        billId: String(updated.id || liveBillRef.current.id || ''),
+        isUdhar: true,
+        at: Date.now(),
+      };
+      liveBillRef.current = updated;
       setLiveBill(updated);
       setEditingUdhaar(false);
       triggerHaptic('success');
@@ -509,7 +220,13 @@ export function BillReceiptModal({
     setSavingUdhaar(true);
     triggerHaptic('heavy');
     try {
-      const settled = await settleHoldBill(liveBill);
+      const settled = await settleHoldBill(liveBillRef.current);
+      localMutationGuardRef.current = {
+        billId: String(settled.id || liveBillRef.current.id || ''),
+        isUdhar: false,
+        at: Date.now(),
+      };
+      liveBillRef.current = settled;
       setLiveBill(settled);
       setCustomerName('');
       setCustomerPhone('');
@@ -682,6 +399,7 @@ export function BillReceiptModal({
     (sum, item) => sum + (Number(item.quantity) || 0),
     0
   );
+  const livePaymentStatus = getReceiptPaymentStatus(liveBill);
 
   const perfMode = isPerformanceModeEnabled();
 
@@ -881,7 +599,7 @@ export function BillReceiptModal({
                       </div>
                       <div className="border-t border-dashed border-slate-300 dark:border-slate-700 pt-2 flex justify-between items-baseline">
                         <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
-                          {liveBill.isUdhar ? 'Udhar Due' : 'Total Paid'}
+                          {livePaymentStatus.totalLabel}
                         </span>
                         <span className="text-sm font-extrabold text-indigo-600 dark:text-indigo-400">
                           ₹{formatPrice(liveBill.total)}
@@ -973,16 +691,16 @@ export function BillReceiptModal({
                     <div className="flex items-center justify-center gap-1.5 mb-1">
                       <span
                         className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider ${
-                          liveBill.isUdhar
+                          livePaymentStatus.isUdhar
                             ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/25'
-                            : liveBill.status === 'on_hold'
+                            : livePaymentStatus.isOnHold
                             ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 border border-indigo-500/25'
                             : 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
                         }`}
                       >
-                        {liveBill.isUdhar
+                        {livePaymentStatus.isUdhar
                           ? 'Udhar (Unpaid)'
-                          : liveBill.status === 'on_hold'
+                          : livePaymentStatus.isOnHold
                           ? 'On Hold'
                           : 'Total Paid'}
                       </span>
@@ -994,7 +712,7 @@ export function BillReceiptModal({
                     </div>
                     <p
                       className={`text-3xl font-extrabold font-mono tabular-nums tracking-tight mt-0.5 ${
-                        liveBill.isUdhar
+                        livePaymentStatus.isUdhar
                           ? 'text-amber-600 dark:text-amber-400'
                           : 'text-slate-900 dark:text-white'
                       }`}
@@ -1009,7 +727,7 @@ export function BillReceiptModal({
                       })}
                     </p>
 
-                    {Boolean(liveBill.isUdhar) &&
+                    {livePaymentStatus.isUdhar &&
                       (liveBill.customerName || liveBill.customerPhone || liveBill.udhaarNote) && (
                         <div className="mt-3 pt-2.5 border-t border-slate-200/70 dark:border-slate-800/80 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs">
                           {liveBill.customerName && (
@@ -1088,10 +806,10 @@ export function BillReceiptModal({
                     >
                       <User size={14} />
                       <span>
-                        {liveBill.isUdhar ? 'Edit Udhar' : 'Put on Udhar'}
+                        {livePaymentStatus.isUdhar ? 'Edit Udhar' : 'Put on Udhar'}
                       </span>
                     </motion.button>
-                    {liveBill.isUdhar && (
+                    {livePaymentStatus.isUdhar && (
                       <motion.button
                         type="button"
                         whileHover={{ scale: 1.015, y: -1 }}
@@ -1458,7 +1176,7 @@ export function BillReceiptModal({
         <div className="text-xs mb-3 border border-black rounded p-2 space-y-0.5">
           <div className="flex justify-between font-bold border-b border-dashed border-black pb-1 mb-1">
             <span>#{shortId}</span>
-            <span>{liveBill.isUdhar ? 'UDHAR DUE' : liveBill.status === 'on_hold' ? 'ON HOLD' : 'PAID'}</span>
+            <span>{livePaymentStatus.badgeLabel}</span>
           </div>
           <div className="flex justify-between">
             <span>Date:</span>
@@ -1490,7 +1208,7 @@ export function BillReceiptModal({
         </div>
 
         <div className="flex justify-between items-center font-black border-2 border-black rounded px-2.5 py-2 text-sm">
-          <span>{liveBill.isUdhar ? 'UDHAR DUE' : 'TOTAL PAID'}</span>
+          <span>{livePaymentStatus.escPosTotalLabel}</span>
           <span className="font-mono text-base">₹{formatPrice(Number(liveBill.total) || 0)}</span>
         </div>
 

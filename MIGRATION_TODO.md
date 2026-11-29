@@ -17,13 +17,14 @@
 >      1. If any local files or app fixes were made, stage all changes (`git add .`).
 >      2. Commit with a clear message (`git commit -m "..."`).
 >      3. Push the updates to the GitHub repository (`git push origin main`).
-> 7. **MANDATORY ANTIGRAVITY CLOUDFLARE SERVER DIRECTIVE (`v1.3.8`)**:
->    * **ONLY USE `gemini-3.5-flash-lite` (Gemini 3.5 Flash-Lite) ON THE CLOUDFLARE SERVER (`cloudflare-worker/buzz-ai.mjs`)**:
->      * Antigravity MUST configure and deploy `cloudflare-worker/buzz-ai.mjs` to use **ONLY `gemini-3.5-flash-lite`** via the Google Gemini REST API (`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:...`) for **ALL** AI endpoints: `/api/gemini/chat`, `/api/gemini/chat-stream`, `/api/gemini/transcribe`, and `/api/gemini/analyze-media`.
->      * **DO NOT use any other model** on Cloudflare — NO Llama (`@cf/meta/llama-*`), NO Gemma (`@cf/google/gemma-*`), NO Mistral, NO Whisper (`@cf/openai/whisper*`), and NO secondary Gemini fallback models. ONLY `gemini-3.5-flash-lite`.
->      * Ensure the Cloudflare Worker secret `GEMINI_API_KEY` is set on the `buzz-ai` worker (`wrangler secret put GEMINI_API_KEY` or Cloudflare Worker Secrets) before deploying `cloudflare-worker/buzz-ai.mjs`, and verify `GET https://buzz-ai.dassusuman2009.workers.dev/api/health` returns `"version": "1.3.8"`, `"model": "gemini-3.5-flash-lite"`, and `"geminiConfigured": true`.
+> 7. **MANDATORY ANTIGRAVITY CLOUDFLARE SERVER DIRECTIVE (`v1.3.8`)** — *See `/ANTIGRAVITY_PROMPT.md` for the complete copy-paste deployment & APK build prompt*:
+>    * **ONLY USE `gemini-3.5-flash-lite` (Gemini 3.5 Flash-Lite) FOR TEXT/CHAT/VISION/ASR ON THE CLOUDFLARE SERVER (`cloudflare-worker/buzz-ai.mjs`)**:
+>      * Antigravity MUST configure and deploy `cloudflare-worker/buzz-ai.mjs` to use **ONLY `gemini-3.5-flash-lite`** via the Google Gemini REST API (`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:...`) for `/api/gemini/chat`, `/api/gemini/chat-stream`, `/api/gemini/transcribe`, and `/api/gemini/analyze-media`.
+>      * `POST /api/gemini/tts` uses **`gemini-3.8-flash-lite-tts`** (`prebuiltVoiceConfig: { voiceName: "Kore" }`, 24kHz WAV) exclusively for the "Listen" button so both Web and Android APK play natural neural speech instead of robotic device TTS.
+>      * **DO NOT use any other model** on Cloudflare — NO Llama (`@cf/meta/llama-*`), NO Gemma (`@cf/google/gemma-*`), NO Mistral, NO Whisper (`@cf/openai/whisper*`), and NO secondary chat fallback models.
+>      * Ensure the Cloudflare Worker secret `GEMINI_API_KEY` is set on the `buzz-ai` worker (`wrangler secret put GEMINI_API_KEY`) before deploying `cloudflare-worker/buzz-ai.mjs`, and verify `GET https://buzz-ai.dassusuman2009.workers.dev/api/health` returns `"version": "1.3.8"`, `"model": "gemini-3.5-flash-lite"`, `"models.tts": "gemini-3.8-flash-lite-tts"`, and `"geminiConfigured": true`.
 >    * **STRICT ENGLISH, BENGALI & HINDI TRANSCRIPTION ONLY (NEVER PUNJABI)**:
->      * Audio transcription (`/api/gemini/transcribe`) on both Cloudflare (`gemini-3.5-flash-lite`) and local `server.ts` MUST accept **ONLY English, Bengali (`বাংলা`), and Hindi (`हिन्दी`)** (plus mixed Banglish/Hinglish).
+>      * Audio transcription (`/api/gemini/transcribe`) on both Cloudflare (`gemini-3.5-flash-lite`, `temperature: 0`, `vocabHints`) and local `server.ts` (`gemini-3.5-transcribe` primary + fallback) MUST accept **ONLY English, Bengali (`বাংলা`), and Hindi (`हिन्दी`)** (plus mixed Banglish/Hinglish).
 >      * Keep the strict anti-Punjabi prompt AND the `hasDisallowedTranscriptScript()` script guard (blocks Gurmukhi `\u0A00-\u0A7F`, Shahmukhi/Urdu `\u0600-\u06FF`, and other non-EN/BN/HI scripts) + automatic Bengali/Hindi corrective retry so Bengali speech is **never** transcribed as Punjabi again.
 > 8. **MANDATORY ANTIGRAVITY SERVER-SIDE NOTIFICATIONS DIRECTIVE (`BuzzNotificationHub` Durable Object)**:
 >    * **ALL NOTIFICATIONS ARE NOW 100% SERVER-SIDE (SINGLE DELIVERY CHANNEL, ZERO DUPLICATES)**:

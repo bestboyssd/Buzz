@@ -42,8 +42,7 @@ import {
 } from "../lib/ProductsContext";
 import { useAuth } from "../lib/AuthContext";
 import { triggerHaptic } from "../lib/haptics";
-import { resizeImage, readUncroppedImageDataUrl, base64ToBytes, getImageUrl, preloadProductImages } from "../lib/imageUtils";
-import { ImageCropperModal } from "../components/ImageCropperModal";
+import { resizeImage, processProductImageAutoCenter, base64ToBytes, getImageUrl, preloadProductImages } from "../lib/imageUtils";
 import { ProfileMenu } from "../components/ProfileMenu";
 import { ProductImagePlaceholder } from "../components/ProductImagePlaceholder";
 import { normalizeProductCategory } from "../lib/geminiApi";
@@ -905,7 +904,6 @@ function AddProductModal({
   const [image, setImage] = useState<string | undefined>(
     editingProduct ? getImageUrl(editingProduct.image) : undefined
   );
-  const [cropProductImageSrc, setCropProductImageSrc] = useState<string | null>(null);
   const [isImageChanged, setIsImageChanged] = useState(false);
   const [isProcessingImage, setIsProcessingImage] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -927,13 +925,14 @@ function AddProductModal({
     }
     setIsProcessingImage(true);
     try {
-      const uncropped = await Promise.race([
-        readUncroppedImageDataUrl(file),
+      const processed = await Promise.race([
+        processProductImageAutoCenter(file, 420),
         new Promise<string>((_, reject) =>
           setTimeout(() => reject(new Error("Image processing timed out")), 6000)
         ),
       ]);
-      setCropProductImageSrc(uncropped);
+      setImage(processed);
+      setIsImageChanged(true);
       setFormError("");
     } catch (err) {
       console.error("Image processing failed", err);
@@ -941,6 +940,7 @@ function AddProductModal({
         const resized = await resizeImage(file);
         setImage(resized);
         setIsImageChanged(true);
+        setFormError("");
       } catch {
         setFormError("Failed to process image");
       }
@@ -1468,21 +1468,6 @@ function AddProductModal({
             </motion.button>
           </motion.div>
         </div>
-
-        <ImageCropperModal
-          isOpen={Boolean(cropProductImageSrc)}
-          imageSrc={cropProductImageSrc}
-          shape="square"
-          title="Adjust Product Photo"
-          targetSize={360}
-          onClose={() => setCropProductImageSrc(null)}
-          onConfirm={(croppedDataUrl) => {
-            setImage(croppedDataUrl);
-            setIsImageChanged(true);
-            setCropProductImageSrc(null);
-            setFormError("");
-          }}
-        />
       </motion.div>
     </div>
   );

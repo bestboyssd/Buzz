@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { motion, AnimatePresence } from "motion/react";
 import { computeLiveThinkingSeconds, computeFinalThoughtSeconds } from "../lib/thinkingTimer";
+import { extractAndStripAiActions, rewriteFalseSuccessActionReply } from "../lib/aiActionParser";
 import {
   Send,
   X,
@@ -1673,6 +1674,8 @@ export function AdminAIAssistant({
       baseInputRef.current = input;
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
+          channelCount: 1,
+          sampleRate: 16000,
           echoCancellation: true,
           noiseSuppression: true,
           autoGainControl: true,
@@ -1693,7 +1696,15 @@ export function AdminAIAssistant({
         }
       }
 
-      const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+      let recorder: MediaRecorder;
+      try {
+        recorder = new MediaRecorder(
+          stream,
+          mimeType ? { mimeType, audioBitsPerSecond: 64000 } : { audioBitsPerSecond: 64000 }
+        );
+      } catch {
+        recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+      }
       mediaRecorderRef.current = recorder;
       audioChunksRef.current = [];
 
@@ -1714,9 +1725,9 @@ export function AdminAIAssistant({
           type: recorder.mimeType || mimeType || "audio/webm",
         });
 
-        if (audioBlob.size < 100) {
+        if (audioBlob.size < 450) {
           setIsTranscribing(false);
-          setErrorMessage("Voice note was too short. Please hold or tap the mic and speak clearly.");
+          setErrorMessage("Voice note was too short. Please tap the mic and speak clearly.");
           return;
         }
 
@@ -1724,7 +1735,11 @@ export function AdminAIAssistant({
         triggerHaptic("light");
 
         try {
-          const transcript = await transcribeAudio(audioBlob);
+          const vocabHints = products
+            .slice(0, 45)
+            .map((p) => String(p?.name || "").trim())
+            .filter(Boolean);
+          const transcript = await transcribeAudio(audioBlob, vocabHints);
           if (transcript && transcript.trim()) {
             triggerHaptic("success");
             const prefix = baseInputRef.current ? baseInputRef.current.trim() : "";
@@ -1752,7 +1767,7 @@ export function AdminAIAssistant({
         }
       };
 
-      recorder.start(200);
+      recorder.start(1000);
       setIsRecording(true);
       setRecordingSeconds(0);
       startAudioVisualizer(stream);
@@ -1938,18 +1953,10 @@ export function AdminAIAssistant({
     stopAllSpeechPlayback();
     const currentReqId = speechRequestIdRef.current;
 
-    const speechText = formatTextForSpeech(text, 520);
+    const speechText = formatTextForSpeech(text, 720);
     if (!speechText) {
       setSpeakingId(null);
       setSynthesizingId(null);
-      return;
-    }
-
-    // On Android native APK where AndroidExporter.speakText is available, use the locked native device TTS engine
-    // so every single message is spoken immediately by the exact same voice without switching between engines
-    const androidBridge = (window as any).AndroidExporter;
-    if (androidBridge && typeof androidBridge.speakText === "function") {
-      fallbackSpeechSynthesis(id, text, currentReqId);
       return;
     }
 
@@ -1957,8 +1964,9 @@ export function AdminAIAssistant({
     setSpeakingId(id);
 
     try {
-      // Single consistent Gemini Neural TTS ("Kore" 24kHz voice via v1beta) with 8s timeout
-      const audioUrl = await synthesizeGeminiVoice(speechText, 8000);
+      // Natural Gemini Neural TTS ("Kore" 24kHz voice) on BOTH Web and Android APK,
+      // falling back to high-quality device TTS only when offline or synthesis fails.
+      const audioUrl = await synthesizeGeminiVoice(speechText, 11500);
       if (speechRequestIdRef.current !== currentReqId) return;
       setSynthesizingId(null);
 
@@ -1980,7 +1988,7 @@ export function AdminAIAssistant({
       };
 
       await audio.play();
-    } catch (err) {
+    } catch {
       if (speechRequestIdRef.current !== currentReqId) return;
       fallbackSpeechSynthesis(id, text, currentReqId);
     }
@@ -2640,7 +2648,8 @@ export function AdminAIAssistant({
           activeWatchdogRef.current = null;
           activeAssistantMsgIdRef.current = null;
 
-          let effectiveReply = String(finalPayload.reply || "").trim();
+          const parsedFinalBubble = extractAndStripAiActions(String(finalPayload.reply || "").trim());
+          let effectiveReply = parsedFinalBubble.cleanText;
           const isBlockedOrRefused =
             !isRealAdmin ||
             isUnauthorizedOrBreakInPrompt(rawPrompt, storeContext) ||
@@ -2648,6 +2657,7 @@ export function AdminAIAssistant({
           const rawCandidateAction = isBlockedOrRefused
             ? null
             : finalPayload.action ||
+              (parsedFinalBubble.action as any) ||
               inferClientActionFromTurn(
                 rawPrompt,
                 effectiveReply,
@@ -2678,6 +2688,8 @@ export function AdminAIAssistant({
             const reqStock = Number((effectiveAction as any).requestedStock ?? 0);
             const pName = effectiveAction.name || "this product";
             effectiveReply = `I cannot add ${reqStock} units for **${pName}** because the maximum stock limit is **10,000 units**. I can only add **10,000 units**. Please confirm below to add **${pName}** with **10,000 units**:`;
+          } else if (effectiveAction) {
+            effectiveReply = rewriteFalseSuccessActionReply(effectiveReply, effectiveAction);
           }
 
           const elapsedSec = computeFinalThoughtSeconds(

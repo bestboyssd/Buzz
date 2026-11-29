@@ -1938,22 +1938,25 @@ export const settleHoldBill = async (bill: Bill): Promise<Bill> => {
             pendingQueue.map((b) => (b.id === billId ? settledBill : b))
         );
     } else {
-        setDoc(
-            doc(db, 'bills', billId),
-            {
-                status: 'completed',
-                isUdhar: false,
-                customerName: '',
-                customerPhone: '',
-                udhaarNote: '',
-                linkedOtherCostId: '',
-                costCategory: '',
-            },
-            { merge: true }
-        ).catch((e) => console.warn('Failed settling Udhar bill:', e));
+        await Promise.race([
+            setDoc(
+                doc(db, 'bills', billId),
+                {
+                    status: 'completed',
+                    isUdhar: false,
+                    customerName: '',
+                    customerPhone: '',
+                    udhaarNote: '',
+                    linkedOtherCostId: '',
+                    costCategory: '',
+                },
+                { merge: true }
+            ).catch((e) => console.warn('Failed settling Udhar bill:', e)),
+            new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+        ]);
     }
 
-    sqliteSaveBill(settledBill).catch(() => {});
+    await sqliteSaveBill(settledBill).catch(() => {});
     window.dispatchEvent(new CustomEvent('offlineBillQueued', { detail: settledBill }));
     return settledBill;
 };
@@ -2011,12 +2014,15 @@ export const saveBillUdhaarDetails = async (
             pendingQueue.map((b) => (b.id === billId ? updatedBill : b))
         );
     } else {
-        setDoc(doc(db, 'bills', billId), firestorePayload, { merge: true }).catch((e) =>
-            console.warn('Failed updating bill Udhar details:', e)
-        );
+        await Promise.race([
+            setDoc(doc(db, 'bills', billId), firestorePayload, { merge: true }).catch((e) =>
+                console.warn('Failed updating bill Udhar details:', e)
+            ),
+            new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+        ]);
     }
 
-    sqliteSaveBill(updatedBill).catch(() => {});
+    await sqliteSaveBill(updatedBill).catch(() => {});
     window.dispatchEvent(new CustomEvent('offlineBillQueued', { detail: updatedBill }));
     return updatedBill;
 };

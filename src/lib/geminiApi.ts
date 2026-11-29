@@ -2,6 +2,15 @@ import { Capacitor } from "@capacitor/core";
 import { db } from "./firebase";
 import { doc, setDoc, getDoc, getDocFromServer, onSnapshot, deleteDoc } from "firebase/firestore";
 import { MAX_PRODUCT_STOCK, MAX_BILL_AMOUNT } from "./utils";
+import {
+  extractAndStripAiActions,
+  stripStreamingJsonTail,
+  normalizeActionCandidate,
+  inferAddProductFromTurn,
+  rewriteFalseSuccessActionReply,
+  normalizeAudioMimeType,
+  sanitizeTranscriptText,
+} from "./aiActionParser";
 
 export interface BatchProductItem {
   name: string;
@@ -903,9 +912,17 @@ export function validateClientAction(
     return null;
   }
 
-  let candidateAction = rawAction && typeof rawAction === "object" && rawAction.type ? { ...rawAction } : null;
+  let candidateAction = normalizeActionCandidate(rawAction);
 
-  // If rawAction is missing, infer from AI reply + prompt (including unspaced run-together prompts)
+  // If rawAction is missing, first check explicit ADD_PRODUCT command recovery
+  if (!candidateAction && (pLower || rLower)) {
+    const inferredAdd = inferAddProductFromTurn(prompt, replyText);
+    if (inferredAdd) {
+      candidateAction = normalizeActionCandidate(inferredAdd);
+    }
+  }
+
+  // If rawAction is still missing, infer stock update from AI reply + prompt (including unspaced run-together prompts)
   if (!candidateAction && products.length > 0 && (pLower || rLower)) {
     const sortedProducts = [...products].sort(
       (a: any, b: any) => (b?.name?.length || 0) - (a?.name?.length || 0)
@@ -990,7 +1007,7 @@ export function validateClientAction(
     return null;
   }
 
-  const action = { ...candidateAction };
+  const action: any = { ...candidateAction };
 
   switch (action.type) {
     case "ADD_EXPENSE": {
@@ -1029,9 +1046,9 @@ export function validateClientAction(
         let anyCapped = false;
         let maxReqStock = 0;
         for (const item of action.products) {
-          const itemName = String(item?.name || item?.productName || "").trim();
-          const itemPrice = Math.min(MAX_BILL_AMOUNT, Number(item?.price ?? item?.newPrice));
-          const rawItemStock = Number(item?.stock) || 0;
+          const itemName = String(item?.name || item?.productName || item?.item || "").trim();
+          const itemPrice = Math.min(MAX_BILL_AMOUNT, Number(item?.price ?? item?.sellingPrice ?? item?.mrp ?? item?.rate ?? item?.newPrice));
+          const rawItemStock = Number(item?.stock ?? item?.quantity ?? item?.qty ?? item?.units) || 0;
           if (rawItemStock > MAX_PRODUCT_STOCK) {
             anyCapped = true;
             maxReqStock = Math.max(maxReqStock, rawItemStock);
@@ -1071,15 +1088,15 @@ export function validateClientAction(
         }
       }
 
-      const name = String(action.name || action.productName || "").trim();
+      const name = String(action.name || action.productName || action.item || "").trim();
       if (!name || CLIENT_PLACEHOLDER_TITLES.has(name.toLowerCase())) {
         return null;
       }
-      const price = Math.min(MAX_BILL_AMOUNT, Number(action.price ?? action.newPrice));
+      const price = Math.min(MAX_BILL_AMOUNT, Number(action.price ?? action.sellingPrice ?? action.mrp ?? action.rate ?? action.newPrice));
       if (isNaN(price) || price <= 0) {
         return null;
       }
-      const rawStock = Number(action.stock) || 0;
+      const rawStock = Number(action.stock ?? action.quantity ?? action.qty ?? action.units) || 0;
       if (rawStock > MAX_PRODUCT_STOCK) {
         action.cappedAtMaxStock = true;
         action.requestedStock = rawStock;
@@ -2127,11 +2144,15 @@ export async function askGeminiAssistantStream(
 
   const safeComplete = (payload: AssistantResponse) => {
     if (completed || userAborted) return;
-    let cleanReply = sanitizeLatexAndMathFormatting(
-      String(payload.reply || lastStreamedChunk || "").trim()
-    );
-    if (!cleanReply) return;
-    let act = payload.action;
+    const rawCombined = String(payload.reply || lastStreamedChunk || "").trim();
+    const stripped = extractAndStripAiActions(rawCombined);
+    let cleanReply = sanitizeLatexAndMathFormatting(stripped.cleanText);
+    let act = payload.action || (stripped.action
+      ? validateClientAction(stripped.action, prompt, cleanReply, compactedContext)
+      : null);
+
+    if (!cleanReply && !act) return;
+
     if (act && act.type === "UPDATE_STOCK" && act.cappedAtMaxStock) {
       const maxCanAdd = Number(act.maxCanAdd ?? act.quantityChange ?? 0);
       const requestedAdded = Number(act.requestedAdded ?? 0);
@@ -2145,21 +2166,14 @@ export async function askGeminiAssistantStream(
     } else if (act && act.type === "ADD_PRODUCT" && act.cappedAtMaxStock) {
       const reqStock = Number(act.requestedStock ?? 0);
       cleanReply = `I cannot add ${reqStock} units for **${act.name}** because the maximum stock limit is **10,000 units**. I can only add **10,000 units**. Please confirm below to add **${act.name}** with **10,000 units**:`;
-    } else if (act && (act.type === "UPDATE_STOCK" || act.type === "UPDATE_PRICE")) {
-      const claimsAlreadyUpdatedOrWrongDelete =
-        /\b(?:i\s+have\s+(?:now\s+)?(?:manually\s+)?(?:updated|added|increased|decreased|reduced|changed|set)|i've\s+(?:updated|added|increased|decreased|reduced|changed|set)|has\s+been\s+(?:successfully\s+)?(?:updated|increased|decreased|reduced|added|changed|set)|remove\s+the\b[\s\S]{0,60}?\bfrom\s+the\s+catalog|permanently\s+delete\s+the\s+item|delete\s+this\s+product)\b/i.test(
-          cleanReply
-        );
-      if (claimsAlreadyUpdatedOrWrongDelete) {
-        if (act.type === "UPDATE_STOCK") {
-          const delta = Number(act.quantityChange) || 0;
-          const deltaStr = delta >= 0 ? `+${delta}` : `${delta}`;
-          cleanReply = `I have prepared the stock update for **${act.productName}** (${act.currentStock ?? 0} ➔ **${act.newStock ?? 0} units**, ${deltaStr}). Please tap **Confirm Stock Update** below to apply it to your live catalog:`;
-        } else {
-          cleanReply = `I have prepared the price update for **${act.productName}** (₹${act.currentPrice ?? 0} ➔ **₹${act.newPrice ?? 0}**). Please tap **Confirm Price Update** below to apply it:`;
-        }
-      }
+    } else if (act) {
+      cleanReply = rewriteFalseSuccessActionReply(cleanReply, act);
     }
+
+    if (!cleanReply && act) {
+      cleanReply = rewriteFalseSuccessActionReply("", act) || "Prepared your requested store update. Tap **Confirm** below:";
+    }
+
     completed = true;
     if (timeoutId !== null) {
       clearTimeout(timeoutId);
@@ -2235,19 +2249,22 @@ export async function askGeminiAssistantStream(
               const data = await response.json().catch(() => ({}));
               if (response.ok) {
                 lastHttpFailureAt = 0;
-                const replyStr = String(data?.reply || "").trim();
-                if (replyStr) {
+                const rawReplyStr = String(data?.reply || "").trim();
+                const parsedHttp = extractAndStripAiActions(rawReplyStr);
+                const replyStr = parsedHttp.cleanText;
+                const validatedHttpAction = validateClientAction(
+                  data.action || parsedHttp.action || localActionCandidate,
+                  prompt,
+                  replyStr || rawReplyStr,
+                  compactedContext
+                );
+                if (replyStr || validatedHttpAction) {
                   const payload: AssistantResponse = {
-                    reply: replyStr,
-                    action: validateClientAction(
-                      data.action || localActionCandidate,
-                      prompt,
-                      replyStr,
-                      compactedContext
-                    ),
-                    thought: data.thought || generateDynamicThought(prompt, replyStr, storeContext),
+                    reply: replyStr || rewriteFalseSuccessActionReply("", validatedHttpAction),
+                    action: validatedHttpAction,
+                    thought: data.thought || parsedHttp.thought || generateDynamicThought(prompt, replyStr, storeContext),
                   };
-                  emitChunk(replyStr);
+                  if (payload.reply) emitChunk(payload.reply);
                   safeComplete(payload);
                   try {
                     controller.abort();
@@ -2329,43 +2346,38 @@ export async function askGeminiAssistantStream(
           }
           if (parsed.chunk) {
             accumulatedRaw += parsed.chunk;
-            const cleanDisplay = accumulatedRaw
-              .replace(/<thought>[\s\S]*?<\/thought>/g, "")
-              .replace(/<thought>[\s\S]*$/g, "")
-              .replace(/```(?:action|json)?\s*\{[\s\S]*?"type"[\s\S]*?```/gi, "")
-              .replace(/```(?:action|json)?\s*\{[\s\S]*$/gi, "")
-              .replace(/```action[\s\S]*?```/g, "")
-              .replace(/```action[\s\S]*$/g, "")
-              .trim();
+            const cleanDisplay = stripStreamingJsonTail(accumulatedRaw);
             if (cleanDisplay && !userAborted && !completed) {
               emitChunk(cleanDisplay);
               refreshStreamTimeout(8000);
             }
           }
           if (parsed.done) {
-            let finalThought = parsed.thought;
+            const parsedFromDone = extractAndStripAiActions(parsed.fullText || accumulatedRaw);
+            let finalThought = parsed.thought || parsedFromDone.thought;
             if (!finalThought) {
-              const thMatch = accumulatedRaw.match(/<thought>\s*([\s\S]*?)\s*<\/thought>/);
-              if (thMatch && thMatch[1]) finalThought = thMatch[1].trim();
-            }
-            if (!finalThought) {
-              finalThought = generateDynamicThought(prompt, parsed.fullText, storeContext);
+              finalThought = generateDynamicThought(prompt, parsedFromDone.cleanText, storeContext);
             }
 
             const validatedAction = validateClientAction(
-              parsed.action || localActionCandidate,
+              parsed.action || parsedFromDone.action || localActionCandidate,
               prompt,
-              parsed.fullText,
+              parsedFromDone.cleanText || parsed.fullText || accumulatedRaw,
               compactedContext
             );
 
+            const resolvedReply =
+              parsedFromDone.cleanText ||
+              stripStreamingJsonTail(lastStreamedChunk) ||
+              (validatedAction ? rewriteFalseSuccessActionReply("", validatedAction) : "");
+
             finalPayload = {
-              reply: parsed.fullText || lastStreamedChunk,
+              reply: resolvedReply,
               action: validatedAction,
               thought: finalThought,
               rawText: accumulatedRaw,
             };
-            if (String(finalPayload.reply || "").trim()) {
+            if (String(finalPayload.reply || "").trim() || validatedAction) {
               safeComplete(finalPayload);
               try {
                 reader.cancel().catch(() => {});
@@ -2416,28 +2428,20 @@ export async function askGeminiAssistantStream(
         return finalPayload;
       }
 
-      const clean = accumulatedRaw
-        .replace(/<thought>[\s\S]*?<\/thought>/g, "")
-        .replace(/```action[\s\S]*?```/g, "")
-        .trim();
+      const parsedFallback = extractAndStripAiActions(accumulatedRaw);
+      const clean = parsedFallback.cleanText;
+      const fallbackAction = validateClientAction(
+        parsedFallback.action || localActionCandidate,
+        prompt,
+        clean || accumulatedRaw,
+        compactedContext
+      );
 
-      if (clean) {
-        let actionData: any = null;
-        const actionMatch = accumulatedRaw.match(/```action\s*([\s\S]*?)\s*```/);
-        if (actionMatch && actionMatch[1]) {
-          try {
-            actionData = JSON.parse(actionMatch[1]);
-          } catch {}
-        }
+      if (clean || fallbackAction) {
         const built: AssistantResponse = {
-          reply: clean,
-          action: validateClientAction(
-            actionData || localActionCandidate,
-            prompt,
-            clean,
-            compactedContext
-          ),
-          thought: generateDynamicThought(prompt, clean, storeContext),
+          reply: clean || rewriteFalseSuccessActionReply("", fallbackAction),
+          action: fallbackAction,
+          thought: parsedFallback.thought || generateDynamicThought(prompt, clean, storeContext),
           rawText: accumulatedRaw,
         };
         safeComplete(built);
@@ -3961,7 +3965,8 @@ function clientPcmToWavBase64(pcmBase64: string, sampleRate: number = 24000): st
 
 async function transcribeViaFirestoreBridge(
   audioBase64: string,
-  mimeType: string
+  mimeType: string,
+  vocabHints: string[] = []
 ): Promise<string> {
   const reqId = `ai_rpc_req_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const reqRef = doc(db, "settings", reqId);
@@ -3999,7 +4004,7 @@ async function transcribeViaFirestoreBridge(
         settled = true;
         clearTimeout(timer);
         cleanup();
-        resolve(data.transcript.trim());
+        resolve(sanitizeTranscriptText(data.transcript));
       } else if (data.status === "error") {
         settled = true;
         clearTimeout(timer);
@@ -4040,6 +4045,7 @@ async function transcribeViaFirestoreBridge(
       status: "pending",
       audioBase64,
       mimeType,
+      ...(vocabHints.length > 0 ? { vocabHints: vocabHints.slice(0, 50) } : {}),
       createdAt: Date.now(),
     })
       .then(() => {
@@ -4072,7 +4078,10 @@ export function hasDisallowedTranscriptScript(text: string): boolean {
   return DISALLOWED_TRANSCRIPT_SCRIPT_RE.test(String(text || ""));
 }
 
-export async function transcribeAudio(audioBlob: Blob): Promise<string> {
+export async function transcribeAudio(
+  audioBlob: Blob,
+  vocabHints: string[] = []
+): Promise<string> {
   // Convert Blob to base64 string safely in chunks
   const arrayBuffer = await audioBlob.arrayBuffer();
   const bytes = new Uint8Array(arrayBuffer);
@@ -4085,8 +4094,13 @@ export async function transcribeAudio(audioBlob: Blob): Promise<string> {
     );
   }
   const audioBase64 = btoa(binary);
-  const rawType = (audioBlob.type || "audio/webm").split(";")[0].trim();
-  const mimeType = rawType || "audio/webm";
+  const mimeType = normalizeAudioMimeType(audioBlob.type);
+  const cleanHints = Array.isArray(vocabHints)
+    ? vocabHints
+        .map((h) => String(h || "").trim())
+        .filter((h) => h.length >= 2 && h.length <= 45)
+        .slice(0, 50)
+    : [];
 
   const httpTranscribePromise = Promise.any(
     getCandidateApiBaseUrls().map(async (baseUrl): Promise<string> => {
@@ -4102,6 +4116,7 @@ export async function transcribeAudio(audioBlob: Blob): Promise<string> {
           body: JSON.stringify({
             audioBase64,
             mimeType,
+            ...(cleanHints.length > 0 ? { vocabHints: cleanHints } : {}),
           }),
           signal: controller.signal,
         });
@@ -4110,7 +4125,7 @@ export async function transcribeAudio(audioBlob: Blob): Promise<string> {
         if (response.ok && contentType.includes("application/json")) {
           lastHttpFailureAt = 0;
           const data = await response.json();
-          const transcript = typeof data?.transcript === "string" ? data.transcript.trim() : "";
+          const transcript = typeof data?.transcript === "string" ? sanitizeTranscriptText(data.transcript) : "";
           if (transcript) {
             if (hasDisallowedTranscriptScript(transcript)) {
               throw new Error("Rejected non-English/Bengali/Hindi transcript script");
@@ -4126,8 +4141,12 @@ export async function transcribeAudio(audioBlob: Blob): Promise<string> {
     })
   );
 
-  const bridgeTranscribePromise = transcribeViaFirestoreBridge(audioBase64, mimeType).then((t) => {
-    const clean = t ? t.trim() : "";
+  const bridgeTranscribePromise = transcribeViaFirestoreBridge(
+    audioBase64,
+    mimeType,
+    cleanHints
+  ).then((t) => {
+    const clean = sanitizeTranscriptText(t);
     if (clean && !hasDisallowedTranscriptScript(clean)) return clean;
     throw new Error("Empty or invalid bridge transcript");
   });
@@ -4142,17 +4161,20 @@ export async function transcribeAudio(audioBlob: Blob): Promise<string> {
 // In-memory client cache for synthesized audio to ensure instant replay (<20ms)
 const clientTtsCache = new Map<string, string>();
 
-export function formatTextForSpeech(raw: string, maxChars: number = 520): string {
+export function formatTextForSpeech(raw: string, maxChars: number = 720): string {
   const hasBengali = /[\u0980-\u09FF]/.test(raw);
-  const currencyWord = hasBengali ? "টাকা" : "rupees";
+  const hasHindi = !hasBengali && /[\u0900-\u097F]/.test(raw);
+  const currencyWord = hasBengali ? "টাকা" : hasHindi ? "रुपये" : "rupees";
+  const toWord = hasBengali ? " থেকে " : hasHindi ? " से " : " to ";
+  const txnWord = hasBengali ? "ট্রানজেকশন" : hasHindi ? "ट्रांज़ैक्शन" : "transaction";
   return raw
     .replace(/^(?:read\s+the\s+following\s+message\s+aloud[^:\n]*:|say\s+in\s+a\s+[^:\n]*:)\s*/i, "")
     .replace(/```[\s\S]*?```/g, "")
     .replace(/<thought>[\s\S]*?<\/thought>/g, "")
-    .replace(/#([a-zA-Z0-9_-]{5,})/g, hasBengali ? "ট্রানজেকশন" : "transaction")
+    .replace(/#([a-zA-Z0-9_-]{5,})/g, txnWord)
     .replace(/₹\s*([\d\u09E6-\u09EF\u0966-\u096F]+(?:\.[\d\u09E6-\u09EF\u0966-\u096F]+)?)/g, `$1 ${currencyWord}`)
     .replace(/([\d\u09E6-\u09EF\u0966-\u096F]+)\s*[×x]\s*/g, "$1 ")
-    .replace(/➔|→/g, hasBengali ? " থেকে " : " to ")
+    .replace(/➔|→/g, toWord)
     .replace(/[*#_`~>]/g, "")
     .replace(/^[•\-]\s*/gm, "")
     .replace(/\n+/g, ". ")
@@ -4247,70 +4269,73 @@ async function ttsViaFirestoreBridge(
   });
 }
 
-export async function synthesizeGeminiVoice(text: string, timeoutMs: number = 5000): Promise<string> {
-  const cleanKey = formatTextForSpeech(text, 400);
+export async function synthesizeGeminiVoice(text: string, timeoutMs: number = 11500): Promise<string> {
+  const cleanKey = formatTextForSpeech(text, 720);
   if (!cleanKey) {
     throw new Error("Empty speech text");
   }
-  const cacheKey = `v2:${cleanKey}`;
+  const cacheKey = `v3:${cleanKey}`;
   if (clientTtsCache.has(cacheKey)) {
     return clientTtsCache.get(cacheKey)!;
   }
 
-  // 1. Call server endpoint /api/gemini/tts when direct HTTP is available
-  if (!shouldPreferFirestoreBridge()) {
-    for (const baseUrl of getCandidateApiBaseUrls()) {
-      const endpoint = `${baseUrl}/api/gemini/tts`;
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), Math.min(timeoutMs, 8000));
+  const cacheAndReturn = (rawAudioBase64: string): string => {
+    const wavB64 = clientPcmToWavBase64(rawAudioBase64, 24000);
+    const dataUri = `data:audio/wav;base64,${wavB64}`;
+    if (clientTtsCache.size > 40) {
+      const oldestKey = clientTtsCache.keys().next().value;
+      if (oldestKey) clientTtsCache.delete(oldestKey);
+    }
+    clientTtsCache.set(cacheKey, dataUri);
+    return dataUri;
+  };
 
-      try {
-        const response = await fetch(endpoint, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ text: cleanKey }),
-          signal: controller.signal,
-        });
-
-        clearTimeout(timer);
-        const contentType = response.headers.get("content-type") || "";
-        if (response.ok && contentType.includes("application/json")) {
-          lastHttpFailureAt = 0;
-          const data = await response.json();
-          if (data?.audioBase64) {
-            const wavB64 = clientPcmToWavBase64(data.audioBase64, 24000);
-            const dataUri = `data:audio/wav;base64,${wavB64}`;
-            if (clientTtsCache.size > 40) {
-              const oldestKey = clientTtsCache.keys().next().value;
-              if (oldestKey) clientTtsCache.delete(oldestKey);
+  // 1. Race all candidate HTTP endpoints (/api/gemini/tts on Cloudflare Worker & local server)
+  const candidateUrls = getCandidateApiBaseUrls();
+  if (candidateUrls.length > 0) {
+    try {
+      const audioBase64 = await Promise.any(
+        candidateUrls.map(async (baseUrl): Promise<string> => {
+          const endpoint = `${baseUrl}/api/gemini/tts`;
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), Math.min(timeoutMs, 11500));
+          try {
+            const response = await fetch(endpoint, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({ text: cleanKey }),
+              signal: controller.signal,
+            });
+            clearTimeout(timer);
+            const contentType = response.headers.get("content-type") || "";
+            if (response.ok && contentType.includes("application/json")) {
+              const data = await response.json();
+              if (data?.audioBase64) {
+                return String(data.audioBase64);
+              }
             }
-            clientTtsCache.set(cacheKey, dataUri);
-            return dataUri;
+            throw new Error(`TTS endpoint status ${response.status}`);
+          } catch (err) {
+            clearTimeout(timer);
+            throw err;
           }
-        } else {
-          lastHttpFailureAt = Date.now();
-        }
-      } catch {
-        clearTimeout(timer);
-        lastHttpFailureAt = Date.now();
+        })
+      );
+      if (audioBase64) {
+        return cacheAndReturn(audioBase64);
       }
+    } catch {
+      // Fall through to Firestore RPC bridge
     }
   }
 
   // 2. Server-side Firestore RPC bridge fallback
   try {
-    const audioBase64 = await ttsViaFirestoreBridge(cleanKey, Math.min(timeoutMs, 8000));
+    const audioBase64 = await ttsViaFirestoreBridge(cleanKey, Math.min(timeoutMs, 10000));
     if (audioBase64) {
-      const wavB64 = clientPcmToWavBase64(audioBase64, 24000);
-      const dataUri = `data:audio/wav;base64,${wavB64}`;
-      if (clientTtsCache.size > 40) {
-        const oldestKey = clientTtsCache.keys().next().value;
-        if (oldestKey) clientTtsCache.delete(oldestKey);
-      }
-      clientTtsCache.set(cacheKey, dataUri);
-      return dataUri;
+      return cacheAndReturn(audioBase64);
     }
   } catch {}
 
@@ -4318,9 +4343,9 @@ export async function synthesizeGeminiVoice(text: string, timeoutMs: number = 50
 }
 
 /**
- * Client-side safety net: if the AI's reply text or user's command describes a stock or price
- * update for a catalog product without returning an explicit action object, deterministically
- * synthesize the validated AssistantAction so the AI never claims it updated stock without applying/attaching it.
+ * Client-side safety net: if the AI's reply text or user's command describes a new product,
+ * stock, or price update without returning an explicit action object, deterministically
+ * synthesize the validated AssistantAction so the AI never claims it applied a change without a Confirm card.
  */
 export function inferClientActionFromTurn(
   rawPrompt: string,
@@ -4333,6 +4358,13 @@ export function inferClientActionFromTurn(
     isAiRefusalReply(replyText)
   ) {
     return null;
+  }
+
+  // 0. Check explicit ADD_PRODUCT command recovery even when catalog is currently empty
+  const inferredAdd = inferAddProductFromTurn(rawPrompt, replyText);
+  if (inferredAdd) {
+    const validatedAdd = validateClientAction(inferredAdd, rawPrompt, replyText, storeContext);
+    if (validatedAdd) return validatedAdd;
   }
 
   const products = storeContext?.products || [];

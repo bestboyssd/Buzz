@@ -21,6 +21,14 @@ import { fileURLToPath } from "url";
 import fs from "fs";
 import dotenv from "dotenv";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
+import {
+  extractAndStripAiActions,
+  normalizeActionCandidate,
+  inferAddProductFromTurn,
+  rewriteFalseSuccessActionReply,
+  normalizeAudioMimeType,
+  sanitizeTranscriptText,
+} from "./src/lib/aiActionParser.ts";
 import { initializeApp, getApps, getApp } from "firebase/app";
 import {
   getFirestore,
@@ -3917,21 +3925,16 @@ export function extractOrInferServerAction(
   snapshot: StoreSnapshot,
   conversationHistory: any[] = []
 ): { cleanDisplayText: string; actionData: any } {
-  let rawAction: any = null;
-  const actionMatch =
-    rawFullOutput.match(/```action\s*([\s\S]*?)\s*```/i) ||
-    rawFullOutput.match(/```(?:json)?\s*(\{[\s\S]*?"type"\s*:\s*"[A-Z_]+"[\s\S]*?\})\s*```/i);
-  if (actionMatch && actionMatch[1]) {
-    try {
-      rawAction = JSON.parse(actionMatch[1].trim());
-    } catch {}
-  }
+  const parsedOutput = extractAndStripAiActions(rawFullOutput);
+  let rawAction: any = parsedOutput.action ? normalizeActionCandidate(parsedOutput.action) : null;
+  let cleanDisplayText = parsedOutput.cleanText;
 
-  let cleanDisplayText = rawFullOutput
-    .replace(/<thought>[\s\S]*?<\/thought>/g, "")
-    .replace(/```action[\s\S]*?```/gi, "")
-    .replace(/```(?:json)?\s*\{[\s\S]*?"type"\s*:\s*"[A-Z_]+"[\s\S]*?\}\s*```/gi, "")
-    .trim();
+  if (!rawAction) {
+    const inferredAdd = inferAddProductFromTurn(cleanPrompt, cleanDisplayText);
+    if (inferredAdd) {
+      rawAction = normalizeActionCandidate(inferredAdd);
+    }
+  }
 
   if (!rawAction) {
     const deterministicCandidate = generateLocalDeterministicResponse(
@@ -3940,7 +3943,7 @@ export function extractOrInferServerAction(
       conversationHistory
     ).action;
     if (deterministicCandidate) {
-      rawAction = deterministicCandidate;
+      rawAction = normalizeActionCandidate(deterministicCandidate);
     }
   }
 
@@ -4094,6 +4097,8 @@ export function extractOrInferServerAction(
   } else if (actionData && actionData.type === "ADD_PRODUCT" && actionData.cappedAtMaxStock) {
     const reqStock = Number(actionData.requestedStock ?? 0);
     cleanDisplayText = `I cannot add ${reqStock} units for **${actionData.name}** because the maximum stock limit is **10,000 units**. I can only add **10,000 units**. Please confirm below to add **${actionData.name}** with **10,000 units**:`;
+  } else if (actionData && (actionData.type === "ADD_PRODUCT" || actionData.type === "ADD_EXPENSE")) {
+    cleanDisplayText = rewriteFalseSuccessActionReply(cleanDisplayText, actionData);
   }
 
   // If an authorized Admin requested deleting multiple specific products (e.g. "delete just luchi and cat and boy")
@@ -4725,15 +4730,18 @@ const ttsMemoryCache = new Map<string, { audioBase64: string; mimeType: string }
 
 function formatSpeechText(raw: string): string {
   const hasBengali = /[\u0980-\u09FF]/.test(raw);
-  const currencyWord = hasBengali ? "টাকা" : "rupees";
+  const hasHindi = !hasBengali && /[\u0900-\u097F]/.test(raw);
+  const currencyWord = hasBengali ? "টাকা" : hasHindi ? "रुपये" : "rupees";
+  const toWord = hasBengali ? " থেকে " : hasHindi ? " से " : " to ";
+  const txnWord = hasBengali ? "ট্রানজেকশন" : hasHindi ? "ट्रांज़ैक्शन" : "transaction";
   return raw
     .replace(/^(?:read\s+the\s+following\s+message\s+aloud[^:\n]*:|say\s+in\s+a\s+[^:\n]*:)\s*/i, "")
     .replace(/```[\s\S]*?```/g, "")
     .replace(/<thought>[\s\S]*?<\/thought>/g, "")
-    .replace(/#([a-zA-Z0-9_-]{5,})/g, hasBengali ? "ট্রানজেকশন" : "transaction")
+    .replace(/#([a-zA-Z0-9_-]{5,})/g, txnWord)
     .replace(/₹\s*([\d\u09E6-\u09EF\u0966-\u096F]+(?:\.[\d\u09E6-\u09EF\u0966-\u096F]+)?)/g, `$1 ${currencyWord}`)
     .replace(/([\d\u09E6-\u09EF\u0966-\u096F]+)\s*[×x]\s*/g, "$1 ")
-    .replace(/➔|→/g, hasBengali ? " থেকে " : " to ")
+    .replace(/➔|→/g, toWord)
     .replace(/[*#_`~>]/g, "")
     .replace(/^[•\-]\s*/gm, "")
     .replace(/\n+/g, ". ")
@@ -4785,15 +4793,15 @@ app.post("/api/gemini/tts", async (req, res) => {
       return;
     }
 
-    const cleanSpeech = formatSpeechText(text).slice(0, 400);
+    const cleanSpeech = formatSpeechText(text).slice(0, 720);
 
     if (!cleanSpeech) {
       res.status(400).json({ error: "No readable speech content." });
       return;
     }
 
-    // Cache lookup for instant <5ms replay (v2 key invalidates any legacy prompt-prefixed audio)
-    const cacheKey = `v2:${cleanSpeech}`;
+    // Cache lookup for instant <5ms replay
+    const cacheKey = `v3:${cleanSpeech}`;
     const cached = ttsMemoryCache.get(cacheKey);
     if (cached) {
       res.json(cached);
@@ -4814,7 +4822,7 @@ app.post("/api/gemini/tts", async (req, res) => {
                 {
                   text: cleanSpeech,
                   speechMetadata: {
-                    style: "Calm, warm, consistent assistant",
+                    style: "Warm, clear, natural retail assistant speaking smoothly",
                   },
                 } as any,
               ],
@@ -4832,7 +4840,7 @@ app.post("/api/gemini/tts", async (req, res) => {
           },
         }),
         new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error("TTS request timed out")), 7500)
+          setTimeout(() => reject(new Error("TTS request timed out")), 11500)
         ),
       ]);
 
@@ -4877,15 +4885,24 @@ function hasDisallowedTranscriptScript(text: string): boolean {
 
 async function executeFastAudioTranscription(
   audioBase64: string,
-  mimeType: string
+  mimeType: string,
+  vocabHints: string[] = []
 ): Promise<string> {
-  const cleanMime = (() => {
-    const base = String(mimeType || "audio/webm").split(";")[0].trim().toLowerCase();
-    return base.startsWith("audio/") ? base : "audio/webm";
-  })();
+  const cleanMime = normalizeAudioMimeType(mimeType);
   const cleanB64 = String(audioBase64 || "").includes(",")
     ? String(audioBase64).split(",").pop()!.trim()
     : String(audioBase64 || "").trim();
+
+  const cleanHints = Array.isArray(vocabHints)
+    ? vocabHints
+        .map((h) => String(h || "").trim())
+        .filter((h) => h.length >= 2 && h.length <= 45)
+        .slice(0, 45)
+    : [];
+  const vocabSuffix =
+    cleanHints.length > 0
+      ? `\n7. STORE PRODUCT VOCABULARY (prefer these exact spellings if mentioned): ${cleanHints.join(", ")}.`
+      : "";
 
   const transcribePrompt = `Transcribe this spoken audio clip accurately for a retail store voice assistant in West Bengal, India.
 STRICT LANGUAGE & SCRIPT RULES (MANDATORY):
@@ -4894,13 +4911,13 @@ STRICT LANGUAGE & SCRIPT RULES (MANDATORY):
 3. ABSOLUTELY FORBIDDEN LANGUAGES & SCRIPTS: NEVER transcribe this audio as Punjabi (Gurmukhi ਪੰਜਾਬੀ or Shahmukhi/Urdu پنجابی), Gujarati, Marathi, Odia, Tamil, Telugu, Kannada, Malayalam, Arabic, or any other language/script.
 4. DISAMBIGUATION RULE: Short or noisy Bengali speech can sometimes sound superficially similar to Punjabi or Urdu — NEVER output Punjabi or Urdu. If speech is ambiguous between Bengali and Punjabi/Urdu/other Indic languages, ALWAYS interpret and transcribe it as Bengali (বাংলা) or Hindi (हिन्दी).
 5. UNPATCHY / PAUSED SPEECH: The speaker may pause, hesitate, repeat a word, or speak in broken/patchy segments across the recording. Listen to the entire audio clip from start to finish and stitch all spoken fragments together into one smooth, complete, coherent sentence without cutting off after a pause.
-6. Convert spoken numbers (e.g., এক, দুই, পাঁচ, দশ, কুড়ি, পঞ্চাশ, একশো, एक, दो, दस, ten, twenty) into standard ASCII digits (0-9, e.g. 1, 2, 5, 10, 20, 50, 100).
+6. Convert spoken numbers (e.g., এক, দুই, পাঁচ, দশ, কুড়ি, পঞ্চাশ, একশো, एक, दो, दस, ten, twenty) into standard ASCII digits (0-9, e.g. 1, 2, 5, 10, 20, 50, 100).${vocabSuffix}
 Output ONLY the final transcription text with no quotes or commentary.`;
 
   const correctiveRetryPrompt = `CORRECTION REQUIRED: The previous transcription used a forbidden script (such as Punjabi Gurmukhi/Shahmukhi or Urdu).
 This speaker ONLY speaks English, Bengali (বাংলা), or Hindi (हिन्दी) — NEVER Punjabi.
 Re-listen carefully to the entire audio clip and transcribe it STRICTLY using ONLY Bengali script (বাংলা), Hindi Devanagari script (हिन्दी), or English Latin script.
-NEVER output Gurmukhi (ਪੰਜਾਬੀ), Urdu/Arabic, or any other script. Convert spoken numbers to digits (0-9).
+NEVER output Gurmukhi (ਪੰਜਾਬੀ), Urdu/Arabic, or any other script. Convert spoken numbers to digits (0-9).${vocabSuffix}
 Output ONLY the final transcription text with no quotes or commentary.`;
 
   const buildContents = (promptText: string) => [
@@ -4930,7 +4947,8 @@ Output ONLY the final transcription text with no quotes or commentary.`;
         model,
         contents: buildContents(promptText),
         config: {
-          maxOutputTokens: 250,
+          temperature: 0,
+          maxOutputTokens: 320,
           ...(model === "gemini-3.1-flash-lite"
             ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
             : model === "gemini-4-hydrogen"
@@ -4942,7 +4960,7 @@ Output ONLY the final transcription text with no quotes or commentary.`;
         setTimeout(() => reject(new Error(`Transcription timeout on ${model}`)), timeoutMs)
       ),
     ]);
-    const text = typeof response?.text === "string" ? response.text.trim() : "";
+    const text = sanitizeTranscriptText(typeof response?.text === "string" ? response.text : "");
     if (!text) {
       throw new Error(`Empty transcript from ${model}`);
     }
@@ -4952,16 +4970,23 @@ Output ONLY the final transcription text with no quotes or commentary.`;
     return text;
   };
 
+  // Prefer dedicated high-accuracy ASR model gemini-3.5-transcribe first
+  try {
+    return await callTranscribeModel("gemini-3.5-transcribe", 6500, transcribePrompt);
+  } catch {
+    // Fall through to multi-model resilient race + corrective retry
+  }
+
   try {
     let settled = false;
-    const p1 = callTranscribeModel("gemini-3.1-flash-lite", 4000).then((r) => {
+    const p1 = callTranscribeModel("gemini-3.1-flash-lite", 4500).then((r) => {
       settled = true;
       return r;
     });
     const p2 = new Promise<string>((resolve, reject) => {
       const t = setTimeout(() => {
         if (settled) return;
-        callTranscribeModel("gemini-4-hydrogen", 5000).then((r) => {
+        callTranscribeModel("gemini-4-hydrogen", 5500).then((r) => {
           settled = true;
           resolve(r);
         }, reject);
@@ -4971,7 +4996,7 @@ Output ONLY the final transcription text with no quotes or commentary.`;
         () => {
           clearTimeout(t);
           if (!settled) {
-            callTranscribeModel("gemini-4-hydrogen", 5000).then((r) => {
+            callTranscribeModel("gemini-4-hydrogen", 5500).then((r) => {
               settled = true;
               resolve(r);
             }, reject);
@@ -4981,9 +5006,9 @@ Output ONLY the final transcription text with no quotes or commentary.`;
     });
     return await Promise.any([p1, p2]);
   } catch {
-    for (const fallbackModel of ["gemini-4-hydrogen", "gemini-3.1-flash-lite"]) {
+    for (const fallbackModel of ["gemini-3.5-transcribe", "gemini-4-hydrogen", "gemini-3.1-flash-lite"]) {
       try {
-        return await callTranscribeModel(fallbackModel, 5500, correctiveRetryPrompt);
+        return await callTranscribeModel(fallbackModel, 6000, correctiveRetryPrompt);
       } catch {}
     }
     throw new Error("Could not transcribe audio clip in English, Bengali, or Hindi.");
@@ -4992,7 +5017,7 @@ Output ONLY the final transcription text with no quotes or commentary.`;
 
 app.post("/api/gemini/transcribe", async (req, res) => {
   try {
-    const { audioBase64, mimeType = "audio/webm" } = req.body;
+    const { audioBase64, mimeType = "audio/webm", vocabHints = [] } = req.body;
     if (!audioBase64) {
       res.status(400).json({ error: "Missing 'audioBase64' in request body." });
       return;
@@ -5003,7 +5028,11 @@ app.post("/api/gemini/transcribe", async (req, res) => {
       return;
     }
 
-    const transcript = await executeFastAudioTranscription(audioBase64, mimeType);
+    const transcript = await executeFastAudioTranscription(
+      audioBase64,
+      mimeType,
+      Array.isArray(vocabHints) ? vocabHints : []
+    );
     res.json({ transcript });
   } catch (err: any) {
     res.status(500).json({ error: "Could not transcribe audio clip. Please try speaking again or type your command." });
@@ -5579,10 +5608,11 @@ if (typeof customElements !== 'undefined' && !customElements.get('vite-error-ove
               }
               const audioBase64 = String(data.audioBase64 || "");
               const mimeType = String(data.mimeType || "audio/webm");
+              const vocabHints = Array.isArray(data.vocabHints) ? data.vocabHints : [];
               if (!audioBase64) {
                 throw new Error("Missing audioBase64 payload.");
               }
-              const transcript = await executeFastAudioTranscription(audioBase64, mimeType);
+              const transcript = await executeFastAudioTranscription(audioBase64, mimeType, vocabHints);
               await setDoc(
                 doc(db!, "settings", docSnap.id),
                 {
@@ -5599,11 +5629,11 @@ if (typeof customElements !== 'undefined' && !customElements.get('vite-error-ove
               if (!getServerGeminiKey()) {
                 throw new Error("Voice synthesis service is not configured.");
               }
-              const cleanSpeech = formatSpeechText(String(data.text || "")).slice(0, 400);
+              const cleanSpeech = formatSpeechText(String(data.text || "")).slice(0, 720);
               if (!cleanSpeech) {
                 throw new Error("Empty speech text.");
               }
-              const cacheKey = `v2:${cleanSpeech}`;
+              const cacheKey = `v3:${cleanSpeech}`;
               const cached = ttsMemoryCache.get(cacheKey);
               if (cached) {
                 await setDoc(
@@ -5630,7 +5660,7 @@ if (typeof customElements !== 'undefined' && !customElements.get('vite-error-ove
                           {
                             text: cleanSpeech,
                             speechMetadata: {
-                              style: "Calm, warm, consistent assistant",
+                              style: "Warm, clear, natural retail assistant speaking smoothly",
                             },
                           } as any,
                         ],
@@ -5648,7 +5678,7 @@ if (typeof customElements !== 'undefined' && !customElements.get('vite-error-ove
                     },
                   }),
                   new Promise<never>((_, reject) =>
-                    setTimeout(() => reject(new Error("TTS timeout")), 7500)
+                    setTimeout(() => reject(new Error("TTS timeout")), 11500)
                   ),
                 ]);
                 const candidate = ttsResponse.candidates?.[0];

@@ -43,9 +43,10 @@ const CORS_HEADERS = {
 };
 
 // MANDATORY SINGLE-MODEL POLICY (v1.3.8):
-// Cloudflare Worker MUST use ONLY Gemini 3.5 Flash-Lite for ALL AI endpoints
-// (chat, SSE streaming, audio transcription, and vision/media analysis).
+// Cloudflare Worker MUST use ONLY Gemini 3.5 Flash-Lite for ALL text/chat/stream/transcribe/vision endpoints.
 const CLOUDFLARE_GEMINI_MODEL = "gemini-3.5-flash-lite";
+// Dedicated neural voice output model used exclusively for POST /api/gemini/tts ("Listen" button)
+const CLOUDFLARE_TTS_MODEL = "gemini-3.8-flash-lite-tts";
 const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
 
 // Only English (Latin), Bengali (\u0980-\u09FF), and Hindi Devanagari (\u0900-\u097F)
@@ -1583,7 +1584,7 @@ IMPORTANT BEHAVIOR & ACTION RULES:
 4. NEVER emit an \`\`\`action\`\`\` block unless the user explicitly asked to modify store data AND all required fields are known:
    - ADD_EXPENSE: { "type": "ADD_EXPENSE", "title": "...", "amount": 100, "category": "expense"|"borrow"|"due"|"other" }
    - DELETE_EXPENSE: { "type": "DELETE_EXPENSE", "expenseId": "...", "title": "...", "amount": 100 }
-   - ADD_PRODUCT: { "type": "ADD_PRODUCT", "name": "...", "price": 50, "stock": 10, "category": "fresh"|"frozen"|"cold drinks" } (ONLY these 3 categories!)
+   - ADD_PRODUCT: { "type": "ADD_PRODUCT", "name": "...", "price": 50, "stock": 10, "category": "fresh"|"frozen"|"cold drinks" } (ONLY these 3 categories! ALWAYS use numeric "price" without ₹ and ALWAYS use key "stock", NEVER "quantity".)
    - UPDATE_STOCK: { "type": "UPDATE_STOCK", "productId": "...", "productName": "...", "currentStock": 10, "newStock": 20, "quantityChange": 10 } (max stock 10000)
    - UPDATE_PRICE: { "type": "UPDATE_PRICE", "productId": "...", "productName": "...", "currentPrice": 50, "newPrice": 60 }
    - DELETE_PRODUCT: { "type": "DELETE_PRODUCT", "productId": "...", "productName": "...", "currentPrice": 50, "currentStock": 10 }
@@ -1591,7 +1592,9 @@ IMPORTANT BEHAVIOR & ACTION RULES:
    - DELETE_BILL: { "type": "DELETE_BILL", "billId": "...", "total": 100, "itemsCount": 2, "itemSummary": "..." }
    - UPDATE_PRODUCT_IMAGE: { "type": "UPDATE_PRODUCT_IMAGE", "productId": "...", "productName": "...", "attachmentIndex": 0 }
    - PURGE_STORE_DATA: { "type": "PURGE_STORE_DATA", "target": "products"|"bills"|"both", "productsCount": ${products.length}, "billsCount": ${recentBills.length} }
-5. When emitting an action block, put it at the very end wrapped in \`\`\`action ... \`\`\` and tell the user to tap Confirm below (never claim you already updated the database before they confirm).
+5. CRITICAL ACTION & ZERO-JSON-LEAK RULE:
+   - NEVER show raw JSON code or \`\`\`json blocks to the user in your visible reply!
+   - When adding a product or updating store data, ALWAYS write 1 short sentence telling the user to tap **Confirm** below (NEVER say "I have added it" or "Done, added!" because nothing is saved until they tap Confirm), and put ONLY the hidden \`\`\`action ... \`\`\` block at the very end with the exact "type" field included.
 6. STRICT ADMIN ROLE SECURITY: NEVER emit UPDATE_ROLE or help promote/demote any Admin/User role. Politely refuse and explain that roles can only be changed in the User Accounts panel by a permanent Administrator.
 7. STRICT CATALOG GROUNDING: When recommending products to restock or bundle, ONLY recommend products that exist in CURRENT CATALOG SNAPSHOT.`;
 }
@@ -1675,6 +1678,209 @@ function buildGeminiChatPayload(prompt, history, storeContext, attachments) {
   };
 }
 
+function parseLooseNumberWorker(val) {
+  if (typeof val === "number") return Number.isFinite(val) ? val : NaN;
+  if (typeof val !== "string") return NaN;
+  const cleaned = val
+    .replace(/[₹$€£,]/g, "")
+    .replace(/\b(?:rs\.?|inr|rupees?|টাকা|रुपये|units?|pcs?|pieces?|qty)\b/gi, "")
+    .trim();
+  if (!cleaned) return NaN;
+  const m = cleaned.match(/-?\d+(?:\.\d+)?/);
+  return m ? Number(m[0]) : NaN;
+}
+
+function parseLooseJsonWorker(raw) {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed || (!trimmed.startsWith("{") && !trimmed.startsWith("["))) return null;
+  const attempts = [
+    trimmed,
+    trimmed
+      .replace(/[\u201C\u201D]/g, '"')
+      .replace(/[\u2018\u2019]/g, "'")
+      .replace(/,\s*([}\]])/g, "$1"),
+  ];
+  for (const candidate of attempts) {
+    try {
+      const parsed = JSON.parse(candidate);
+      if (Array.isArray(parsed) && parsed.length > 0 && typeof parsed[0] === "object") {
+        return { products: parsed };
+      }
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed;
+      }
+    } catch {}
+  }
+  return null;
+}
+
+function normalizeProductFieldsWorker(item) {
+  const out = { ...item };
+  const nameVal = String(item.name ?? item.productName ?? item.product ?? item.item ?? item.title ?? "").trim();
+  if (nameVal) out.name = nameVal;
+  const parsedPrice = parseLooseNumberWorker(
+    item.price ?? item.sellingPrice ?? item.unitPrice ?? item.mrp ?? item.rate ?? item.newPrice ?? item.cost
+  );
+  if (!isNaN(parsedPrice) && parsedPrice > 0) out.price = parsedPrice;
+  const parsedStock = parseLooseNumberWorker(
+    item.stock ?? item.quantity ?? item.qty ?? item.count ?? item.units ?? item.initialStock ?? item.stockQuantity
+  );
+  if (!isNaN(parsedStock) && parsedStock >= 0) {
+    out.stock = Math.round(parsedStock);
+  } else if (out.stock === undefined) {
+    out.stock = 0;
+  }
+  return out;
+}
+
+function normalizeActionWorker(rawObj) {
+  if (!rawObj || typeof rawObj !== "object") return null;
+  if (!rawObj.type && rawObj.action && typeof rawObj.action === "object") {
+    return normalizeActionWorker(rawObj.action);
+  }
+  const obj = { ...rawObj };
+  const rawType = String(obj.type || obj.actionType || obj.command || "")
+    .trim()
+    .toUpperCase()
+    .replace(/[\s-]+/g, "_");
+  if (rawType === "CREATE_PRODUCT" || rawType === "NEW_PRODUCT" || rawType === "ADD_PRODUCTS" || rawType === "ADD_ITEM") {
+    obj.type = "ADD_PRODUCT";
+  } else if (rawType === "CREATE_EXPENSE" || rawType === "ADD_COST") {
+    obj.type = "ADD_EXPENSE";
+  } else if (VALID_ACTION_TYPES.has(rawType)) {
+    obj.type = rawType;
+  }
+
+  if (!obj.type) {
+    if (Array.isArray(obj.products) && obj.products.length > 0) {
+      obj.type = "ADD_PRODUCT";
+    } else if (
+      (obj.name || obj.productName || obj.product || obj.item) &&
+      (obj.price !== undefined || obj.sellingPrice !== undefined || obj.mrp !== undefined || obj.rate !== undefined || obj.stock !== undefined || obj.quantity !== undefined || obj.qty !== undefined)
+    ) {
+      obj.type = "ADD_PRODUCT";
+    } else if ((obj.title || obj.description) && obj.amount !== undefined) {
+      obj.type = "ADD_EXPENSE";
+    } else if ((obj.productId || obj.productName) && (obj.newStock !== undefined || obj.quantityChange !== undefined)) {
+      obj.type = "UPDATE_STOCK";
+    } else if ((obj.productId || obj.productName) && obj.newPrice !== undefined) {
+      obj.type = "UPDATE_PRICE";
+    } else {
+      return null;
+    }
+  }
+
+  if (!VALID_ACTION_TYPES.has(obj.type)) return null;
+
+  if (obj.type === "ADD_PRODUCT") {
+    if (Array.isArray(obj.products) && obj.products.length > 0) {
+      obj.products = obj.products.filter((x) => x && typeof x === "object").map(normalizeProductFieldsWorker);
+      if (obj.products.length > 0) {
+        if (!obj.name) obj.name = obj.products.map((p) => p.name).filter(Boolean).join(", ");
+        if (obj.price === undefined) obj.price = obj.products[0].price;
+        if (obj.stock === undefined) obj.stock = obj.products[0].stock ?? 0;
+        if (!obj.category && obj.products[0].category) obj.category = obj.products[0].category;
+      }
+    } else {
+      Object.assign(obj, normalizeProductFieldsWorker(obj));
+    }
+  } else if (obj.type === "ADD_EXPENSE") {
+    const amt = parseLooseNumberWorker(obj.amount ?? obj.price ?? obj.total);
+    if (!isNaN(amt) && amt > 0) obj.amount = amt;
+  } else if (obj.type === "UPDATE_STOCK") {
+    const ns = parseLooseNumberWorker(obj.newStock ?? obj.stock ?? obj.quantity);
+    if (!isNaN(ns) && ns >= 0) obj.newStock = Math.round(ns);
+    const qc = parseLooseNumberWorker(obj.quantityChange ?? obj.delta);
+    if (!isNaN(qc)) obj.quantityChange = Math.round(qc);
+  } else if (obj.type === "UPDATE_PRICE") {
+    const np = parseLooseNumberWorker(obj.newPrice ?? obj.price);
+    if (!isNaN(np) && np > 0) obj.newPrice = np;
+  }
+  return obj;
+}
+
+function isLikelyStoreJsonWorker(obj) {
+  if (!obj) return false;
+  if (normalizeActionWorker(obj)) return true;
+  const keys = Object.keys(obj).map((k) => k.toLowerCase());
+  const storeKeys = ["type", "actiontype", "productid", "productname", "products", "quantity", "qty", "stock", "price", "sellingprice", "newstock", "newprice", "billid", "expenseid"];
+  let hits = 0;
+  for (const k of keys) {
+    if (storeKeys.includes(k)) hits++;
+  }
+  return hits >= 2 || (keys.includes("name") && hits >= 1);
+}
+
+function stripBareJsonActionsWorker(text) {
+  let extracted = null;
+  let result = "";
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === "{" || ch === "[") {
+      const openChar = ch;
+      const closeChar = ch === "{" ? "}" : "]";
+      let depth = 0;
+      let inStr = false;
+      let esc = false;
+      let endIdx = -1;
+      for (let j = i; j < text.length; j++) {
+        const c = text[j];
+        if (inStr) {
+          if (esc) esc = false;
+          else if (c === "\\") esc = true;
+          else if (c === '"') inStr = false;
+          continue;
+        }
+        if (c === '"') inStr = true;
+        else if (c === openChar) depth++;
+        else if (c === closeChar) {
+          depth--;
+          if (depth === 0) {
+            endIdx = j;
+            break;
+          }
+        }
+      }
+      if (endIdx !== -1) {
+        const candidateStr = text.slice(i, endIdx + 1);
+        if (candidateStr.includes(":") && candidateStr.includes('"')) {
+          const parsed = parseLooseJsonWorker(candidateStr);
+          if (isLikelyStoreJsonWorker(parsed)) {
+            const norm = normalizeActionWorker(parsed);
+            if (norm && !extracted) extracted = norm;
+            i = endIdx + 1;
+            continue;
+          }
+        }
+      }
+    }
+    result += ch;
+    i++;
+  }
+  return { cleaned: result, extracted };
+}
+
+function rewriteFalseSuccessWorker(reply, action) {
+  const clean = String(reply || "").trim();
+  if (!action || !action.type) return clean;
+  const claimsDone = /\b(?:i\s+have\s+(?:now\s+)?(?:added|created|saved|updated|increased|decreased|changed|set|recorded)|i've\s+(?:added|created|saved|updated)|has\s+been\s+(?:successfully\s+)?(?:added|created|saved|updated)|successfully\s+(?:added|created|saved|updated))\b/i.test(clean);
+  if (action.type === "ADD_PRODUCT" && (!clean || claimsDone)) {
+    const items = Array.isArray(action.products) && action.products.length > 0
+      ? action.products
+      : [{ name: action.name, price: action.price, stock: action.stock ?? 0, category: action.category }];
+    if (items.length === 1) {
+      const it = items[0];
+      return `Ready to add **${it.name}** (₹${it.price} · Stock: ${it.stock ?? 0} · ${it.category || "fresh"}). Tap **Confirm** below to save it to your catalog:`;
+    }
+    return `Ready to add ${items.length} products. Tap **Confirm** below to save them to your catalog:`;
+  }
+  if (action.type === "ADD_EXPENSE" && (!clean || claimsDone)) {
+    return `Ready to record **${action.title}** (₹${action.amount}). Tap **Confirm** below to save it:`;
+  }
+  return clean;
+}
+
 function parseAssistantOutput(rawText) {
   const raw = String(rawText || "");
   let thought = "";
@@ -1684,20 +1890,37 @@ function parseAssistantOutput(rawText) {
   }
 
   let action = null;
-  let cleaned = raw.replace(/<thought>[\s\S]*?<\/thought>/gi, "");
+  let cleaned = raw
+    .replace(/<thought>[\s\S]*?<\/thought>/gi, "")
+    .replace(/<thought>[\s\S]*$/gi, "");
 
-  cleaned = cleaned.replace(/```(?:action|json)?\s*([\s\S]*?)\s*```/gi, (fullMatch, inner) => {
-    try {
-      const parsed = JSON.parse(String(inner || "").trim());
-      if (parsed && typeof parsed === "object" && VALID_ACTION_TYPES.has(parsed.type)) {
-        if (!action) action = parsed;
-        return "";
-      }
-    } catch {}
+  cleaned = cleaned.replace(/```(?:[a-zA-Z0-9_-]+)?\s*([\s\S]*?)\s*```/gi, (fullMatch, inner) => {
+    const parsed = parseLooseJsonWorker(inner);
+    if (isLikelyStoreJsonWorker(parsed)) {
+      const normalized = normalizeActionWorker(parsed);
+      if (normalized && !action) action = normalized;
+      return "";
+    }
     return fullMatch;
   });
 
-  const reply = cleaned.replace(/\n{3,}/g, "\n\n").trim();
+  cleaned = cleaned.replace(/```(?:action|json)\s*[\s\S]*$/gi, (fullMatch) => {
+    const inner = fullMatch.replace(/^```(?:action|json)\s*/i, "");
+    const normalized = normalizeActionWorker(parseLooseJsonWorker(inner));
+    if (normalized && !action) action = normalized;
+    return "";
+  });
+
+  const bareRes = stripBareJsonActionsWorker(cleaned);
+  cleaned = bareRes.cleaned;
+  if (!action && bareRes.extracted) action = bareRes.extracted;
+
+  cleaned = cleaned
+    .replace(/(?:^|\n)\s*(?:here\s+is\s+the\s+(?:json|action(?:\s+block)?)|json\s+code|action\s+json)\s*:?\s*$/gi, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+  const reply = rewriteFalseSuccessWorker(cleaned, action);
   return { reply, action, thought };
 }
 
@@ -1937,6 +2160,17 @@ Re-listen carefully to the entire audio clip and transcribe it STRICTLY using ON
 NEVER output Gurmukhi (ਪੰਜਾਬੀ), Urdu/Arabic, or any other script. Convert spoken numbers to digits (0-9).
 Output ONLY the clean transcription text with no quotes or commentary.`;
 
+function sanitizeTranscriptWorker(raw) {
+  return String(raw || "")
+    .trim()
+    .replace(/^(?:transcript|transcription|output|text)\s*:\s*/i, "")
+    .replace(/^["'`“”]+|["'`“”]+$/g, "")
+    .replace(/\[(?:music|silence|inaudible|noise|background\s+noise|blank_audio|applause)\]/gi, "")
+    .replace(/\((?:music|silence|inaudible|noise|background\s+noise)\)/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 async function handleTranscribe(request, env) {
   const apiKey = getGeminiApiKey(env);
   if (!apiKey) {
@@ -1949,7 +2183,13 @@ async function handleTranscribe(request, env) {
   const body = await request.json().catch(() => ({}));
   const audioBase64 = String(body?.audioBase64 || "").trim();
   const rawMime = String(body?.mimeType || "audio/webm").split(";")[0].trim().toLowerCase();
-  const cleanMime = rawMime.startsWith("audio/") ? rawMime : "audio/webm";
+  const cleanMime = rawMime === "audio/x-m4a" || rawMime === "audio/m4a"
+    ? "audio/mp4"
+    : rawMime === "audio/wave" || rawMime === "audio/x-wav"
+      ? "audio/wav"
+      : rawMime.startsWith("audio/")
+        ? rawMime
+        : "audio/webm";
   if (!audioBase64) {
     return jsonResponse({ error: "Missing audioBase64" }, 400);
   }
@@ -1958,6 +2198,16 @@ async function handleTranscribe(request, env) {
   if (!cleanB64) {
     return jsonResponse({ error: "Invalid audioBase64 payload" }, 400);
   }
+
+  const vocabHints = Array.isArray(body?.vocabHints)
+    ? body.vocabHints
+        .map((h) => String(h || "").trim())
+        .filter((h) => h.length >= 2 && h.length <= 45)
+        .slice(0, 45)
+    : [];
+  const vocabSuffix = vocabHints.length > 0
+    ? `\nSTORE PRODUCT NAMES VOCABULARY (prefer exact spelling if speaker mentions any of these): ${vocabHints.join(", ")}.`
+    : "";
 
   const runTranscribePass = async (instructionText) => {
     const payload = {
@@ -1971,16 +2221,17 @@ async function handleTranscribe(request, env) {
                 data: cleanB64,
               },
             },
-            { text: instructionText },
+            { text: `${instructionText}${vocabSuffix}` },
           ],
         },
       ],
       generationConfig: {
-        maxOutputTokens: 256,
+        temperature: 0,
+        maxOutputTokens: 320,
       },
     };
     const { rawText } = await runGeminiGenerateContent(env, payload);
-    return String(rawText || "").trim();
+    return sanitizeTranscriptWorker(rawText);
   };
 
   try {
@@ -1997,6 +2248,147 @@ async function handleTranscribe(request, env) {
     );
   } catch (err) {
     return jsonResponse({ error: err?.message || "Transcription failed" }, 503);
+  }
+}
+
+function formatSpeechTextWorker(raw) {
+  const str = String(raw || "");
+  const hasBengali = /[\u0980-\u09FF]/.test(str);
+  const hasHindi = !hasBengali && /[\u0900-\u097F]/.test(str);
+  const currencyWord = hasBengali ? "টাকা" : hasHindi ? "रुपये" : "rupees";
+  const toWord = hasBengali ? " থেকে " : hasHindi ? " से " : " to ";
+  const txnWord = hasBengali ? "ট্রানজেকশন" : hasHindi ? "ट्रांज़ैक्शन" : "transaction";
+  return str
+    .replace(/^(?:read\s+the\s+following\s+message\s+aloud[^:\n]*:|say\s+in\s+a\s+[^:\n]*:)\s*/i, "")
+    .replace(/```[\s\S]*?```/g, "")
+    .replace(/<thought>[\s\S]*?<\/thought>/g, "")
+    .replace(/#([a-zA-Z0-9_-]{5,})/g, txnWord)
+    .replace(/₹\s*([\d\u09E6-\u09EF\u0966-\u096F]+(?:\.[\d\u09E6-\u09EF\u0966-\u096F]+)?)/g, `$1 ${currencyWord}`)
+    .replace(/([\d\u09E6-\u09EF\u0966-\u096F]+)\s*[×x]\s*/g, "$1 ")
+    .replace(/➔|→/g, toWord)
+    .replace(/[*#_`~>]/g, "")
+    .replace(/^[•\-]\s*/gm, "")
+    .replace(/\n+/g, ". ")
+    .replace(/[^\p{L}\p{M}\p{N}\s.,?!'"।:-]/gu, " ")
+    .replace(/\.\s*\./g, ".")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 720);
+}
+
+function ensureWavBase64Worker(rawAudioBase64, sampleRate = 24000) {
+  const binaryStr = atob(rawAudioBase64);
+  if (
+    binaryStr.length >= 4 &&
+    binaryStr.charCodeAt(0) === 82 && // R
+    binaryStr.charCodeAt(1) === 73 && // I
+    binaryStr.charCodeAt(2) === 70 && // F
+    binaryStr.charCodeAt(3) === 70    // F
+  ) {
+    return rawAudioBase64;
+  }
+  const dataSize = binaryStr.length;
+  const totalBytes = new Uint8Array(44 + dataSize);
+  const view = new DataView(totalBytes.buffer);
+  const writeStr = (offset, s) => {
+    for (let i = 0; i < s.length; i++) totalBytes[offset + i] = s.charCodeAt(i);
+  };
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + dataSize, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, "data");
+  view.setUint32(40, dataSize, true);
+  for (let i = 0; i < dataSize; i++) {
+    totalBytes[44 + i] = binaryStr.charCodeAt(i);
+  }
+  let outBin = "";
+  const chunk = 8192;
+  for (let i = 0; i < totalBytes.length; i += chunk) {
+    outBin += String.fromCharCode.apply(null, Array.from(totalBytes.subarray(i, i + chunk)));
+  }
+  return btoa(outBin);
+}
+
+async function handleTts(request, env) {
+  const apiKey = getGeminiApiKey(env);
+  if (!apiKey) {
+    return jsonResponse(
+      { error: "GEMINI_API_KEY secret is not configured on the Cloudflare Worker." },
+      503
+    );
+  }
+  const body = await request.json().catch(() => ({}));
+  const cleanSpeech = formatSpeechTextWorker(body?.text);
+  if (!cleanSpeech) {
+    return jsonResponse({ error: "Missing or empty 'text'" }, 400);
+  }
+
+  try {
+    const endpoint = `${GEMINI_API_BASE}/${CLOUDFLARE_TTS_MODEL}:generateContent`;
+    const upstream = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey,
+      },
+      body: JSON.stringify({
+        contents: [
+          {
+            role: "user",
+            parts: [
+              {
+                text: cleanSpeech,
+                speechMetadata: {
+                  style: "Warm, clear, natural retail assistant speaking smoothly",
+                },
+              },
+            ],
+          },
+        ],
+        generationConfig: {
+          responseModalities: ["AUDIO"],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: {
+                voiceName: "Kore",
+              },
+            },
+          },
+        },
+      }),
+    });
+
+    if (!upstream.ok) {
+      const errText = await upstream.text().catch(() => "");
+      return jsonResponse(
+        { error: `Gemini TTS (${upstream.status}): ${errText.slice(0, 180)}` },
+        503
+      );
+    }
+
+    const data = await upstream.json();
+    const parts = data?.candidates?.[0]?.content?.parts || [];
+    const audioPart = parts.find((p) => p?.inlineData?.data);
+    if (!audioPart?.inlineData?.data) {
+      return jsonResponse({ error: "No audio returned by Gemini TTS" }, 502);
+    }
+
+    const wavBase64 = ensureWavBase64Worker(audioPart.inlineData.data, 24000);
+    return jsonResponse({
+      audioBase64: wavBase64,
+      mimeType: "audio/wav",
+      model: CLOUDFLARE_TTS_MODEL,
+    });
+  } catch (err) {
+    return jsonResponse({ error: err?.message || "TTS synthesis failed" }, 503);
   }
 }
 
@@ -2214,6 +2606,7 @@ export default {
           chat: CLOUDFLARE_GEMINI_MODEL,
           vision: CLOUDFLARE_GEMINI_MODEL,
           asr: CLOUDFLARE_GEMINI_MODEL,
+          tts: CLOUDFLARE_TTS_MODEL,
         },
         timestamp: Date.now(),
       });
@@ -2236,7 +2629,7 @@ export default {
       return jsonResponse({ ok: true });
     }
     if (path === "/api/gemini/tts" && request.method === "POST") {
-      return jsonResponse({ error: "Use native TTS on device" }, 501);
+      return handleTts(request, env);
     }
     if (path === "/api/avatar-proxy" && request.method === "GET") {
       return handleAvatarProxy(url);

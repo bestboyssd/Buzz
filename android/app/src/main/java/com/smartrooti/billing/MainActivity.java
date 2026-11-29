@@ -48,9 +48,11 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import android.speech.tts.TextToSpeech;
+import android.speech.tts.Voice;
 import androidx.core.content.FileProvider;
 
 public class MainActivity extends BridgeActivity {
@@ -610,20 +612,62 @@ public class MainActivity extends BridgeActivity {
                             hasHindi = true;
                         }
                     }
+                    String targetLangPrefix = hasBengali ? "bn" : (hasHindi ? "hi" : "en");
                     Locale targetLocale = hasBengali
                         ? new Locale("bn", "IN")
                         : (hasHindi ? new Locale("hi", "IN") : new Locale("en", "IN"));
+
                     int res = nativeTts.setLanguage(targetLocale);
                     if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
                         if (hasBengali) {
                             res = nativeTts.setLanguage(new Locale("bn", "BD"));
                         }
                         if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
-                            nativeTts.setLanguage(new Locale("en", "IN"));
+                            nativeTts.setLanguage(new Locale("en", "US"));
                         }
                     }
+
+                    // Select the highest-quality natural/neural Android voice matching the language
+                    try {
+                        Set<Voice> voices = nativeTts.getVoices();
+                        if (voices != null && !voices.isEmpty()) {
+                            Voice bestVoice = null;
+                            int bestScore = -1;
+                            for (Voice v : voices) {
+                                if (v == null || v.getLocale() == null) continue;
+                                String vLang = v.getLocale().getLanguage();
+                                if (!targetLangPrefix.equalsIgnoreCase(vLang)) continue;
+                                Set<String> features = v.getFeatures();
+                                if (features != null && features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)) {
+                                    continue;
+                                }
+                                int score = v.getQuality();
+                                String vName = v.getName() != null ? v.getName().toLowerCase(Locale.US) : "";
+                                if (vName.contains("network") || vName.contains("neural") || vName.contains("wavenet")) {
+                                    score += 250;
+                                }
+                                if (vName.contains("in-") || "IN".equalsIgnoreCase(v.getLocale().getCountry())) {
+                                    score += 60;
+                                } else if ("US".equalsIgnoreCase(v.getLocale().getCountry()) && "en".equals(targetLangPrefix)) {
+                                    score += 40;
+                                }
+                                if (!v.isNetworkConnectionRequired()) {
+                                    score += 20;
+                                }
+                                if (score > bestScore) {
+                                    bestScore = score;
+                                    bestVoice = v;
+                                }
+                            }
+                            if (bestVoice != null) {
+                                nativeTts.setVoice(bestVoice);
+                            }
+                        }
+                    } catch (Exception ignored) {
+                    }
+
                     nativeTts.setPitch(1.0f);
-                    nativeTts.setSpeechRate(0.98f);
+                    nativeTts.setSpeechRate(0.97f);
                     nativeTts.speak(trimmed, TextToSpeech.QUEUE_FLUSH, null, "buzz_tts_" + System.currentTimeMillis());
                     return true;
                 }

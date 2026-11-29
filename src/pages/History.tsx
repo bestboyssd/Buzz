@@ -56,6 +56,10 @@ export function History() {
 
   const [search, setSearch] = useState('');
   const [selectedBill, setSelectedBill] = useState<Bill | null>(null);
+  const activeSelectedBill = useMemo(() => {
+    if (!selectedBill) return null;
+    return bills.find((b) => b.id === selectedBill.id) || selectedBill;
+  }, [bills, selectedBill]);
 
   const filtered = useMemo(() => {
     const searchLower = search.trim().toLowerCase();
@@ -281,9 +285,9 @@ export function History() {
 
       {createPortal(
         <AnimatePresence>
-          {selectedBill && (
+          {activeSelectedBill && (
             <BillReceiptModal
-              selectedBill={selectedBill}
+              selectedBill={activeSelectedBill}
               onClose={() => setSelectedBill(null)}
               products={products}
             />

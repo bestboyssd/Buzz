@@ -1,5 +1,6 @@
 import { Bill } from './firestoreHooks';
 import { formatPrice } from './utils';
+import { getReceiptPaymentStatus } from './receiptHelpers';
 
 export interface PrinterState {
   connected: boolean;
@@ -271,11 +272,8 @@ export async function sendEscPosToConnectedPrinter(bill: Bill): Promise<boolean>
       0
     );
     const discountAmt = Math.max(0, Number((bill as any).discount) || 0);
-    const statusText = bill.isUdhar
-      ? 'UDHAR (UNPAID)'
-      : bill.status === 'on_hold'
-      ? 'ON HOLD'
-      : 'PAID';
+    const paymentStatus = getReceiptPaymentStatus(bill);
+    const statusText = paymentStatus.escPosStatusLabel;
 
     const lines: string[] = [
       '\x1B\x40', // Initialize printer
@@ -316,11 +314,7 @@ export async function sendEscPosToConnectedPrinter(bill: Bill): Promise<boolean>
       lines.push(`Discount:    -Rs.${formatPrice(discountAmt)}\n`);
     }
 
-    const totalLabel = bill.isUdhar
-      ? 'UDHAR DUE'
-      : bill.status === 'on_hold'
-      ? 'HOLD TOTAL'
-      : 'TOTAL PAID';
+    const totalLabel = paymentStatus.escPosTotalLabel;
 
     lines.push(
       '================================\n',

@@ -80,10 +80,32 @@ export async function initSQLiteCache(): Promise<void> {
             total REAL NOT NULL,
             date INTEGER NOT NULL,
             status TEXT,
+            isUdhar INTEGER DEFAULT 0,
+            customerName TEXT,
+            customerPhone TEXT,
+            udhaarNote TEXT,
+            linkedOtherCostId TEXT,
+            costCategory TEXT,
             syncedAt INTEGER
           );
         `;
         await dbInstance.execute(createSchemaQuery);
+        // Safe non-destructive migration for existing Android installs
+        const udharCols = [
+          "ALTER TABLE bills ADD COLUMN isUdhar INTEGER DEFAULT 0;",
+          "ALTER TABLE bills ADD COLUMN customerName TEXT;",
+          "ALTER TABLE bills ADD COLUMN customerPhone TEXT;",
+          "ALTER TABLE bills ADD COLUMN udhaarNote TEXT;",
+          "ALTER TABLE bills ADD COLUMN linkedOtherCostId TEXT;",
+          "ALTER TABLE bills ADD COLUMN costCategory TEXT;",
+        ];
+        for (const alterSql of udharCols) {
+          try {
+            await dbInstance.execute(alterSql);
+          } catch {
+            // Column already exists
+          }
+        }
         console.log("Capacitor SQLite database initialized successfully on native platform");
       } else {
         await webDb.open();
@@ -411,13 +433,19 @@ export async function sqliteSaveBills(bills: Bill[]): Promise<void> {
       await dbInstance.execute(`DELETE FROM bills;`);
       if (safeBills.length > 0) {
         const set = safeBills.map((b) => ({
-          statement: `INSERT OR REPLACE INTO bills (id, items, total, date, status, syncedAt) VALUES (?, ?, ?, ?, ?, ?);`,
+          statement: `INSERT OR REPLACE INTO bills (id, items, total, date, status, isUdhar, customerName, customerPhone, udhaarNote, linkedOtherCostId, costCategory, syncedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
           values: [
             b.id!,
             JSON.stringify(b.items || []),
             Number(b.total) || 0,
             Number(b.date) || Date.now(),
             b.status || "completed",
+            b.isUdhar ? 1 : 0,
+            b.customerName || "",
+            b.customerPhone || "",
+            b.udhaarNote || "",
+            b.linkedOtherCostId || "",
+            b.costCategory || "",
             Date.now(),
           ],
         }));
@@ -444,13 +472,19 @@ export async function sqliteSaveBill(bill: Bill): Promise<void> {
 
   try {
     if (Capacitor.isNativePlatform() && dbInstance) {
-      const query = `INSERT OR REPLACE INTO bills (id, items, total, date, status, syncedAt) VALUES (?, ?, ?, ?, ?, ?);`;
+      const query = `INSERT OR REPLACE INTO bills (id, items, total, date, status, isUdhar, customerName, customerPhone, udhaarNote, linkedOtherCostId, costCategory, syncedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`;
       await dbInstance.run(query, [
         bill.id,
         JSON.stringify(bill.items || []),
         Number(bill.total) || 0,
         Number(bill.date) || Date.now(),
         bill.status || "completed",
+        bill.isUdhar ? 1 : 0,
+        bill.customerName || "",
+        bill.customerPhone || "",
+        bill.udhaarNote || "",
+        bill.linkedOtherCostId || "",
+        bill.costCategory || "",
         Date.now(),
       ]);
     } else {
@@ -492,6 +526,12 @@ export async function sqliteGetBills(): Promise<Bill[]> {
       if (res.values && res.values.length > 0) {
         return res.values.map((v: any) => ({
           ...v,
+          isUdhar: Boolean(v.isUdhar === 1 || v.isUdhar === true || v.status === "on_udhar"),
+          customerName: v.customerName || undefined,
+          customerPhone: v.customerPhone || undefined,
+          udhaarNote: v.udhaarNote || undefined,
+          linkedOtherCostId: v.linkedOtherCostId || undefined,
+          costCategory: v.costCategory || undefined,
           items: typeof v.items === "string" ? JSON.parse(v.items) : v.items,
         })) as Bill[];
       }

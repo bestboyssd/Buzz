@@ -500,3 +500,135 @@ export async function readUncroppedImageDataUrl(
   });
 }
 
+export interface CenterSquareCropRect {
+  sx: number;
+  sy: number;
+  sw: number;
+  sh: number;
+  outputSize: number;
+}
+
+/**
+ * Pure center-square geometry for product photos:
+ * - Square photos: keeps 100% of the full image.
+ * - Landscape photos (width > height): crops the exact horizontal center.
+ * - Portrait photos (height > width): crops the exact vertical center.
+ */
+export function computeCenterSquareCrop(
+  width: number,
+  height: number,
+  maxSize: number = 420
+): CenterSquareCropRect {
+  const safeW = Math.max(1, Math.round(Number(width) || maxSize));
+  const safeH = Math.max(1, Math.round(Number(height) || maxSize));
+  const minDim = Math.min(safeW, safeH);
+  const sx = Math.floor((safeW - minDim) / 2);
+  const sy = Math.floor((safeH - minDim) / 2);
+  const outputSize = Math.max(1, Math.min(maxSize, minDim));
+  return { sx, sy, sw: minDim, sh: minDim, outputSize };
+}
+
+/**
+ * Processes an uploaded product image directly with zero adjust/crop modal:
+ * applies EXIF orientation, automatically crops the centered square (full image
+ * for square photos, exact middle for landscape/portrait photos), and encodes
+ * crisp compressed WebP/JPEG for fast POS & Firestore storage.
+ */
+export async function processProductImageAutoCenter(
+  file: File | Blob | string,
+  maxSize: number = 420
+): Promise<string> {
+  const encodeCanvas = (
+    source: CanvasImageSource,
+    srcWidth: number,
+    srcHeight: number
+  ): string => {
+    const rect = computeCenterSquareCrop(srcWidth, srcHeight, maxSize);
+    const canvas = document.createElement("canvas");
+    canvas.width = rect.outputSize;
+    canvas.height = rect.outputSize;
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(
+        source,
+        rect.sx,
+        rect.sy,
+        rect.sw,
+        rect.sh,
+        0,
+        0,
+        rect.outputSize,
+        rect.outputSize
+      );
+    }
+    try {
+      const webp = canvas.toDataURL("image/webp", 0.84);
+      if (webp.startsWith("data:image/webp")) return webp;
+    } catch {}
+    return canvas.toDataURL("image/jpeg", 0.84);
+  };
+
+  if (typeof file === "string") {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      img.onload = () => {
+        try {
+          resolve(encodeCanvas(img, img.naturalWidth || img.width, img.naturalHeight || img.height));
+        } catch {
+          resolve(file);
+        }
+      };
+      img.onerror = () => {
+        if (file.startsWith("data:image")) resolve(file);
+        else reject(new Error("Unable to decode image"));
+      };
+      img.src = file;
+    });
+  }
+
+  if (typeof window !== "undefined" && "createImageBitmap" in window) {
+    try {
+      let bitmap: ImageBitmap | null = null;
+      try {
+        bitmap = await (createImageBitmap as any)(file, { imageOrientation: "from-image" });
+      } catch {
+        bitmap = await createImageBitmap(file);
+      }
+      if (bitmap) {
+        try {
+          return encodeCanvas(bitmap, bitmap.width, bitmap.height);
+        } finally {
+          bitmap.close?.();
+        }
+      }
+    } catch {}
+  }
+
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const dataUrl = e.target?.result as string;
+      if (!dataUrl) {
+        reject(new Error("Unable to read image file"));
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        try {
+          resolve(encodeCanvas(img, img.naturalWidth || img.width, img.naturalHeight || img.height));
+        } catch {
+          resolve(dataUrl);
+        }
+      };
+      img.onerror = () => (dataUrl.startsWith("data:image") ? resolve(dataUrl) : reject(new Error("Could not decode image")));
+      img.src = dataUrl;
+    };
+    reader.onerror = () => reject(new Error("Failed to read image file"));
+    reader.readAsDataURL(file);
+  });
+}
+
+

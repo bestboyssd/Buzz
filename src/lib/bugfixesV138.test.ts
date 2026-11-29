@@ -1,0 +1,192 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  extractAndStripAiActions,
+  stripStreamingJsonTail,
+  normalizeActionCandidate,
+  inferAddProductFromTurn,
+  rewriteFalseSuccessActionReply,
+  normalizeAudioMimeType,
+  sanitizeTranscriptText,
+} from "./aiActionParser";
+import {
+  isBillOnUdhar,
+  getReceiptPaymentStatus,
+  buildThermalReceiptHtml,
+} from "./receiptHelpers";
+import { computeCenterSquareCrop } from "./imageUtils";
+
+test("Paid -> Put on Udhar -> Print shows UDHAR DUE and never PAID", () => {
+  const paidBill = {
+    id: "BILL-101",
+    date: Date.UTC(2026, 10, 20, 10, 0),
+    total: 250,
+    isUdhar: false,
+    status: "completed" as const,
+    items: [{ productId: "p1", name: "Chicken Roll", price: 125, quantity: 2 }],
+  };
+
+  assert.equal(isBillOnUdhar(paidBill), false);
+  assert.equal(getReceiptPaymentStatus(paidBill).isUdhar, false);
+  const paidHtml = buildThermalReceiptHtml(paidBill);
+  assert.match(paidHtml, />PAID</);
+  assert.match(paidHtml, /Total Paid/i);
+  assert.doesNotMatch(paidHtml, /UDHAR DUE/i);
+
+  // User puts the paid bill onto Udhar
+  const udharBill = {
+    ...paidBill,
+    isUdhar: true,
+    status: "on_hold" as const,
+    customerName: "Ramesh Da",
+    customerPhone: "9876543210",
+    udhaarNote: "Will pay evening",
+  };
+
+  assert.equal(isBillOnUdhar(udharBill), true);
+  assert.equal(getReceiptPaymentStatus(udharBill).isUdhar, true);
+  const udharHtml = buildThermalReceiptHtml(udharBill);
+  assert.match(udharHtml, /UDHAR DUE/i);
+  assert.match(udharHtml, /Ramesh Da/);
+  assert.match(udharHtml, /9876543210/);
+  assert.match(udharHtml, /Will pay evening/);
+  assert.doesNotMatch(udharHtml, /Total Paid/i);
+  assert.doesNotMatch(udharHtml, />PAID</);
+
+  // User settles the Udhar bill back to Paid
+  const settledBill = {
+    ...udharBill,
+    isUdhar: false,
+    status: "completed" as const,
+  };
+  assert.equal(isBillOnUdhar(settledBill), false);
+  const settledHtml = buildThermalReceiptHtml(settledBill);
+  assert.match(settledHtml, />PAID</);
+  assert.match(settledHtml, /Total Paid/i);
+  assert.doesNotMatch(settledHtml, /UDHAR DUE/i);
+});
+
+test("Buzz AI parser strips fenced JSON missing type and normalizes quantity -> stock and ₹ price", () => {
+  const raw = `Sure! Here is the product:
+\`\`\`json
+{
+  "name": "Pepsi 500ml",
+  "price": "₹40",
+  "quantity": "15 pcs",
+  "category": "cold drinks"
+}
+\`\`\``;
+
+  const res = extractAndStripAiActions(raw);
+  assert.doesNotMatch(res.cleanText, /```|Pepsi 500ml|"quantity"/);
+  assert.ok(res.action);
+  assert.equal(res.action!.type, "ADD_PRODUCT");
+  assert.equal(res.action!.name, "Pepsi 500ml");
+  assert.equal(res.action!.price, 40);
+  assert.equal(res.action!.stock, 15);
+});
+
+test("Buzz AI parser strips bare unfenced JSON so code never leaks into chat bubble", () => {
+  const raw = `I have prepared this product for you.
+{"name": "Cold Coffee", "price": 60, "qty": 10, "category": "cold drinks"}`;
+
+  const res = extractAndStripAiActions(raw);
+  assert.doesNotMatch(res.cleanText, /\{|\}|"qty"|"price"/);
+  assert.ok(res.action);
+  assert.equal(res.action!.type, "ADD_PRODUCT");
+  assert.equal(res.action!.name, "Cold Coffee");
+  assert.equal(res.action!.price, 60);
+  assert.equal(res.action!.stock, 10);
+});
+
+test("stripStreamingJsonTail hides in-progress JSON while SSE chunks stream", () => {
+  const partial1 = 'Ready to add **Sprite**. Tap Confirm below:\n```json\n{"name": "Sprite", "pri';
+  assert.equal(stripStreamingJsonTail(partial1), "Ready to add **Sprite**. Tap Confirm below:");
+
+  const partial2 = 'Adding product now {"name": "Sprite", "price": 35';
+  assert.equal(stripStreamingJsonTail(partial2), "Adding product now");
+});
+
+test("inferAddProductFromTurn recovers ADD_PRODUCT when AI claims it added without action block", () => {
+  const inferred = inferAddProductFromTurn(
+    "add a new product Momo Platter price 120 stock 25",
+    "I have added Momo Platter to your catalog!"
+  );
+  assert.ok(inferred);
+  assert.equal(inferred!.type, "ADD_PRODUCT");
+  assert.equal(inferred!.name, "Momo Platter");
+  assert.equal(inferred!.price, 120);
+  assert.equal(inferred!.stock, 25);
+
+  const rewritten = rewriteFalseSuccessActionReply(
+    "I have added Momo Platter to your catalog!",
+    inferred
+  );
+  assert.match(rewritten, /Tap \*\*Confirm\*\*/i);
+  assert.doesNotMatch(rewritten, /I have added/i);
+});
+
+test("normalizeActionCandidate handles CREATE_PRODUCT alias and wrapped action envelopes", () => {
+  const wrapped = normalizeActionCandidate({
+    action: {
+      type: "CREATE_PRODUCT",
+      productName: "Fanta",
+      mrp: "₹45",
+      qty: 12,
+    },
+  });
+  assert.ok(wrapped);
+  assert.equal(wrapped!.type, "ADD_PRODUCT");
+  assert.equal(wrapped!.name, "Fanta");
+  assert.equal(wrapped!.price, 45);
+  assert.equal(wrapped!.stock, 12);
+});
+
+test("computeCenterSquareCrop keeps full square image and crops exact center for landscape/portrait", () => {
+  // Square 800x800 -> full image, resized to maxSize 420
+  assert.deepEqual(computeCenterSquareCrop(800, 800, 420), {
+    sx: 0,
+    sy: 0,
+    sw: 800,
+    sh: 800,
+    outputSize: 420,
+  });
+
+  // Small square 300x300 -> full image without upscaling
+  assert.deepEqual(computeCenterSquareCrop(300, 300, 420), {
+    sx: 0,
+    sy: 0,
+    sw: 300,
+    sh: 300,
+    outputSize: 300,
+  });
+
+  // Landscape 1920x1080 -> middle 1080x1080 (sx = (1920-1080)/2 = 420)
+  assert.deepEqual(computeCenterSquareCrop(1920, 1080, 420), {
+    sx: 420,
+    sy: 0,
+    sw: 1080,
+    sh: 1080,
+    outputSize: 420,
+  });
+
+  // Portrait 1080x1920 -> middle 1080x1080 (sy = 420)
+  assert.deepEqual(computeCenterSquareCrop(1080, 1920, 420), {
+    sx: 0,
+    sy: 420,
+    sw: 1080,
+    sh: 1080,
+    outputSize: 420,
+  });
+});
+
+test("normalizeAudioMimeType and sanitizeTranscriptText clean voice payloads", () => {
+  assert.equal(normalizeAudioMimeType("audio/webm;codecs=opus"), "audio/webm");
+  assert.equal(normalizeAudioMimeType("audio/x-m4a"), "audio/mp4");
+  assert.equal(normalizeAudioMimeType(""), "audio/webm");
+
+  assert.equal(
+    sanitizeTranscriptText('Transcript: "আজকে [silence] 10 টা stock add করো"'),
+    "আজকে 10 টা stock add করো"
+  );
+});
