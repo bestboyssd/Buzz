@@ -27,6 +27,9 @@ import {
   updateProduct,
   Product,
   logActivity,
+  normalizeCostBatches,
+  consumeProductCostBatchesForSale,
+  restoreProductCostBatchesFromDeletedSale,
 } from "../lib/firestoreHooks";
 import { collection, doc } from "firebase/firestore";
 import { db } from "../lib/firebase";
@@ -848,7 +851,7 @@ export function Products() {
               <AddProductModal
                 key="add-product-modal"
                 onClose={() => setIsAdding(false)}
-                products={products}
+                products={Array.isArray(allProducts) ? allProducts : products}
               />
             )}
           </AnimatePresence>
@@ -859,7 +862,7 @@ export function Products() {
                 key={`edit-product-modal-${editingProduct.id || "item"}`}
                 editingProduct={editingProduct}
                 onClose={() => setEditingProduct(null)}
-                products={products}
+                products={Array.isArray(allProducts) ? allProducts : products}
               />
             )}
           </AnimatePresence>
@@ -869,7 +872,7 @@ export function Products() {
               <AddStockModal
                 key="add-stock-modal"
                 onClose={() => setIsAddingStock(false)}
-                products={products}
+                products={Array.isArray(allProducts) ? allProducts : products}
               />
             )}
           </AnimatePresence>
@@ -1057,6 +1060,28 @@ function AddProductModal({
     triggerHaptic("medium");
     setFormError("");
 
+    const prevStock = editingProduct ? Math.max(0, Number(editingProduct.stock ?? 0)) : undefined;
+    let nextCostBatches =
+      editingProduct && Array.isArray(editingProduct.costBatches)
+        ? editingProduct.costBatches
+        : undefined;
+    if (editingProduct && prevStock !== undefined && parsedStock !== prevStock) {
+      if (parsedStock < prevStock) {
+        nextCostBatches = consumeProductCostBatchesForSale(
+          editingProduct,
+          prevStock - parsedStock
+        ).updatedCostBatches;
+      } else {
+        nextCostBatches = restoreProductCostBatchesFromDeletedSale(
+          editingProduct,
+          parsedStock - prevStock,
+          editingProduct.costPrice
+        );
+      }
+    } else if (nextCostBatches) {
+      nextCostBatches = normalizeCostBatches(nextCostBatches, parsedStock);
+    }
+
     const productPayload: Omit<Product, "id"> = {
       name: name.trim(),
       price: parsedPrice,
@@ -1067,8 +1092,8 @@ function AddProductModal({
       ...(editingProduct && editingProduct.costPrice !== undefined
         ? { costPrice: editingProduct.costPrice }
         : {}),
-      ...(editingProduct && Array.isArray(editingProduct.costBatches)
-        ? { costBatches: editingProduct.costBatches }
+      ...(Array.isArray(nextCostBatches)
+        ? { costBatches: nextCostBatches }
         : {}),
       image: isImageChanged
         ? (image || "")
@@ -1078,7 +1103,7 @@ function AddProductModal({
     try {
       if (editingProduct && editingProduct.id) {
         updateProductOptimistic(editingProduct.id, productPayload);
-        updateProduct(editingProduct.id, productPayload).catch((err) =>
+        updateProduct(editingProduct.id, productPayload, prevStock).catch((err) =>
           console.error("Background product update error:", err)
         );
         if (user) {

@@ -230,7 +230,7 @@ export function History() {
                             delay: Math.min(idx * 0.03, 0.18),
                           }
                     }
-                    key={bill.id ? `${bill.id}_${idx}` : `bill_${idx}`}
+                    key={bill.id || `bill_${idx}`}
                     onClick={() => {
                       triggerHaptic('medium');
                       setSelectedBill(bill);

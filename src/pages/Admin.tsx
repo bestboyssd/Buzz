@@ -2845,7 +2845,7 @@ export function Admin() {
       }
 
       // If we are making them an admin, reset their failed login attempts across all their UIDs
-      if (editIsAdmin) {
+      if (safeEditIsAdmin) {
         Promise.all(
           targetUids.map((tUid) =>
             setDoc(
@@ -3140,12 +3140,16 @@ export function Admin() {
         if (newIsAdmin) {
           localStorage.setItem(`is_admin_cached_${tUid}`, "true");
           localStorage.setItem(`is_real_admin_cached_${tUid}`, "true");
-          localStorage.removeItem("tempAdminAuth");
+          if (user?.uid && tUid === user.uid) {
+            localStorage.removeItem("tempAdminAuth");
+          }
           localStorage.removeItem(`tempAdminAuth_${tUid}`);
         } else {
           localStorage.setItem(`is_admin_cached_${tUid}`, "false");
           localStorage.setItem(`is_real_admin_cached_${tUid}`, "false");
-          localStorage.removeItem("tempAdminAuth");
+          if (user?.uid && tUid === user.uid) {
+            localStorage.removeItem("tempAdminAuth");
+          }
           localStorage.removeItem(`tempAdminAuth_${tUid}`);
         }
       });
@@ -3619,20 +3623,25 @@ export function Admin() {
     }
     triggerHaptic("heavy");
     setLogoutConfirm(false);
-    setActionSuccessTitle("Operation Complete");
-    setActionSuccessMessage(
-      "Logout signal broadcasted successfully to all non-admin instances."
-    );
     try {
+      const forcedLogoutAt = Date.now();
       const securityRef = doc(db, "settings", "security_status");
       await setDoc(securityRef, {
-        forcedLogoutAt: Date.now(),
+        forcedLogoutAt,
         adminUid: user.uid,
       });
+      syncCloudflareAuthGovernance({ forcedLogoutAt }).catch(() => {});
       triggerHaptic("success");
-    } catch (err) {
+      setActionSuccessTitle("Operation Complete");
+      setActionSuccessMessage(
+        "Logout signal broadcasted successfully to all non-admin instances."
+      );
+    } catch (err: any) {
       console.error(err);
       triggerHaptic("error");
+      setActionErrorMessage(
+        `Failed to broadcast force-logout signal: ${err?.message || err}`
+      );
     }
   };
 
@@ -3660,9 +3669,6 @@ export function Admin() {
     // 2. Optimistically clear UI & mark all current products as deleted in tombstone set + clear SQLite
     clearProductsOptimistic();
     await sqliteClearProducts().catch(() => {});
-
-    setActionSuccessTitle("Operation Complete");
-    setActionSuccessMessage("All database products dropped successfully.");
 
     try {
       const snap = await getDocs(collection(db, "products"));
@@ -3697,6 +3703,8 @@ export function Admin() {
         }
       }
       triggerHaptic("success");
+      setActionSuccessTitle("Operation Complete");
+      setActionSuccessMessage("All database products dropped successfully.");
     } catch (err: any) {
       console.error(err);
       triggerHaptic("error");
@@ -3724,10 +3732,6 @@ export function Admin() {
     setLastExportedBackup(null);
     clearBillsOptimistic();
     await sqliteClearBills().catch(() => {});
-    setActionSuccessTitle("Operation Complete");
-    setActionSuccessMessage(
-      "All POS transaction bills dropped successfully."
-    );
     
     try {
       // 1. Fetch all bills
@@ -3792,6 +3796,10 @@ export function Admin() {
       }
 
       triggerHaptic("success");
+      setActionSuccessTitle("Operation Complete");
+      setActionSuccessMessage(
+        "All POS transaction bills dropped successfully."
+      );
     } catch (err: any) {
       console.error(err);
       triggerHaptic("error");
@@ -3816,9 +3824,6 @@ export function Admin() {
     triggerHaptic("heavy");
     setDeleteConfMode("none");
     setDangerConfirmText("");
-    setActionSuccessMessage(
-      "All other costs dropped successfully."
-    );
     
     try {
       const snap = await getDocs(collection(db, "other_costs"));
@@ -3851,6 +3856,10 @@ export function Admin() {
       }
 
       triggerHaptic("success");
+      setActionSuccessTitle("Operation Complete");
+      setActionSuccessMessage(
+        "All other costs dropped successfully."
+      );
     } catch (err: any) {
       console.error(err);
       triggerHaptic("error");
@@ -3889,6 +3898,7 @@ export function Admin() {
       }
 
       triggerHaptic("success");
+      setActionSuccessTitle("Operation Complete");
       setActionSuccessMessage("All activity logs cleared successfully.");
     } catch (err: any) {
       console.error("Failed to clear logs:", err);
@@ -3902,7 +3912,7 @@ export function Admin() {
     if (
       isUnlockingRef.current ||
       pinRef.current.length >= 4 ||
-      failedAttempts >= 3 ||
+      (!isAdmin && failedAttempts >= 3) ||
       lockedByAdmin
     ) {
       return;
@@ -8113,7 +8123,7 @@ export function Admin() {
         </span>
       </header>
 
-      {failedAttempts >= 3 || lockedByAdmin ? (
+      {(!isAdmin && failedAttempts >= 3) || lockedByAdmin ? (
         <div className="text-center my-auto px-4">
           <div className="w-20 h-20 rounded-3xl bg-rose-500/10 dark:bg-rose-500/20 flex items-center justify-center mx-auto mb-6 border border-rose-500/20 animate-pulse">
             {lockedByAdmin ? (

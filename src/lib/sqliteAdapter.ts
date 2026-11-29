@@ -158,6 +158,7 @@ export async function sqliteSaveProducts(products: Product[]): Promise<void> {
       return;
     }
 
+    const wasColdCache = savedProductSignatures.size === 0;
     const activeIds = new Set<string>();
     const changedProducts: Product[] = [];
 
@@ -171,13 +172,38 @@ export async function sqliteSaveProducts(products: Product[]): Promise<void> {
       }
     }
 
-    const removedIds: string[] = [];
+    const removedIdsSet = new Set<string>();
     for (const oldId of Array.from(savedProductSignatures.keys())) {
       if (!activeIds.has(oldId)) {
-        removedIds.push(oldId);
+        removedIdsSet.add(oldId);
         savedProductSignatures.delete(oldId);
       }
     }
+
+    // On cold start, also prune rows persisted from an earlier session that were deleted while app was closed
+    if (wasColdCache) {
+      try {
+        if (Capacitor.isNativePlatform() && dbInstance) {
+          const existingRes = await dbInstance.query(`SELECT id FROM products;`);
+          for (const row of existingRes.values || []) {
+            const rowId = String(row?.id || "");
+            if (rowId && !activeIds.has(rowId)) {
+              removedIdsSet.add(rowId);
+            }
+          }
+        } else {
+          const existingKeys = await webDb.products.toCollection().primaryKeys();
+          for (const k of existingKeys) {
+            const keyStr = String(k || "");
+            if (keyStr && !activeIds.has(keyStr)) {
+              removedIdsSet.add(keyStr);
+            }
+          }
+        }
+      } catch {}
+    }
+
+    const removedIds = Array.from(removedIdsSet);
 
     if (changedProducts.length === 0 && removedIds.length === 0) {
       return;
@@ -237,14 +263,30 @@ export async function sqliteSaveProduct(product: Product): Promise<void> {
 
   try {
     let mergedProduct: Product = product;
-    if (!product.name || product.price === undefined) {
+    const needsMerge =
+      !product.name ||
+      product.price === undefined ||
+      product.image === undefined ||
+      product.category === undefined;
+
+    if (needsMerge) {
       try {
-        const existingWeb = !Capacitor.isNativePlatform()
-          ? await webDb.products.get(product.id)
-          : undefined;
-        if (existingWeb) {
-          mergedProduct = { ...existingWeb, ...product };
+        if (Capacitor.isNativePlatform() && dbInstance) {
+          const existingRes = await dbInstance.query(
+            `SELECT * FROM products WHERE id = ? LIMIT 1;`,
+            [product.id]
+          );
+          const existingRow = existingRes.values?.[0] as Product | undefined;
+          if (existingRow) {
+            mergedProduct = { ...existingRow, ...product };
+          }
         } else {
+          const existingWeb = await webDb.products.get(product.id);
+          if (existingWeb) {
+            mergedProduct = { ...existingWeb, ...product };
+          }
+        }
+        if (mergedProduct === product) {
           const raw = localStorage.getItem("local_products_fallback");
           if (raw) {
             const arr = JSON.parse(raw);
@@ -276,6 +318,7 @@ export async function sqliteSaveProduct(product: Product): Promise<void> {
     } else {
       await webDb.products.put(mergedProduct);
     }
+    savedProductSignatures.set(mergedProduct.id, computeProductSignature(mergedProduct));
   } catch (err) {
     console.warn("Failed saving single product to SQLite cache:", err);
   }
@@ -289,6 +332,7 @@ export async function sqliteDeleteProduct(id: string): Promise<void> {
   if (!id) return;
 
   try {
+    savedProductSignatures.delete(id);
     if (Capacitor.isNativePlatform() && dbInstance) {
       await dbInstance.run(`DELETE FROM products WHERE id = ?;`, [id]);
     } else {

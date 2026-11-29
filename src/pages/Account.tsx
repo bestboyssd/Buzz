@@ -154,15 +154,20 @@ export function Account() {
 
       saveResolvedProfilePhotoToCache(user.uid, user.email, trimmedPhoto, now);
 
-      if (trimmedName) {
-        try {
+      try {
+        const normUserEmail = String(user.email || "").trim().toLowerCase();
+        if (trimmedName) {
           localStorage.setItem(`custom_user_name_${user.uid}`, trimmedName);
-          const normUserEmail = String(user.email || "").trim().toLowerCase();
           if (normUserEmail) {
             localStorage.setItem(`custom_user_name_email_${normUserEmail}`, trimmedName);
           }
-        } catch (_) {}
-      }
+        } else {
+          localStorage.removeItem(`custom_user_name_${user.uid}`);
+          if (normUserEmail) {
+            localStorage.removeItem(`custom_user_name_email_${normUserEmail}`);
+          }
+        }
+      } catch (_) {}
 
       try {
         const cachedAccountsRaw = localStorage.getItem("admin_cached_accounts");

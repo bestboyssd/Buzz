@@ -105,10 +105,12 @@ export const normalizeAndDedupeBills = (rawBills: any[]): Bill[] => {
                 quantity: Math.max(1, Number(item?.quantity) || 1),
             };
         });
+        const rawBillTotal = Number(payload.total);
+        const fallbackItemsTotal = normalizedItems.reduce((sum: number, it: any) => sum + it.price * it.quantity, 0);
         const computedTotal =
-            payload.total !== undefined && payload.total !== null && !isNaN(Number(payload.total))
-                ? Math.max(0, Number(payload.total))
-                : normalizedItems.reduce((sum: number, it: any) => sum + it.price * it.quantity, 0);
+            payload.total !== undefined && payload.total !== null && Number.isFinite(rawBillTotal)
+                ? Math.min(10000, Math.max(0, rawBillTotal))
+                : Math.min(10000, Math.max(0, fallbackItemsTotal));
         const dateVal = parseBillTimestamp(payload.date ?? payload.timestamp ?? payload.createdAt);
         const idStr = String(payload.id || `bill_${dateVal}_${i}`).trim();
         const custName = payload.customerName ? String(payload.customerName).trim() : '';

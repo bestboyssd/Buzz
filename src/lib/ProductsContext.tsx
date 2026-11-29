@@ -731,13 +731,17 @@ export function ProductsProvider({ children }: { children: React.ReactNode }) {
         .filter(Boolean);
       const idSet = getDeletedProductIds();
       currentIds.forEach((id) => idSet.add(String(id)));
-      localStorage.setItem("deleted_product_ids", JSON.stringify(Array.from(idSet).slice(-500)));
+      const trimmedIds = Array.from(idSet).slice(-500);
+      cachedDeletedIdsSet = new Set(trimmedIds);
+      localStorage.setItem("deleted_product_ids", JSON.stringify(trimmedIds));
 
       const nameSet = getDeletedProductNames();
       currentNames.forEach((n) => nameSet.add(n));
+      const trimmedNames = Array.from(nameSet).slice(-500);
+      cachedDeletedNamesSet = new Set(trimmedNames);
       localStorage.setItem(
         "deleted_product_names",
-        JSON.stringify(Array.from(nameSet).slice(-500))
+        JSON.stringify(trimmedNames)
       );
 
       localStorage.setItem("products_purged_at", String(Date.now()));

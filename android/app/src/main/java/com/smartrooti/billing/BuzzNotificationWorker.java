@@ -200,6 +200,12 @@ public class BuzzNotificationWorker extends Worker {
                     set.add(safeKey);
                     editor.putStringSet("notified_conflict_keys", trimStringSet(set, 200));
                 }
+            } else if ("digest".equals(safeKind)) {
+                if (!safeKey.isEmpty()) {
+                    Set<String> set = new HashSet<>(prefs.getStringSet("notified_digest_keys", new HashSet<>()));
+                    set.add(safeKey);
+                    editor.putStringSet("notified_digest_keys", trimStringSet(set, 200));
+                }
             } else if ("stock".equals(safeKind)) {
                 if (!safeKey.isEmpty()) {
                     if (safeKey.startsWith("stock_canonical_")) {
@@ -227,6 +233,8 @@ public class BuzzNotificationWorker extends Worker {
                     return true;
                 }
                 return timestamp > 0L && timestamp <= prefs.getLong("last_broadcast_ts", 0L);
+            } else if ("digest".equals(safeKind)) {
+                return !safeKey.isEmpty() && prefs.getStringSet("notified_digest_keys", new HashSet<>()).contains(safeKey);
             } else if ("security".equals(safeKind)) {
                 return !safeKey.isEmpty() && prefs.getStringSet("notified_security_keys", new HashSet<>()).contains(safeKey);
             } else if ("conflict".equals(safeKind)) {
@@ -476,7 +484,7 @@ public class BuzzNotificationWorker extends Worker {
                     }
                     String evId = ev.optString("id", "").trim();
                     String rawKind = ev.optString("kind", "stock").trim().toLowerCase(Locale.US);
-                    String kind = "digest".equals(rawKind) ? "broadcast" : rawKind;
+                    String kind = rawKind.isEmpty() ? "stock" : rawKind;
                     String canonicalKey = ev.optString("canonicalKey", evId).trim();
                     if (canonicalKey.isEmpty()) canonicalKey = evId;
                     long ts = ev.optLong("timestamp", evCursor > 0L ? evCursor : System.currentTimeMillis());
@@ -641,14 +649,16 @@ public class BuzzNotificationWorker extends Worker {
         String currentEmail = prefs.getString("current_email", "");
         String currentDeviceId = prefs.getString("device_id", "");
         String docDeviceId = getStringField(fields, "deviceId", "");
-        boolean globalAcked = !currentUid.isEmpty() && hasStringInArrayField(fields, "acknowledgedBy", currentUid);
-
         List<JSONObject> events = new ArrayList<>();
         collectArrayFieldValues(fields, "events", events);
+        boolean usedLegacyDocAsEvent = false;
         if (events.isEmpty() && fields.has("timestamp")) {
             events.add(fields);
+            usedLegacyDocAsEvent = true;
         }
         if (events.isEmpty()) return;
+
+        boolean globalAcked = usedLegacyDocAsEvent && !currentUid.isEmpty() && hasStringInArrayField(fields, "acknowledgedBy", currentUid);
 
         Set<String> notifiedSecurityKeys = new HashSet<>(prefs.getStringSet("notified_security_keys", new HashSet<>()));
         long lastSecurityTs = prefs.getLong("last_security_ts", 0L);

@@ -608,18 +608,22 @@ export function Analytics() {
     } catch {}
     return [];
   });
-  const [otherCostsAmount, setOtherCostsAmount] = useState<number>(() => {
-    try {
-      const cached = localStorage.getItem('local_other_costs_fallback');
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        if (Array.isArray(parsed)) {
-          return parsed.reduce((acc, c) => acc + (Number(c?.amount) || 0), 0);
-        }
-      }
-    } catch {}
-    return 0;
-  });
+  const otherCostsAmount = useMemo(() => {
+    const today = getAppBusinessDate();
+    today.setHours(0, 0, 0, 0);
+    const windowStart =
+      activeTab === '30days'
+        ? new Date(today.getFullYear(), today.getMonth(), today.getDate() - 29).getTime()
+        : new Date(today.getFullYear(), today.getMonth() - 11, 1).getTime();
+    return otherCostsList.reduce((acc, c) => {
+      if (!c) return acc;
+      if (c.linkedBillId || String(c.id || '').startsWith('udhaar_bill_')) return acc;
+      const ts = new Date(c.date).getTime();
+      if (!Number.isNaN(ts) && ts < windowStart) return acc;
+      const amt = Number(c.amount);
+      return acc + (Number.isFinite(amt) && amt > 0 ? amt : 0);
+    }, 0);
+  }, [otherCostsList, activeTab]);
   const [copiedShoppingList, setCopiedShoppingList] = useState(false);
   const [copiedAiAdvice, setCopiedAiAdvice] = useState(false);
 
@@ -734,28 +738,23 @@ export function Analytics() {
     const unsubscribe = onSnapshot(
       collection(db, 'other_costs'),
       (snapshot) => {
-        if (snapshot.empty) {
+        if (snapshot.empty && snapshot.metadata.fromCache) {
           try {
             const cached = localStorage.getItem('local_other_costs_fallback');
             if (cached) {
               const parsed = JSON.parse(cached);
               if (Array.isArray(parsed) && parsed.length > 0) {
-                const cachedSum = parsed.reduce((acc, c) => acc + (Number(c?.amount) || 0), 0);
                 setOtherCostsList(parsed);
-                setOtherCostsAmount(cachedSum);
                 return;
               }
             }
           } catch {}
         }
-        let sum = 0;
         const list: any[] = [];
         snapshot.forEach((docSnap) => {
           const data = docSnap.data();
-          sum += Number(data.amount) || 0;
           list.push({ id: docSnap.id, ...data });
         });
-        setOtherCostsAmount(sum);
         setOtherCostsList(list);
         try {
           localStorage.setItem('local_other_costs_fallback', JSON.stringify(list));
@@ -784,10 +783,7 @@ export function Analytics() {
     const handleLocalUpdate = (e: Event) => {
       const custom = e as CustomEvent<any[]>;
       if (Array.isArray(custom.detail)) {
-        const list = custom.detail;
-        const sum = list.reduce((acc, c) => acc + (Number(c?.amount) || 0), 0);
-        setOtherCostsList(list);
-        setOtherCostsAmount(sum);
+        setOtherCostsList(custom.detail);
       }
     };
 
@@ -1285,7 +1281,7 @@ export function Analytics() {
     base.setDate(base.getDate() + deltaDays);
     const nowBiz = getAppBusinessDate();
     const todayZero = new Date(nowBiz.getFullYear(), nowBiz.getMonth(), nowBiz.getDate()).getTime();
-    const yestZero = todayZero - 86400000;
+    const yestZero = new Date(nowBiz.getFullYear(), nowBiz.getMonth(), nowBiz.getDate() - 1).getTime();
     const nextZero = new Date(base.getFullYear(), base.getMonth(), base.getDate()).getTime();
     if (nextZero > todayZero) return;
 
@@ -1413,7 +1409,10 @@ export function Analytics() {
     let billsLast7d = 0;
 
     bills.forEach((bill) => {
-      if (bill.status === 'on_hold' || (bill as any).status === 'on_udhar') return;
+      const st = String(bill.status || '');
+      if (st === 'on_hold' || st === 'on_udhar' || st === 'cancelled' || bill.isUdhar) {
+        return;
+      }
       const ts = new Date(bill.date).getTime();
       const billTotal = Number(bill.total) || 0;
       const d = new Date(bill.date);
@@ -1703,9 +1702,15 @@ export function Analytics() {
         ? 12
         : 0;
 
+    const completedBills = bills.filter((b) => {
+      const st = String(b.status || '');
+      return st !== 'on_hold' && st !== 'on_udhar' && st !== 'cancelled' && !b.isUdhar;
+    });
     const avgOrderValue =
-      bills.length > 0
-        ? Math.round(bills.reduce((s, b) => s + (Number(b.total) || 0), 0) / bills.length)
+      completedBills.length > 0
+        ? Math.round(
+            completedBills.reduce((s, b) => s + (Number(b.total) || 0), 0) / completedBills.length
+          )
         : 0;
 
     const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -1821,7 +1826,16 @@ export function Analytics() {
 
     const today = new Date();
     today.setHours(0, 0, 0, 0);
-    const todayBills = bills.filter((b) => new Date(b.date).getTime() >= today.getTime());
+    const todayBills = bills.filter((b) => {
+      const st = String(b.status || '');
+      return (
+        new Date(b.date).getTime() >= today.getTime() &&
+        st !== 'on_hold' &&
+        st !== 'on_udhar' &&
+        st !== 'cancelled' &&
+        !b.isUdhar
+      );
+    });
     const todayRev = todayBills.reduce((s, b) => s + (Number(b.total) || 0), 0);
 
     const storeCtx: StoreContext = {
@@ -1896,18 +1910,8 @@ export function Analytics() {
     }
   };
 
-  if (!isAdmin) {
-    return <Navigate to="/admin" replace />;
-  }
-
   const pageTransition = useOptimizedTransition({ duration: 0.22, ease: [0.22, 1, 0.36, 1] });
   const gpuClass = useHardwareAcceleration();
-
-  const netStoreProfit = grossProductProfit - otherCostsAmount;
-  const grossMarginPct =
-    totalAmount > 0 ? Math.round((grossProductProfit / totalAmount) * 100) : 0;
-  const netRetentionPct =
-    totalAmount > 0 ? Math.max(0, Math.round((netStoreProfit / totalAmount) * 100)) : 100;
 
   // Clean formatter for AI responses so markdown symbols don't look messy
   const formattedAiLines = useMemo(() => {
@@ -1917,6 +1921,16 @@ export function Analytics() {
       .map((line) => line.replace(/\*\*/g, '').trim())
       .filter((line) => line.length > 0);
   }, [aiResponse]);
+
+  if (!isAdmin) {
+    return <Navigate to="/admin" replace />;
+  }
+
+  const netStoreProfit = grossProductProfit - otherCostsAmount;
+  const grossMarginPct =
+    totalAmount > 0 ? Math.round((grossProductProfit / totalAmount) * 100) : 0;
+  const netRetentionPct =
+    totalAmount > 0 ? Math.max(0, Math.round((netStoreProfit / totalAmount) * 100)) : 100;
 
   return (
     <motion.div

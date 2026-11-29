@@ -1294,11 +1294,9 @@ function AppContent() {
               !fromSelf &&
               !alreadyNative &&
               !recentlyLocal &&
-              !knownSet.has(evId) &&
-              !knownSet.has(canonicalKey)
+              !knownSet.has(evId)
             ) {
               knownSet.add(evId);
-              knownSet.add(canonicalKey);
               changed = true;
               markNativeAlertHandled("stock", canonicalKey, ts);
               if (prodId) {
@@ -1698,9 +1696,12 @@ function AppContent() {
     }, 60);
   };
 
-  // Intercept Android hardware back button for global overlays (conflicts, broadcasts, buy-cost reminder, optional update)
+  // Intercept Android hardware back button for global overlays (security alerts, conflicts, broadcasts, buy-cost reminder, optional update)
   useEffect(() => {
     const hasOpenOverlay =
+      Boolean(
+        securityMessage && securityMessage.timestamp > dismissedMessageTime
+      ) ||
       offlineConflictAlerts.length > 0 ||
       Boolean(
         broadcastNotification &&
@@ -1718,7 +1719,10 @@ function AppContent() {
     if (!hasOpenOverlay) return;
 
     const handleAndroidBack = (e: Event) => {
-      if (offlineConflictAlerts.length > 0) {
+      if (securityMessage && securityMessage.timestamp > dismissedMessageTime) {
+        e.preventDefault();
+        handleDismissSecurityMessage(securityMessage);
+      } else if (offlineConflictAlerts.length > 0) {
         e.preventDefault();
         if (!isRetryingConflicts) dismissTopConflictAlert();
       } else if (
@@ -1748,6 +1752,8 @@ function AppContent() {
     window.addEventListener("androidBackPress", handleAndroidBack);
     return () => window.removeEventListener("androidBackPress", handleAndroidBack);
   }, [
+    securityMessage,
+    dismissedMessageTime,
     offlineConflictAlerts,
     isRetryingConflicts,
     broadcastNotification,

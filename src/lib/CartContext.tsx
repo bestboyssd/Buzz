@@ -152,6 +152,9 @@ export const CartProvider = ({ children }: { children: ReactNode }) => {
   const reservedByOthersRef = useRef<Record<string, number>>(reservedByOthers);
   reservedByOthersRef.current = reservedByOthers;
 
+  const remoteSessionsRef = useRef<Record<string, ActiveCartSession>>(remoteSessions);
+  remoteSessionsRef.current = remoteSessions;
+
   // Helper to push our current cart holds to Firestore in real-time
   const syncMyCartToCloud = (currentCart: CartItem[], currentEditingBill: Bill | null) => {
     if (!user) return;
@@ -159,7 +162,7 @@ export const CartProvider = ({ children }: { children: ReactNode }) => {
     const activeCartsRef = doc(db, 'settings', 'active_carts');
 
     const cleanupPayload: Record<string, any> = {};
-    for (const [sid, sess] of Object.entries(remoteSessions)) {
+    for (const [sid, sess] of Object.entries(remoteSessionsRef.current)) {
       if (sid !== mySid && sess?.uid === user.uid) {
         cleanupPayload[`sessions.${sid}`] = deleteField();
       }
@@ -321,8 +324,9 @@ export const CartProvider = ({ children }: { children: ReactNode }) => {
 
   const setQuantity = (productId: string, quantity: number) => {
     triggerHaptic('light');
+    const safeQty = Number.isFinite(quantity) ? Math.floor(quantity) : 0;
     setCart(prev => {
-      if (quantity <= 0) {
+      if (safeQty <= 0) {
         return prev.filter(item => item.product.id !== productId);
       }
       const otherItemsTotal = prev.reduce((sum, item) => {
@@ -331,27 +335,29 @@ export const CartProvider = ({ children }: { children: ReactNode }) => {
       }, 0);
       const remainingBudget = Math.max(0, MAX_BILL_AMOUNT - otherItemsTotal);
 
-      return prev.map(item => {
-        if (item.product.id === productId) {
-          const maxStock = getMaxStockForProduct(item.product, productId);
-          const unitPrice = Math.max(0, Number(item.product?.price) || 0);
-          const maxAffordableQty = unitPrice > 0 ? Math.floor((remainingBudget + 1e-9) / unitPrice) : maxStock;
-          const allowedMax = Math.min(maxStock, maxAffordableQty);
-          if (unitPrice > 0 && (quantity > maxAffordableQty || otherItemsTotal + quantity * unitPrice > MAX_BILL_AMOUNT)) {
-            triggerHaptic('warning');
-            notifyMaxBillLimitReached('Cannot add more than ₹10,000 value in cart.');
-          } else if (quantity > maxStock) {
-            triggerHaptic('warning');
-            const otherHold = reservedByOthersRef.current[productId] || 0;
-            if (otherHold > 0) {
-              notifyMaxBillLimitReached(`Max in cart — ${otherHold} reserved in another user's cart.`);
+      return prev
+        .map(item => {
+          if (item.product.id === productId) {
+            const maxStock = getMaxStockForProduct(item.product, productId);
+            const unitPrice = Math.max(0, Number(item.product?.price) || 0);
+            const maxAffordableQty = unitPrice > 0 ? Math.floor((remainingBudget + 1e-9) / unitPrice) : maxStock;
+            const allowedMax = Math.max(0, Math.min(maxStock, maxAffordableQty));
+            if (unitPrice > 0 && (safeQty > maxAffordableQty || otherItemsTotal + safeQty * unitPrice > MAX_BILL_AMOUNT)) {
+              triggerHaptic('warning');
+              notifyMaxBillLimitReached('Cannot add more than ₹10,000 value in cart.');
+            } else if (safeQty > maxStock) {
+              triggerHaptic('warning');
+              const otherHold = reservedByOthersRef.current[productId] || 0;
+              if (otherHold > 0) {
+                notifyMaxBillLimitReached(`Max in cart — ${otherHold} reserved in another user's cart.`);
+              }
             }
+            const newQuantity = Math.max(0, Math.min(safeQty, allowedMax));
+            return { ...item, quantity: newQuantity };
           }
-          const newQuantity = Math.max(item.quantity > 0 && allowedMax === 0 ? 1 : 0, Math.min(quantity, allowedMax));
-          return { ...item, quantity: newQuantity };
-        }
-        return item;
-      });
+          return item;
+        })
+        .filter(item => item.quantity > 0);
     });
   };
 

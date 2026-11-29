@@ -557,9 +557,9 @@ export function BillReceiptModal({
       }
       triggerHaptic('success');
       setPrintStage('dispatched');
-      const sentDirect = await sendEscPosToConnectedPrinter(selectedBill);
+      const sentDirect = await sendEscPosToConnectedPrinter(liveBill);
       if (!sentDirect) {
-        triggerIsolatedThermalPrint(selectedBill);
+        triggerIsolatedThermalPrint(liveBill);
       }
     }, 550);
   };
@@ -576,9 +576,9 @@ export function BillReceiptModal({
     setPrintStage('formatting');
 
     // Trigger print / ESC-POS dispatch and replay formatting animation
-    const sentDirect = await sendEscPosToConnectedPrinter(selectedBill);
+    const sentDirect = await sendEscPosToConnectedPrinter(liveBill);
     if (!sentDirect) {
-      triggerIsolatedThermalPrint(selectedBill);
+      triggerIsolatedThermalPrint(liveBill);
     }
 
     if (timerRef.current) window.clearTimeout(timerRef.current);
@@ -602,7 +602,7 @@ export function BillReceiptModal({
   };
 
   const handleDelete = () => {
-    if (!selectedBill.id) return;
+    if (!liveBill.id) return;
     if (!isRealAdmin) {
       triggerHaptic('error');
       setConfirming(false);
@@ -611,14 +611,14 @@ export function BillReceiptModal({
     }
     triggerHaptic('success');
 
-    deleteBillAndRestoreStock(selectedBill.id, selectedBill.items).catch((err) => {
+    deleteBillAndRestoreStock(liveBill.id, liveBill.items).catch((err) => {
       console.error('Failed to delete bill in background:', err);
     });
 
     if (user) {
       logActivity(
         'delete_bill',
-        `Deleted transaction bill #${selectedBill.id} (Total: ₹${formatPrice(selectedBill.total)}). Restored items to stock.`,
+        `Deleted transaction bill #${liveBill.id} (Total: ₹${formatPrice(liveBill.total)}). Restored items to stock.`,
         user.uid,
         user.displayName || 'User',
         user.email || ''
@@ -628,15 +628,15 @@ export function BillReceiptModal({
   };
 
   const handleEdit = () => {
-    if (!selectedBill.id) return;
+    if (!liveBill.id) return;
     triggerHaptic('medium');
 
     try {
-      putBillOnHold(selectedBill.id, selectedBill.items, selectedBill.status).catch((err) => {
+      putBillOnHold(liveBill.id, liveBill.items, liveBill.status).catch((err) => {
         console.error('Failed to put bill on hold in background:', err);
       });
 
-      const newCart = (selectedBill.items || []).map((item) => {
+      const newCart = (liveBill.items || []).map((item) => {
         const product = products.find((p) => p.id === item.productId);
         const safePrice = Number(item.price ?? product?.price) || 0;
         const productData: Product = product
@@ -655,7 +655,7 @@ export function BillReceiptModal({
       if (user) {
         logActivity(
           'edit_bill',
-          `Initiated edit of transaction bill #${selectedBill.id} (Total: ₹${formatPrice(selectedBill.total)}). Bill placed on hold.`,
+          `Initiated edit of transaction bill #${liveBill.id} (Total: ₹${formatPrice(liveBill.total)}). Bill placed on hold.`,
           user.uid,
           user.displayName || 'User',
           user.email || ''
@@ -663,7 +663,7 @@ export function BillReceiptModal({
       }
 
       setCart(newCart);
-      setEditingBill(selectedBill);
+      setEditingBill(liveBill);
       onClose();
       navigate('/');
     } catch (e: any) {
@@ -672,8 +672,8 @@ export function BillReceiptModal({
     }
   };
 
-  const shortId = selectedBill.id?.slice(-6).toUpperCase() || '000000';
-  const totalUnits = (selectedBill.items || []).reduce(
+  const shortId = liveBill.id?.slice(-6).toUpperCase() || '000000';
+  const totalUnits = (liveBill.items || []).reduce(
     (sum, item) => sum + (Number(item.quantity) || 0),
     0
   );
@@ -1453,16 +1453,16 @@ export function BillReceiptModal({
         <div className="text-xs mb-3 border border-black rounded p-2 space-y-0.5">
           <div className="flex justify-between font-bold border-b border-dashed border-black pb-1 mb-1">
             <span>#{shortId}</span>
-            <span>{selectedBill.isUdhar ? 'UDHAR DUE' : selectedBill.status === 'on_hold' ? 'ON HOLD' : 'PAID'}</span>
+            <span>{liveBill.isUdhar ? 'UDHAR DUE' : liveBill.status === 'on_hold' ? 'ON HOLD' : 'PAID'}</span>
           </div>
           <div className="flex justify-between">
             <span>Date:</span>
-            <span className="font-mono">{formatDateToDMY(selectedBill.date)}</span>
+            <span className="font-mono">{formatDateToDMY(liveBill.date)}</span>
           </div>
-          {selectedBill.customerName && (
+          {liveBill.customerName && (
             <div className="flex justify-between">
               <span>Customer:</span>
-              <span className="font-bold">{selectedBill.customerName}</span>
+              <span className="font-bold">{liveBill.customerName}</span>
             </div>
           )}
         </div>
@@ -1473,7 +1473,7 @@ export function BillReceiptModal({
             <div className="w-10 text-center">Qty</div>
             <div className="w-16 text-right">Amount</div>
           </div>
-          {(selectedBill.items || []).map((item, idx) => (
+          {(liveBill.items || []).map((item, idx) => (
             <div key={idx} className="flex text-xs py-1 border-b border-dotted border-slate-400">
               <div className="flex-1 pr-1 truncate font-semibold">{item.name}</div>
               <div className="w-10 text-center font-mono">{item.quantity}</div>
@@ -1485,8 +1485,8 @@ export function BillReceiptModal({
         </div>
 
         <div className="flex justify-between items-center font-black border-2 border-black rounded px-2.5 py-2 text-sm">
-          <span>{selectedBill.isUdhar ? 'UDHAR DUE' : 'TOTAL PAID'}</span>
-          <span className="font-mono text-base">₹{formatPrice(Number(selectedBill.total) || 0)}</span>
+          <span>{liveBill.isUdhar ? 'UDHAR DUE' : 'TOTAL PAID'}</span>
+          <span className="font-mono text-base">₹{formatPrice(Number(liveBill.total) || 0)}</span>
         </div>
 
         <div className="text-center text-[11px] font-bold mt-4 pb-4">

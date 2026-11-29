@@ -258,7 +258,28 @@ export function Checkout() {
     const billItems = cart.map((item) => {
       const liveProd = products.find((p) => p.id === item.product.id) || item.product;
       const qty = Math.max(1, Number(item.quantity || 1));
-      const { unitCostPrice } = consumeProductCostBatchesForSale(liveProd, qty);
+      let unitCostPrice = 0;
+      if (editingBill?.id) {
+        const origItem = editingBill.items.find((i) => i.productId === item.product.id);
+        if (origItem) {
+          const origQty = Math.max(0, Number(origItem.quantity || 0));
+          const origCost = Math.max(0, Number(origItem.costPrice || 0));
+          if (qty <= origQty) {
+            unitCostPrice = origCost;
+          } else {
+            const deltaQty = qty - origQty;
+            const { unitCostPrice: deltaCost } = consumeProductCostBatchesForSale(liveProd, deltaQty);
+            unitCostPrice =
+              origCost > 0
+                ? Math.round(((origQty * origCost + deltaQty * deltaCost) / qty) * 100) / 100
+                : deltaCost;
+          }
+        } else {
+          unitCostPrice = consumeProductCostBatchesForSale(liveProd, qty).unitCostPrice;
+        }
+      } else {
+        unitCostPrice = consumeProductCostBatchesForSale(liveProd, qty).unitCostPrice;
+      }
       return {
         productId: item.product.id || 'unknown_product',
         name: item.product.name || 'Unknown Product',
@@ -727,8 +748,8 @@ export function Checkout() {
                                 }));
                                 return;
                               }
-                              let capped =
-                                maxAvailable > 0 ? Math.min(val, maxAvailable) : val;
+                              const safeMaxAvail = Math.max(0, maxAvailable);
+                              let capped = Math.min(val, safeMaxAvail);
                               const unitPrice = Math.max(0, Number(item.product.price) || 0);
                               if (unitPrice > 0) {
                                 const otherTotal = cart.reduce(
@@ -755,7 +776,7 @@ export function Checkout() {
                                   );
                                 }
                               }
-                              if (maxAvailable > 0 && val > maxAvailable) {
+                              if (val > safeMaxAvail) {
                                 triggerHaptic('warning');
                               }
                               setEditingQuantities((prev) => ({
@@ -792,7 +813,7 @@ export function Checkout() {
                                 e,
                                 item.product,
                                 prodId,
-                                maxAvailable > 0 && item.quantity >= maxAvailable
+                                item.quantity >= Math.max(0, maxAvailable)
                               )
                             }
                             onPointerMove={moveHold}
@@ -816,7 +837,7 @@ export function Checkout() {
                                     },
                                   })
                                 );
-                              } else if (maxAvailable > 0 && item.quantity >= maxAvailable) {
+                              } else if (item.quantity >= Math.max(0, maxAvailable)) {
                                 triggerHaptic('warning');
                               } else {
                                 addToCart(item.product, 1);

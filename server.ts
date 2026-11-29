@@ -250,6 +250,7 @@ export interface StoreBill {
   date: number;
   updatedAt?: number;
   status?: string;
+  isUdhar?: boolean;
 }
 
 export interface StoreExpense {
@@ -259,6 +260,7 @@ export interface StoreExpense {
   date: number;
   ownerId?: string;
   category?: string;
+  linkedBillId?: string;
 }
 
 export interface StoreAccount {
@@ -375,14 +377,22 @@ export async function getLiveStoreSnapshot(): Promise<StoreSnapshot> {
       date: Number(data.date) || 0,
       updatedAt: Number(data.updatedAt) || undefined,
       status: data.status,
+      isUdhar: Boolean(data.isUdhar),
     });
   });
 
-  const todayBills = bills.filter((b) => b.date >= todayStart);
+  const todayBills = bills.filter(
+    (b) =>
+      b.date >= todayStart &&
+      !b.isUdhar &&
+      b.status !== "on_hold" &&
+      b.status !== "on_udhar" &&
+      b.status !== "cancelled"
+  );
   const todayRevenue = todayBills.reduce((acc, b) => acc + (b.total || 0), 0);
   const todayBillsCount = todayBills.length;
 
-  // 3. Parse Expenses / Other Costs
+  // 3. Parse Expenses / Other Costs (exclude linked Udhar markers from operating expenses)
   const expenses: StoreExpense[] = [];
   expensesSnap.forEach((docSnap) => {
     const data = docSnap.data();
@@ -393,10 +403,16 @@ export async function getLiveStoreSnapshot(): Promise<StoreSnapshot> {
       date: Number(data.date) || 0,
       ownerId: data.ownerId,
       category: data.category || "expense",
+      linkedBillId: data.linkedBillId ? String(data.linkedBillId) : undefined,
     });
   });
 
-  const todayExpenses = expenses.filter((e) => e.date >= todayStart);
+  const todayExpenses = expenses.filter(
+    (e) =>
+      e.date >= todayStart &&
+      !e.linkedBillId &&
+      !String(e.id || "").startsWith("udhaar_bill_")
+  );
   const todayExpenseTotal = todayExpenses.reduce((acc, e) => acc + (e.amount || 0), 0);
 
   // 4. Parse Staff & Account Directory from `settings`
@@ -695,8 +711,8 @@ export async function executeBillUpdate(
   user?: any
 ): Promise<{ success: boolean; billId: string; oldTotal: number; newTotal: number }> {
   if (!db) throw new Error("Database not connected.");
-  if (isNaN(newTotal) || newTotal < 0) {
-    throw new Error(`Invalid transaction total: ₹${newTotal}`);
+  if (!Number.isFinite(newTotal) || newTotal < 0 || newTotal > 10000) {
+    throw new Error(`Invalid transaction total (must be between ₹0 and ₹10,000): ₹${newTotal}`);
   }
 
   const billRef = doc(db, "bills", billId);
@@ -705,11 +721,21 @@ export async function executeBillUpdate(
     throw new Error(`Transaction #${billId} not found.`);
   }
 
-  const oldTotal = Number(snap.data().total) || 0;
+  const billData = snap.data();
+  const oldTotal = Number(billData.total) || 0;
+  const now = Date.now();
   await updateDoc(billRef, {
     total: newTotal,
-    updatedAt: Date.now(),
+    updatedAt: now,
   });
+
+  if (billData?.isUdhar || billData?.linkedOtherCostId) {
+    const linkedCostRef = doc(db, "other_costs", `udhaar_bill_${billId}`);
+    const linkedSnap = await getDoc(linkedCostRef).catch(() => null);
+    if (linkedSnap && linkedSnap.exists()) {
+      await setDoc(linkedCostRef, { amount: newTotal, updatedAt: now }, { merge: true }).catch(() => {});
+    }
+  }
 
   await logStoreActivity(
     "bill_edit",
@@ -733,33 +759,41 @@ export async function executeBillDelete(
 
   const data = snap.data();
   const total = Number(data.total) || 0;
-  const items = data.items || [];
+  const items = Array.isArray(data.items) ? data.items : [];
+  const linkedUdhaarRef = doc(db, "other_costs", `udhaar_bill_${billId}`);
 
-  if (items.length > 0) {
-    const batch = writeBatch(db);
-    for (const item of items) {
-      if (!item.productId) continue;
-      const productRef = doc(db, "products", item.productId);
-      const qty = Number(item.quantity || 0);
-
-      const pSnap = await getDoc(productRef);
-      if (pSnap.exists()) {
-        batch.set(
-          productRef,
-          {
-            stock: increment(qty) as any,
-            soldCount: increment(-qty) as any,
-            updatedAt: Date.now(),
-          },
-          { merge: true }
-        );
-      }
+  const qtyByProduct = new Map<string, number>();
+  for (const item of items) {
+    if (!item?.productId) continue;
+    const pid = String(item.productId);
+    const qty = Math.max(0, Number(item.quantity || 0));
+    if (qty > 0) {
+      qtyByProduct.set(pid, (qtyByProduct.get(pid) || 0) + qty);
     }
-    batch.delete(billRef);
-    await batch.commit();
-  } else {
-    await deleteDoc(billRef);
   }
+
+  const batch = writeBatch(db);
+  for (const [productId, qty] of qtyByProduct.entries()) {
+    const productRef = doc(db, "products", productId);
+    const pSnap = await getDoc(productRef);
+    if (pSnap.exists()) {
+      const pData = pSnap.data();
+      const curStock = Math.max(0, Number(pData?.stock ?? 0));
+      const curSold = Math.max(0, Number(pData?.soldCount ?? 0));
+      batch.set(
+        productRef,
+        {
+          stock: Math.min(10000, curStock + qty),
+          soldCount: Math.max(0, curSold - qty),
+          updatedAt: Date.now(),
+        },
+        { merge: true }
+      );
+    }
+  }
+  batch.delete(billRef);
+  batch.delete(linkedUdhaarRef);
+  await batch.commit();
 
   await logStoreActivity(
     "bill_deletion",
@@ -1977,7 +2011,7 @@ const SERVER_SUBSCRIPT_MAP: Record<string, string> = {
   "6": "₆",
   "7": "₇",
   "8": "₈",
-  "9": "⁹",
+  "9": "₉",
   "+": "₊",
   "-": "₋",
   "=": "₌",
@@ -4308,6 +4342,7 @@ app.post("/api/gemini/chat", async (req, res) => {
 // POST /api/gemini/chat-stream (Progressive SSE Streaming Endpoint)
 // ----------------------------------------------------------------------------
 app.post("/api/gemini/chat-stream", async (req, res) => {
+  let clientAborted = false;
   try {
     const { prompt = "", conversationHistory = [], attachments = [] } = req.body;
     const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
@@ -4330,7 +4365,6 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
     // Send safe UI status first
     res.write(`data: ${JSON.stringify({ status })}\n\n`);
 
-    let clientAborted = false;
     res.on("close", () => {
       if (!res.writableEnded) {
         clientAborted = true;
@@ -4534,14 +4568,20 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
       );
       fullOutput = aiResult.text;
       activeModel = aiResult.modelUsed;
-      const previewClean = fullOutput
-        .replace(/<thought>[\s\S]*?<\/thought>/g, "")
-        .replace(/```action[\s\S]*?```/gi, "")
-        .replace(/```(?:json)?\s*\{[\s\S]*?"type"\s*:\s*"[A-Z_]+"[\s\S]*?\}\s*```/gi, "")
-        .trim();
-      if (previewClean) {
+      const previewClean = sanitizeLatexAndMathFormatting(
+        fullOutput
+          .replace(/<thought>[\s\S]*?<\/thought>/g, "")
+          .replace(/```action[\s\S]*?```/gi, "")
+          .replace(/```(?:json)?\s*\{[\s\S]*?"type"\s*:\s*"[A-Z_]+"[\s\S]*?\}\s*```/gi, "")
+          .trim()
+      );
+      if (previewClean && !clientAborted && !res.writableEnded) {
         res.write(`data: ${JSON.stringify({ chunk: previewClean })}\n\n`);
       }
+    }
+
+    if (clientAborted || res.writableEnded) {
+      return;
     }
 
     const extracted = extractOrInferServerAction(
@@ -4560,24 +4600,28 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
       actionData
     );
 
-    res.write(
-      `data: ${JSON.stringify({
-        done: true,
-        fullText: cleanDisplayText || sanitizeLatexAndMathFormatting(fullOutput),
-        action: actionData,
-        thought: richThought,
-        modelUsed: activeModel,
-      })}\n\n`
-    );
-    res.end();
+    if (!clientAborted && !res.writableEnded) {
+      res.write(
+        `data: ${JSON.stringify({
+          done: true,
+          fullText: cleanDisplayText || sanitizeLatexAndMathFormatting(fullOutput),
+          action: actionData,
+          thought: richThought,
+          modelUsed: activeModel,
+        })}\n\n`
+      );
+      res.end();
+    }
   } catch (err: any) {
     console.error("Stream route error:", err);
-    res.write(
-      `data: ${JSON.stringify({
-        error: err?.message || "Failed to generate AI response.",
-      })}\n\n`
-    );
-    res.end();
+    if (!clientAborted && !res.writableEnded) {
+      res.write(
+        `data: ${JSON.stringify({
+          error: err?.message || "Failed to generate AI response.",
+        })}\n\n`
+      );
+      res.end();
+    }
   }
 });
 
@@ -4586,11 +4630,44 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
 // ----------------------------------------------------------------------------
 const avatarProxyCache = new Map<string, { buffer: Buffer; contentType: string; ts: number }>();
 
+const ALLOWED_AVATAR_HOST_SUFFIXES = [
+  "googleusercontent.com",
+  "ggpht.com",
+  "gravatar.com",
+  "firebasestorage.googleapis.com",
+  "storage.googleapis.com",
+  "avatars.githubusercontent.com",
+];
+
+export function isSafeAvatarUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(String(rawUrl || "").trim());
+    if (parsed.protocol !== "https:") return false;
+    if (parsed.username || parsed.password) return false;
+    if (parsed.port && parsed.port !== "443") return false;
+
+    const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+    if (!host || host === "localhost" || host.endsWith(".local") || host.endsWith(".internal")) {
+      return false;
+    }
+    // Reject raw IPv4 or IPv6 literals
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(":")) {
+      return false;
+    }
+
+    return ALLOWED_AVATAR_HOST_SUFFIXES.some(
+      (suffix) => host === suffix || host.endsWith(`.${suffix}`)
+    );
+  } catch {
+    return false;
+  }
+}
+
 app.get("/api/avatar-proxy", async (req, res) => {
   try {
     const rawUrl = String(req.query.url || "").trim();
-    if (!rawUrl || (!rawUrl.startsWith("https://") && !rawUrl.startsWith("http://"))) {
-      res.status(400).send("Invalid avatar URL");
+    if (!rawUrl || !isSafeAvatarUrl(rawUrl)) {
+      res.status(400).send("Invalid or unsupported avatar URL");
       return;
     }
 
@@ -4603,10 +4680,11 @@ app.get("/api/avatar-proxy", async (req, res) => {
     }
 
     const upstream = await fetch(rawUrl, {
+      redirect: "error",
       headers: {
         "User-Agent":
           "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-        Accept: "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
+        Accept: "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
       },
     });
 
@@ -4615,7 +4693,12 @@ app.get("/api/avatar-proxy", async (req, res) => {
       return;
     }
 
-    const contentType = upstream.headers.get("content-type") || "image/jpeg";
+    const contentType = (upstream.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+    if (!contentType.startsWith("image/") || contentType === "image/svg+xml") {
+      res.status(415).send("Upstream resource is not a supported image");
+      return;
+    }
+
     const arrayBuf = await upstream.arrayBuffer();
     const buffer = Buffer.from(arrayBuf);
 
@@ -5385,12 +5468,13 @@ if (typeof customElements !== 'undefined' && !customElements.get('vite-error-ove
       const data = docSnap.data();
       if (!data) return;
       const rawPhoto = String(data.customPhotoURL || data.photoURL || "").trim();
-      if (!rawPhoto || !rawPhoto.startsWith("http")) return;
+      if (!rawPhoto || !isSafeAvatarUrl(rawPhoto)) return;
       const cacheKey = `${docSnap.id}::${rawPhoto}`;
       if (cachedProfileAvatars.has(cacheKey)) return;
       cachedProfileAvatars.add(cacheKey);
       try {
         const res = await fetch(rawPhoto, {
+          redirect: "error",
           headers: {
             "User-Agent":
               "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
@@ -5398,8 +5482,8 @@ if (typeof customElements !== 'undefined' && !customElements.get('vite-error-ove
           },
         });
         if (!res.ok) return;
-        const contentType = (res.headers.get("content-type") || "image/jpeg").split(";")[0].trim();
-        if (!contentType.startsWith("image/")) return;
+        const contentType = (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+        if (!contentType.startsWith("image/") || contentType === "image/svg+xml") return;
         const buf = Buffer.from(await res.arrayBuffer());
         if (buf.length > 100 && buf.length < 350 * 1024) {
           // Re-check latest document right before writing so we NEVER clobber a custom uploaded avatar
@@ -5444,8 +5528,8 @@ if (typeof customElements !== 'undefined' && !customElements.get('vite-error-ove
         if (first) processedRpcIds.delete(first);
       }
 
-      // Immediately write "processing" state so mobile clients know the server acknowledged their turn
-      setDoc(
+      // Immediately write "processing" state (awaited so it can never race and overwrite "completed")
+      await setDoc(
         doc(db!, "settings", docSnap.id),
         {
           status: "processing",

@@ -669,7 +669,11 @@ export const addProduct = async (product: Omit<Product, 'id'>, existingId?: stri
     return newDocRef.id;
 };
 
-export const updateProduct = async (id: string, data: Partial<Product>): Promise<void> => {
+export const updateProduct = async (
+    id: string,
+    data: Partial<Product>,
+    knownPrevStock?: number
+): Promise<void> => {
     if (getDeletedProductIds().has(String(id))) return;
     if (data.name && getDeletedProductNames().has(String(data.name).toLowerCase().trim())) {
         unmarkProductsDeletedLocal([id], [data.name]);
@@ -723,9 +727,12 @@ export const updateProduct = async (id: string, data: Partial<Product>): Promise
     }
     const payload = { ...sanitizedData, updatedAt: Date.now() };
 
-    let prevStockForAlert: number | null = null;
+    let prevStockForAlert: number | null =
+        typeof knownPrevStock === 'number' && Number.isFinite(knownPrevStock)
+            ? Math.max(0, knownPrevStock)
+            : null;
     let prodNameForAlert = sanitizedData.name || '';
-    if (sanitizedData.stock !== undefined) {
+    if (sanitizedData.stock !== undefined && (prevStockForAlert === null || !prodNameForAlert)) {
         try {
             const rawLocal = localStorage.getItem('local_products_fallback');
             if (rawLocal) {
@@ -733,7 +740,9 @@ export const updateProduct = async (id: string, data: Partial<Product>): Promise
                 if (Array.isArray(parsed)) {
                     const match = parsed.find((p: any) => String(p?.id || '') === String(id));
                     if (match) {
-                        prevStockForAlert = Math.max(0, Number(match.stock ?? 0));
+                        if (prevStockForAlert === null) {
+                            prevStockForAlert = Math.max(0, Number(match.stock ?? 0));
+                        }
                         if (!prodNameForAlert && match.name) prodNameForAlert = String(match.name);
                     }
                 }
@@ -879,6 +888,15 @@ export const addBill = async (bill: Omit<Bill, 'id'>) => {
             total: fullBill.total,
             date: fullBill.date,
             status: fullBill.status || 'completed',
+            isUdhar: Boolean(fullBill.isUdhar),
+            ...(fullBill.userId ? { userId: fullBill.userId } : {}),
+            ...(fullBill.userName ? { userName: fullBill.userName } : {}),
+            ...(fullBill.userEmail ? { userEmail: fullBill.userEmail } : {}),
+            ...(fullBill.customerName ? { customerName: fullBill.customerName } : {}),
+            ...(fullBill.customerPhone ? { customerPhone: fullBill.customerPhone } : {}),
+            ...(fullBill.udhaarNote ? { udhaarNote: fullBill.udhaarNote } : {}),
+            ...(fullBill.linkedOtherCostId ? { linkedOtherCostId: fullBill.linkedOtherCostId } : {}),
+            ...(fullBill.costCategory ? { costCategory: fullBill.costCategory } : {}),
         }),
         'bills',
         OperationType.CREATE
@@ -1295,8 +1313,11 @@ export const syncOfflinePendingBills = async (): Promise<void> => {
             try {
                 const updatedProductsForCache: Product[] = [];
                 const syncStockTransitions: StockTransitionInput[] = [];
+                let syncedItemsForBill: BillItem[] = billItems;
                 await Promise.race([
                     runTransaction(db, async (tx) => {
+                        updatedProductsForCache.length = 0;
+                        syncStockTransitions.length = 0;
                         const productSnaps = new Map<string, any>();
                         for (const [productId] of aggregated.entries()) {
                             const productRef = doc(db, 'products', productId);
@@ -1407,6 +1428,7 @@ export const syncOfflinePendingBills = async (): Promise<void> => {
                             }
                             return it;
                         });
+                        syncedItemsForBill = syncedItems;
 
                         tx.set(doc(db, 'bills', billId), {
                             items: syncedItems,
@@ -1434,7 +1456,7 @@ export const syncOfflinePendingBills = async (): Promise<void> => {
                 if (syncStockTransitions.length > 0) {
                     publishStockTransitionAlerts(syncStockTransitions).catch(() => {});
                 }
-                const syncedBill: Bill = { ...pendingBill, pendingOfflineSync: false };
+                const syncedBill: Bill = { ...pendingBill, items: syncedItemsForBill, pendingOfflineSync: false };
                 sqliteSaveBill(syncedBill).catch(() => {});
                 window.dispatchEvent(new CustomEvent('offlineBillQueued', { detail: syncedBill }));
                 window.dispatchEvent(new CustomEvent('offlineConflictResolvedByRetry', { detail: { billId, conflictId: `conflict_${billId}` } }));
@@ -1473,6 +1495,9 @@ export const syncOfflinePendingBills = async (): Promise<void> => {
                     // 1. Remove the invalid offline bill from queue, SQLite, and BillsContext
                     removeOfflinePendingBill(billId);
                     sqliteDeleteBill(billId).catch(() => {});
+                    if (pendingBill.isUdhar || pendingBill.linkedOtherCostId) {
+                        removeUdhaarOtherCost(billId).catch(() => {});
+                    }
                     window.dispatchEvent(new CustomEvent('offlineBillRejected', { detail: { billId } }));
 
                     // 2. Sync local product stock with real live cloud stock
@@ -1614,6 +1639,9 @@ export const resolveSyncConflictForceApprove = async (
         date: billDate,
         status: 'completed',
         pendingOfflineSync: false,
+        ...(conflict.userId ? { userId: conflict.userId } : {}),
+        ...(conflict.userName ? { userName: conflict.userName } : {}),
+        ...(conflict.userEmail ? { userEmail: conflict.userEmail } : {}),
     };
 
     // Create the bill in Firestore and clamp product stock to >= 0
@@ -1624,43 +1652,70 @@ export const resolveSyncConflictForceApprove = async (
             total: approvedBill.total,
             date: approvedBill.date,
             status: 'completed',
+            ...(approvedBill.userId ? { userId: approvedBill.userId } : {}),
+            ...(approvedBill.userName ? { userName: approvedBill.userName } : {}),
+            ...(approvedBill.userEmail ? { userEmail: approvedBill.userEmail } : {}),
         },
         { merge: true }
     );
     sqliteSaveBill(approvedBill).catch(() => {});
     window.dispatchEvent(new CustomEvent('offlineBillQueued', { detail: approvedBill }));
 
-    const forceApprovedTransitions: StockTransitionInput[] = [];
+    const qtyByProduct = new Map<string, { qty: number; fallbackName: string }>();
     for (const item of conflict.items || []) {
         if (!item?.productId) continue;
+        const pid = String(item.productId);
+        const qty = Math.max(1, Number(item.quantity) || 1);
+        const existing = qtyByProduct.get(pid);
+        if (existing) {
+            existing.qty += qty;
+        } else {
+            qtyByProduct.set(pid, { qty, fallbackName: item.name || 'Product' });
+        }
+    }
+
+    const forceApprovedTransitions: StockTransitionInput[] = [];
+    for (const [productId, agg] of qtyByProduct.entries()) {
         try {
-            const pRef = doc(db, 'products', item.productId);
+            const pRef = doc(db, 'products', productId);
             const pSnap = await getDoc(pRef);
             if (pSnap.exists()) {
                 const pData = pSnap.data();
                 const curStock = Math.max(0, Number(pData?.stock ?? 0));
                 const curSold = Math.max(0, Number(pData?.soldCount ?? 0));
-                const qty = Math.max(1, Number(item.quantity) || 1);
-                const nextStock = Math.max(0, curStock - qty);
-                const nextSold = curSold + qty;
+                const nextStock = Math.max(0, curStock - agg.qty);
+                const nextSold = curSold + agg.qty;
+                const { updatedCostBatches } = consumeProductCostBatchesForSale(
+                    { ...pData, stock: curStock },
+                    agg.qty
+                );
                 await setDoc(
                     pRef,
                     {
                         stock: nextStock,
                         soldCount: nextSold,
+                        costBatches: updatedCostBatches,
                         updatedAt: now,
                     },
                     { merge: true }
                 );
+                saveLocalCostBatchesEntry(productId, pData?.name || agg.fallbackName, updatedCostBatches);
                 forceApprovedTransitions.push({
-                    productId: item.productId,
-                    productName: pData?.name || item.name || 'Product',
+                    productId,
+                    productName: pData?.name || agg.fallbackName,
                     prevStock: curStock,
                     nextStock,
                 });
                 window.dispatchEvent(
                     new CustomEvent('offlineStockAdjust', {
-                        detail: [{ productId: item.productId, exactStock: nextStock, exactSoldCount: nextSold }],
+                        detail: [
+                            {
+                                productId,
+                                exactStock: nextStock,
+                                exactSoldCount: nextSold,
+                                exactCostBatches: updatedCostBatches,
+                            },
+                        ],
                     })
                 );
             }
@@ -2043,7 +2098,48 @@ export const updateBill = async (
     }
 
     const pendingQueue = getOfflinePendingBills();
-    const isPendingOffline = pendingQueue.some((b) => b.id === billId);
+    const existingPending = pendingQueue.find((b) => b.id === billId);
+    const isPendingOffline = Boolean(existingPending);
+
+    let preservedDate = existingPending?.date ? Number(existingPending.date) : 0;
+    let preservedUserId = existingPending?.userId || '';
+    let preservedUserName = existingPending?.userName || '';
+    let preservedUserEmail = existingPending?.userEmail || '';
+
+    if (!isPendingOffline) {
+        try {
+            const existingBillSnap: any = await Promise.race([
+                getDoc(billRef),
+                new Promise((_, reject) => setTimeout(() => reject(new Error('bill meta timeout')), 1200)),
+            ]);
+            if (existingBillSnap && existingBillSnap.exists()) {
+                const existingData = existingBillSnap.data();
+                if (existingData?.date) preservedDate = Number(existingData.date) || 0;
+                if (existingData?.userId) preservedUserId = String(existingData.userId);
+                if (existingData?.userName) preservedUserName = String(existingData.userName);
+                if (existingData?.userEmail) preservedUserEmail = String(existingData.userEmail);
+            }
+        } catch {}
+        if (!preservedDate) {
+            try {
+                const rawBills = localStorage.getItem('local_bills_fallback');
+                if (rawBills) {
+                    const parsed = JSON.parse(rawBills);
+                    if (Array.isArray(parsed)) {
+                        const match = parsed.find((b: any) => b && b.id === billId);
+                        if (match) {
+                            if (match.date) preservedDate = Number(match.date) || 0;
+                            if (!preservedUserId && match.userId) preservedUserId = String(match.userId);
+                            if (!preservedUserName && match.userName) preservedUserName = String(match.userName);
+                            if (!preservedUserEmail && match.userEmail) preservedUserEmail = String(match.userEmail);
+                        }
+                    }
+                }
+            } catch {}
+        }
+    }
+
+    const finalBillDate = preservedDate > 0 ? preservedDate : now;
 
     const isHold = Boolean(holdOptions?.isHold);
     const custName = (holdOptions?.customerName || '').trim();
@@ -2063,10 +2159,13 @@ export const updateBill = async (
         id: billId,
         items: newItems,
         total: clampedTotal,
-        date: now,
+        date: finalBillDate,
         status: 'completed',
         isUdhar: isHold,
         pendingOfflineSync: isPendingOffline,
+        ...(preservedUserId ? { userId: preservedUserId } : {}),
+        ...(preservedUserName ? { userName: preservedUserName } : {}),
+        ...(preservedUserEmail ? { userEmail: preservedUserEmail } : {}),
         ...(custName ? { customerName: custName } : {}),
         ...(custPhone ? { customerPhone: custPhone } : {}),
         ...(udhaarNote ? { udhaarNote } : {}),
@@ -2088,7 +2187,11 @@ export const updateBill = async (
                 total: clampedTotal,
                 status: 'completed',
                 isUdhar: isHold,
-                date: now,
+                date: finalBillDate,
+                updatedAt: now,
+                ...(preservedUserId ? { userId: preservedUserId } : {}),
+                ...(preservedUserName ? { userName: preservedUserName } : {}),
+                ...(preservedUserEmail ? { userEmail: preservedUserEmail } : {}),
                 ...(holdOptions !== undefined
                     ? {
                           customerName: custName,

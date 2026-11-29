@@ -41,7 +41,14 @@ import {
 } from "lucide-react";
 import { triggerHaptic } from "../lib/haptics";
 import { useAuth } from "../lib/AuthContext";
-import { logActivity, deleteBillAndRestoreStock, deleteProduct } from "../lib/firestoreHooks";
+import {
+  logActivity,
+  deleteBillAndRestoreStock,
+  deleteProduct,
+  updateProduct,
+  consumeProductCostBatchesForSale,
+  restoreProductCostBatchesFromDeletedSale,
+} from "../lib/firestoreHooks";
 import { useGlobalProducts, purgeStockAlertsForDeletedProducts } from "../lib/ProductsContext";
 import { useGlobalBills } from "../lib/BillsContext";
 import { db } from "../lib/firebase";
@@ -526,7 +533,7 @@ export function AdminAIAssistant({
         ...m,
         ...(validAtts && validAtts.length > 0 ? { attachments: validAtts } : { attachments: undefined }),
         action:
-          isRealAdmin && m.action && !isAiRefusalReply(text)
+          m.action && !isAiRefusalReply(text)
             ? validateClientAction(m.action, "", text)
             : null,
       });
@@ -1108,19 +1115,23 @@ export function AdminAIAssistant({
     setSynthesizingId(null);
   };
 
-  // Close on Escape key press
+  // Close lightbox or drawer on Escape key press
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         triggerHaptic("light");
+        if (previewLightbox) {
+          setPreviewLightbox(null);
+          return;
+        }
         stopAllSpeechPlayback();
         onClose();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, previewLightbox]);
 
   // Sync Accounts Directory
   useEffect(() => {
@@ -1198,11 +1209,15 @@ export function AdminAIAssistant({
     if (!isOpen) return;
     const handleAndroidBack = (e: Event) => {
       e.preventDefault();
+      if (previewLightbox) {
+        setPreviewLightbox(null);
+        return;
+      }
       onClose();
     };
     window.addEventListener("androidBackPress", handleAndroidBack);
     return () => window.removeEventListener("androidBackPress", handleAndroidBack);
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, previewLightbox]);
 
   // Sync Other Expenses in real-time for financial context
   useEffect(() => {
@@ -1301,7 +1316,16 @@ export function AdminAIAssistant({
       return Number.isFinite(n) && n >= 0 ? Math.min(10000, n) : 0;
     };
 
-    const todayBills = bills.filter((b) => (b.date || 0) >= todayTimestamp);
+    const todayBills = bills.filter((b) => {
+      const st = String(b.status || "");
+      return (
+        (b.date || 0) >= todayTimestamp &&
+        !b.isUdhar &&
+        st !== "on_hold" &&
+        st !== "on_udhar" &&
+        st !== "cancelled"
+      );
+    });
     const totalRevenueToday = todayBills.reduce(
       (sum, b) => sum + safeBillTotal(b.total),
       0
@@ -2834,20 +2858,41 @@ export function AdminAIAssistant({
         }
 
         const rawStockVal = Number(action.newStock);
-        if (isNaN(rawStockVal) || rawStockVal < 0) {
+        if (!Number.isFinite(rawStockVal) || rawStockVal < 0) {
           throw new Error("Invalid target stock value specified.");
         }
         if (rawStockVal > 10000) {
           throw new Error("Cannot stock a product above the maximum limit of 10,000 units.");
         }
-        const newStockVal = Math.min(10000, rawStockVal);
+        const newStockVal = Math.min(10000, Math.round(rawStockVal));
+        const matchedProd = products.find((p) => p.id === targetId);
+        const prevStock = matchedProd ? Math.max(0, Number(matchedProd.stock ?? 0)) : undefined;
+        let nextCostBatches =
+          matchedProd && Array.isArray(matchedProd.costBatches)
+            ? matchedProd.costBatches
+            : undefined;
+        if (matchedProd && prevStock !== undefined && newStockVal !== prevStock) {
+          if (newStockVal < prevStock) {
+            nextCostBatches = consumeProductCostBatchesForSale(
+              matchedProd,
+              prevStock - newStockVal
+            ).updatedCostBatches;
+          } else {
+            nextCostBatches = restoreProductCostBatchesFromDeletedSale(
+              matchedProd,
+              newStockVal - prevStock,
+              matchedProd.costPrice
+            );
+          }
+        }
+        const stockUpdatePayload = {
+          stock: newStockVal,
+          ...(matchedProd?.name ? { name: matchedProd.name } : {}),
+          ...(Array.isArray(nextCostBatches) ? { costBatches: nextCostBatches } : {}),
+        };
 
-        updateProductOptimistic(targetId, { stock: newStockVal });
-        await settleWriteFast(
-          updateDoc(doc(db, "products", targetId), {
-            stock: newStockVal,
-          })
-        );
+        updateProductOptimistic(targetId, stockUpdatePayload);
+        await settleWriteFast(updateProduct(targetId, stockUpdatePayload, prevStock));
 
         if (user) {
           logActivity(
@@ -3055,29 +3100,53 @@ export function AdminAIAssistant({
         }
 
         const rawTotalVal = Number(action.newTotal);
-        if (isNaN(rawTotalVal) || rawTotalVal < 0) {
+        if (!Number.isFinite(rawTotalVal) || rawTotalVal < 0) {
           throw new Error("Invalid bill total specified.");
         }
         if (rawTotalVal > 10000) {
           throw new Error("Maximum bill total is ₹10,000.");
         }
         const newTotalVal = Math.min(10000, rawTotalVal);
+        const nowTs = Date.now();
 
         await settleWriteFast(
           updateDoc(doc(db, "bills", targetBillId), {
             total: newTotalVal,
-            updatedAt: Date.now(),
+            updatedAt: nowTs,
           })
         );
 
         try {
           const existingBill = bills.find((b) => b.id === targetBillId);
           if (existingBill) {
-            const updatedBill = { ...existingBill, total: newTotalVal, updatedAt: Date.now() };
+            const updatedBill = { ...existingBill, total: newTotalVal, updatedAt: nowTs };
             sqliteSaveBill(updatedBill).catch(() => {});
             window.dispatchEvent(
               new CustomEvent("offlineBillQueued", { detail: updatedBill })
             );
+            if (existingBill.isUdhar || existingBill.linkedOtherCostId) {
+              const udhaarCostId = `udhaar_bill_${targetBillId}`;
+              setDoc(
+                doc(db, "other_costs", udhaarCostId),
+                { amount: newTotalVal, updatedAt: nowTs },
+                { merge: true }
+              ).catch(() => {});
+              try {
+                const rawCosts = localStorage.getItem("local_other_costs_fallback");
+                if (rawCosts) {
+                  const parsed = JSON.parse(rawCosts);
+                  if (Array.isArray(parsed)) {
+                    const updatedCosts = parsed.map((c: any) =>
+                      c && (c.id === udhaarCostId || c.linkedBillId === targetBillId)
+                        ? { ...c, amount: newTotalVal }
+                        : c
+                    );
+                    localStorage.setItem("local_other_costs_fallback", JSON.stringify(updatedCosts));
+                    window.dispatchEvent(new CustomEvent("localOtherCostsUpdated", { detail: updatedCosts }));
+                  }
+                }
+              } catch {}
+            }
           }
         } catch (sqliteErr) {}
 
@@ -3225,7 +3294,7 @@ export function AdminAIAssistant({
         }
 
         const costAmount = Number(action.amount);
-        if (isNaN(costAmount) || costAmount <= 0) {
+        if (!Number.isFinite(costAmount) || costAmount <= 0) {
           throw new Error("Invalid expense amount specified.");
         }
 
@@ -3258,6 +3327,7 @@ export function AdminAIAssistant({
           ];
           localStorage.setItem("local_other_costs_fallback", JSON.stringify(next));
           window.dispatchEvent(new CustomEvent("otherCostsUpdated", { detail: next }));
+          window.dispatchEvent(new CustomEvent("localOtherCostsUpdated", { detail: next }));
         } catch {}
 
         if (user) {
@@ -3296,6 +3366,7 @@ export function AdminAIAssistant({
             const next = current.filter((c: any) => c.id !== action.expenseId);
             localStorage.setItem("local_other_costs_fallback", JSON.stringify(next));
             window.dispatchEvent(new CustomEvent("otherCostsUpdated", { detail: next }));
+            window.dispatchEvent(new CustomEvent("localOtherCostsUpdated", { detail: next }));
           }
         } catch {}
 
@@ -3368,6 +3439,19 @@ export function AdminAIAssistant({
           }
           clearBillsOptimistic();
           sqliteClearBills().catch(() => {});
+          try {
+            const rawFallback = localStorage.getItem("local_other_costs_fallback");
+            if (rawFallback) {
+              const parsed = JSON.parse(rawFallback);
+              if (Array.isArray(parsed)) {
+                const remaining = parsed.filter(
+                  (c: any) => !String(c?.id || "").startsWith("udhaar_bill_") && !c?.linkedBillId
+                );
+                localStorage.setItem("local_other_costs_fallback", JSON.stringify(remaining));
+                window.dispatchEvent(new CustomEvent("localOtherCostsUpdated", { detail: remaining }));
+              }
+            }
+          } catch {}
           getDocs(collection(db, "bills"))
             .then((snap) => {
               snap.forEach((docSnap) => {
@@ -3451,13 +3535,13 @@ export function AdminAIAssistant({
       }
     } catch {}
 
-    // Clear all localStorage keys for this chat & any cached media
+    // Clear localStorage keys only for the active account chat & cached media (preserve other accounts on shared device)
     try {
       localStorage.removeItem(currentAccountKey);
       const keysToRemove: string[] = [];
       for (let i = 0; i < localStorage.length; i++) {
         const k = localStorage.key(i);
-        if (k && (k.startsWith("buzz_ai_chat_") || k.startsWith("buzz_chat_media_"))) {
+        if (k && k.startsWith("buzz_chat_media_")) {
           keysToRemove.push(k);
         }
       }

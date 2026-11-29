@@ -123,7 +123,7 @@ export function OtherCosts() {
         setIsSaving(true);
 
         const parsedAmount = parseFloat(amount);
-        if (isNaN(parsedAmount) || parsedAmount <= 0) {
+        if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
             triggerHaptic('error');
             setIsSaving(false);
             return;
@@ -145,6 +145,22 @@ export function OtherCosts() {
             const loggedCategory = category;
 
             const newCostRef = doc(collection(db, 'other_costs'));
+            const newCostItem: OtherCost = {
+                id: newCostRef.id,
+                title: loggedTitle,
+                amount: loggedAmount,
+                category: loggedCategory,
+                date: parsedDate,
+                ownerId: user.uid,
+            };
+            setCosts((prev) => {
+                const next = [newCostItem, ...prev.filter((c) => c.id !== newCostRef.id)];
+                try {
+                    localStorage.setItem('local_other_costs_fallback', JSON.stringify(next));
+                    window.dispatchEvent(new Event('localOtherCostsUpdated'));
+                } catch {}
+                return next;
+            });
             setDoc(newCostRef, {
                 title: loggedTitle,
                 amount: loggedAmount,
@@ -178,19 +194,24 @@ export function OtherCosts() {
         }
     };
 
-    // Handle delete cost item
+    // Handle delete cost item (or settle linked Udhar bill)
     const handleDeleteCost = (id: string) => {
-        if (!id || !isRealAdmin) {
-            if (!isRealAdmin) triggerHaptic('error');
+        if (!id) return;
+        const costItem = costs.find(c => c.id === id);
+        const isLinkedUdhar = Boolean(
+            costItem?.linkedBillId || String(id).startsWith('udhaar_bill_')
+        );
+        if (!isRealAdmin && !isLinkedUdhar) {
+            triggerHaptic('error');
             return;
         }
         triggerHaptic('success');
         try {
-            const costItem = costs.find(c => c.id === id);
             setCosts(prev => {
                 const next = prev.filter(c => c.id !== id);
                 try {
                     localStorage.setItem('local_other_costs_fallback', JSON.stringify(next));
+                    window.dispatchEvent(new Event('localOtherCostsUpdated'));
                 } catch {}
                 return next;
             });
@@ -203,8 +224,10 @@ export function OtherCosts() {
             deleteDoc(doc(db, 'other_costs', id)).catch(err => console.error('Failed to delete in bg:', err));
             if (user && costItem) {
                 logActivity(
-                    'delete_cost',
-                    `Deleted other cost/fee: "${costItem.title}" (Amount: ₹${formatPrice(costItem.amount)}).`,
+                    isLinkedUdhar ? 'checkout' : 'delete_cost',
+                    isLinkedUdhar
+                        ? `Settled linked Udhar cost: "${costItem.title}" (Amount: ₹${formatPrice(costItem.amount)}).`
+                        : `Deleted other cost/fee: "${costItem.title}" (Amount: ₹${formatPrice(costItem.amount)}).`,
                     user.uid,
                     user.displayName || 'Admin',
                     user.email || ''

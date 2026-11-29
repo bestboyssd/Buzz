@@ -434,7 +434,7 @@ const CLIENT_SUBSCRIPT_MAP: Record<string, string> = {
   "6": "₆",
   "7": "₇",
   "8": "₈",
-  "9": "⁹",
+  "9": "₉",
   "+": "₊",
   "-": "₋",
   "=": "₌",

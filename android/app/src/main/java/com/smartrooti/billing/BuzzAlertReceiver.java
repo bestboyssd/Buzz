@@ -58,7 +58,9 @@ public class BuzzAlertReceiver extends BroadcastReceiver {
         final PowerManager.WakeLock finalWakeLock = wakeLock;
         new Thread(() -> {
             try {
-                BuzzNotificationWorker.runAlertCheckNow(appCtx);
+                if (!MainActivity.isAppInForeground) {
+                    BuzzNotificationWorker.runAlertCheckNow(appCtx);
+                }
             } catch (Exception ignored) {
             } finally {
                 if (finalWakeLock != null) {

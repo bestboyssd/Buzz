@@ -429,7 +429,7 @@ async function handleLatestRelease(request, env) {
 
   const ghHeaders = {
     Accept: "application/vnd.github+json",
-    "User-Agent": "Buzz-POS-Cloudflare-Edge/1.3.5",
+    "User-Agent": "Buzz-POS-Cloudflare-Edge/1.3.7",
   };
 
   let payload = null;
@@ -463,7 +463,7 @@ async function handleLatestRelease(request, env) {
       const redir = await fetch("https://github.com/bestboyssd/Buzz/releases/latest", {
         method: "GET",
         redirect: "manual",
-        headers: { "User-Agent": "Buzz-POS-Cloudflare-Edge/1.3.5" },
+        headers: { "User-Agent": "Buzz-POS-Cloudflare-Edge/1.3.7" },
       });
       const loc = redir.headers.get("location") || "";
       const tagMatch = loc.match(/\/releases\/tag\/([^/?#]+)/i);
@@ -528,7 +528,7 @@ async function handleApkDownloadProxy(request, url, env) {
   }
 
   const upstreamHeaders = new Headers({
-    "User-Agent": "Buzz-POS-Cloudflare-Edge/1.3.5",
+    "User-Agent": "Buzz-POS-Cloudflare-Edge/1.3.7",
     Accept: "application/octet-stream, application/vnd.android.package-archive, */*",
   });
   const rangeHeader = request.headers.get("Range");
@@ -600,8 +600,10 @@ async function handleAuthStatusGet(url, env) {
         email ? Number(state.deletedEmails?.[email] || 0) : 0
       )
     : 0;
+  const uidLower = uid ? uid.toLowerCase() : "";
   const photoUpdatedAt = Math.max(
     Number(state.photoVersions?.[uid] || 0),
+    uidLower ? Number(state.photoVersions?.[uidLower] || 0) : 0,
     email ? Number(state.photoVersions?.[email] || 0) : 0
   );
 
@@ -691,11 +693,23 @@ function decodeFirestoreDoc(docObj) {
 }
 
 async function fetchFirestoreCollection(collectionName) {
-  const res = await fetch(`${FIRESTORE_REST_BASE}/${collectionName}?pageSize=300`);
-  if (!res.ok) return [];
-  const data = await res.json().catch(() => ({}));
-  const docs = Array.isArray(data?.documents) ? data.documents : [];
-  return docs.map(decodeFirestoreDoc);
+  const allDocs = [];
+  let pageToken = "";
+  for (let page = 0; page < 25; page++) {
+    const queryStr = pageToken
+      ? `?pageSize=300&pageToken=${encodeURIComponent(pageToken)}`
+      : `?pageSize=300`;
+    const res = await fetch(`${FIRESTORE_REST_BASE}/${collectionName}${queryStr}`);
+    if (!res.ok) break;
+    const data = await res.json().catch(() => ({}));
+    const docs = Array.isArray(data?.documents) ? data.documents : [];
+    for (const d of docs) {
+      allDocs.push(decodeFirestoreDoc(d));
+    }
+    if (!data?.nextPageToken) break;
+    pageToken = String(data.nextPageToken);
+  }
+  return allDocs;
 }
 
 function getIstDateIso(ms = Date.now()) {
@@ -725,16 +739,28 @@ async function runNightlyBackupAndDigest(env, publishDigest = true) {
   const dayBills = bills.filter((b) => {
     const ts = Number(b.date || 0);
     if (!ts) return false;
+    if (b.isUdhar || b.status === "on_hold" || b.status === "on_udhar" || b.status === "cancelled") {
+      return false;
+    }
     return getIstDateIso(ts) === businessDate;
   });
   const dayExpenses = otherCosts.filter((c) => {
     const ts = Number(c.date || 0);
     if (!ts) return false;
+    if (c.linkedBillId || String(c.id || "").startsWith("udhaar_bill_")) {
+      return false;
+    }
     return getIstDateIso(ts) === businessDate;
   });
 
-  const totalRevenue = dayBills.reduce((s, b) => s + (Number(b.total) || 0), 0);
-  const totalExpenses = dayExpenses.reduce((s, c) => s + (Number(c.amount) || 0), 0);
+  const totalRevenue = dayBills.reduce((s, b) => {
+    const n = Number(b.total);
+    return s + (Number.isFinite(n) && n >= 0 ? Math.min(10000, n) : 0);
+  }, 0);
+  const totalExpenses = dayExpenses.reduce((s, c) => {
+    const n = Number(c.amount);
+    return s + (Number.isFinite(n) && n >= 0 ? n : 0);
+  }, 0);
   const netProfit = totalRevenue - totalExpenses;
   const outOfStock = products.filter((p) => Number(p.stock) <= 0);
   const criticalLow = products.filter((p) => Number(p.stock) > 0 && Number(p.stock) <= 3);
@@ -1345,13 +1371,17 @@ async function handleAvatarProxy(urlObj) {
     return jsonResponse({ error: "Unsupported avatar host" }, 400);
   }
   try {
-    const upstream = await fetch(target, { headers: { Accept: "image/*" } });
+    const upstream = await fetch(target, { redirect: "error", headers: { Accept: "image/*" } });
     if (!upstream.ok) return new Response("Not found", { status: upstream.status, headers: CORS_HEADERS });
+    const contentType = (upstream.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+    if (!contentType.startsWith("image/") || contentType === "image/svg+xml") {
+      return jsonResponse({ error: "Unsupported avatar content type" }, 415);
+    }
     return new Response(upstream.body, {
       status: 200,
       headers: {
         ...CORS_HEADERS,
-        "Content-Type": upstream.headers.get("content-type") || "image/jpeg",
+        "Content-Type": contentType,
         "Cache-Control": "public, max-age=86400",
       },
     });
@@ -1443,7 +1473,7 @@ export default {
         status: "ok",
         ok: true,
         service: "buzz-ai-cloudflare-worker",
-        version: "1.3.6",
+        version: "1.3.7",
         provider: "cloudflare-workers-ai",
         geminiConfigured: true,
         eventHubEnabled: Boolean(env?.BUZZ_EVENTS_KV),

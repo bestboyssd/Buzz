@@ -9,9 +9,11 @@ import {
   computeGraceState,
 } from "./versionCheck";
 
+import pkg from "../../package.json";
+
 describe("versionCheck utilities", () => {
-  it("resolves initial bundled version to 1.3.5", () => {
-    assert.equal(getInitialBundledVersion(), "1.3.5");
+  it("resolves initial bundled version to package.json version", () => {
+    assert.equal(getInitialBundledVersion(), pkg.version);
   });
 
   it("extracts clean semver versions from tags and strings", () => {

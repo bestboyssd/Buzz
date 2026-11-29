@@ -263,6 +263,16 @@ export const showLocalNotification = async (
         recentNotificationsMemory.set(key, now);
         try {
             localStorage.setItem(storageDedupeKey, String(now));
+            const staleCutoff = now - Math.max(KEYED_DEDUPE_WINDOW_MS, DEDUPE_WINDOW_MS) * 4;
+            for (let i = localStorage.length - 1; i >= 0; i--) {
+                const k = localStorage.key(i);
+                if (k && k.startsWith('notif_dedupe_') && k !== storageDedupeKey) {
+                    const ts = parseInt(localStorage.getItem(k) || '0', 10);
+                    if (!Number.isFinite(ts) || ts < staleCutoff) {
+                        localStorage.removeItem(k);
+                    }
+                }
+            }
         } catch {}
         inferAndMarkNativeTag(dedupeTag);
 

@@ -1389,7 +1389,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         ) {
           // Profile existed during this session and was just deleted from the database by an Admin
           skipProfileWriteRef.current = true;
-          wipeLocalAccountCache(user.uid);
+          wipeLocalAccountCache(user.uid, user.email);
           notifyAndEnforceBlockedLogout(
             "Your account was deleted by an administrator. You can sign in again to create a new account."
           );
@@ -1485,7 +1485,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             (explicitSignInTs > 0 && Date.now() - explicitSignInTs < 15000);
           if (!isMidExplicitSignIn && deletedAt > recreatedAtRef.current) {
             skipProfileWriteRef.current = true;
-            wipeLocalAccountCache(user.uid);
+            wipeLocalAccountCache(user.uid, user.email);
             deleteDoc(doc(db, "settings", `profile_${user.uid}`)).catch(() => {});
             notifyAndEnforceBlockedLogout(
               "Your account was deleted by an administrator. You can sign in again to create a new account."
@@ -1739,8 +1739,8 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     if (!user) return;
 
     if (isAdmin) {
-      // Admin gets unlimited tries without lockout or security alerts
-      const nextFailedCount = (failedAttempts + 1) % 4;
+      // Admin gets unlimited tries without lockout or security alerts (never reaches 3)
+      const nextFailedCount = (failedAttempts + 1) % 3;
       setFailedAttempts(nextFailedCount);
       await logActivity(
         "failed_login",
@@ -1859,6 +1859,9 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     sessionStorage.removeItem("adminAuth");
     if (user && !skipProfileWriteRef.current && profileConfirmedInDbRef.current) {
       const profileRef = doc(db, "settings", `profile_${user.uid}`);
+      const isTempAdmin =
+        localStorage.getItem("tempAdminAuth") === "true" ||
+        localStorage.getItem(`tempAdminAuth_${user.uid}`) === "true";
       try {
         await Promise.race([
           setDoc(
@@ -1866,7 +1869,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             {
               isOnline: false,
               lastActive: Date.now(),
-              ...(localStorage.getItem("tempAdminAuth") === "true"
+              ...(isTempAdmin
                 ? {
                     isAdmin: false,
                     role: "user",
@@ -1882,8 +1885,9 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         console.warn("Failed to set user offline during sign out:", err);
       }
 
-      if (localStorage.getItem("tempAdminAuth") === "true") {
+      if (isTempAdmin) {
         localStorage.removeItem("tempAdminAuth");
+        localStorage.removeItem(`tempAdminAuth_${user.uid}`);
       }
     }
     localStorage.removeItem("local_dev_bypass_user");

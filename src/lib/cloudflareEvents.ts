@@ -55,7 +55,8 @@ function savePendingQueue(list: CloudflareStoreEventInput[]): void {
 
 function isNotificationsEnabledForUser(uid: string): boolean {
   try {
-    if (localStorage.getItem(`notifications_${uid}`) === "false") return false;
+    const userPref = localStorage.getItem(`notifications_${uid}`);
+    if (userPref !== null) return userPref !== "false";
     if (localStorage.getItem("notifications") === "false") return false;
   } catch {}
   return true;

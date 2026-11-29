@@ -227,9 +227,12 @@ async function checkBackgroundNotifications() {
           (deviceId && ev.deviceId && String(deviceId) === String(ev.deviceId)) ||
           (Array.isArray(cfg.localTriggeredSecurityIds) &&
             cfg.localTriggeredSecurityIds.includes(evId));
+        const hasEventsArray = Array.isArray(secDoc.events) && secDoc.events.length > 0;
         const acked =
           (Array.isArray(ev.acknowledgedBy) && ev.acknowledgedBy.includes(uid)) ||
-          (Array.isArray(secDoc.acknowledgedBy) && secDoc.acknowledgedBy.includes(uid));
+          (!hasEventsArray &&
+            Array.isArray(secDoc.acknowledgedBy) &&
+            secDoc.acknowledgedBy.includes(uid));
 
         if (
           ts > cutoff &&
@@ -290,7 +293,6 @@ async function checkBackgroundNotifications() {
         ts > recentCutoff &&
         !fromSelf &&
         !swNotifiedIds.has(evId) &&
-        !swNotifiedIds.has(canonicalTag) &&
         !recentlyNotifiedCanonical
       ) {
         swNotifiedIds.add(evId);
@@ -317,21 +319,33 @@ async function checkBackgroundNotifications() {
     const recentConflictCutoff = now - 3600000;
     for (const c of conflicts) {
       if (!c) continue;
-      const resolved = Boolean(c.resolved);
-      const ts = Number(c.timestamp) || 0;
+      const resolved = c.status ? c.status !== "unresolved" : Boolean(c.resolved);
+      const ts = Number(c.failedAt || c.conflictDetectedAt || c.timestamp || c.billDate || 0);
       const docId = String(c._docId || c.id || `conflict_${ts}`);
       const tag = `conflict_alert_${docId}`;
       const targetUserId = String(c.userId || "");
       const isRelevant = isAdmin || (targetUserId && targetUserId === uid);
       if (!resolved && ts > recentConflictCutoff && isRelevant && !swNotifiedIds.has(tag)) {
-        const prodName = c.productName || "Item";
-        const requested = Number(c.requestedQty ?? 0);
-        const fulfilled = Number(c.fulfilledQty ?? 0);
-        await showSwNotification(
-          "⚠️ Offline Bill Stock Conflict",
-          `"${prodName}": requested ${requested}, only ${fulfilled} available during sync.`,
-          tag
-        );
+        const conflictItems = Array.isArray(c.conflictingItems)
+          ? c.conflictingItems
+          : Array.isArray(c.conflicts)
+          ? c.conflicts
+          : [];
+        const firstConflict = conflictItems[0];
+        let body = c.reason || "";
+        if (!body) {
+          if (firstConflict) {
+            const prodName = firstConflict.productName || firstConflict.name || "Item";
+            const requested = Number(firstConflict.requestedQty ?? 0);
+            const available = Number(firstConflict.availableStock ?? 0);
+            body = `"${prodName}": requested ${requested}, only ${available} available during sync.`;
+          } else {
+            const billLabel = c.billId ? `#${String(c.billId).slice(-5)}` : "";
+            const totalLabel = Number.isFinite(Number(c.total)) ? ` (₹${Number(c.total)})` : "";
+            body = `Offline bill ${billLabel}${totalLabel} by ${c.userName || "Staff"} needs stock conflict review.`;
+          }
+        }
+        await showSwNotification("⚠️ Offline Bill Stock Conflict", body, tag);
       }
     }
   }

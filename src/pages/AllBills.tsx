@@ -61,7 +61,7 @@ export function AllBills() {
 
     const now = new Date();
     const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-    const yesterdayStart = todayStart - 86400000;
+    const yesterdayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime();
 
     const groups: Array<{ label: string; key: string; items: Bill[] }> = [];
     const groupMap = new Map<string, { label: string; key: string; items: Bill[] }>();
@@ -95,14 +95,14 @@ export function AllBills() {
     return groups;
   }, [filtered]);
 
-  const totalRevenue = bills.reduce((sum, bill) => sum + bill.total, 0);
+  const totalRevenue = bills.reduce((sum, bill) => sum + (Number(bill.total) || 0), 0);
+
+  const pageTransition = useOptimizedTransition({ duration: 0.22, ease: [0.22, 1, 0.36, 1] });
+  const gpuClass = useHardwareAcceleration();
 
   if (!isAdmin) {
     return <Navigate to="/admin" replace />;
   }
-
-  const pageTransition = useOptimizedTransition({ duration: 0.22, ease: [0.22, 1, 0.36, 1] });
-  const gpuClass = useHardwareAcceleration();
 
   return (
     <motion.div 
@@ -206,7 +206,7 @@ export function AllBills() {
                                 delay: Math.min(idx * 0.025, 0.15),
                               }
                         }
-                        key={bill.id ? `${bill.id}_${idx}` : `bill_${group.key}_${idx}`} 
+                        key={bill.id || `bill_${group.key}_${idx}`}
                         onClick={() => { triggerHaptic('heavy'); setSelectedBill(bill); }} 
                         className="glass-card p-4 flex items-center justify-between cursor-pointer group transform-gpu"
                       >
