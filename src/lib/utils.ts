@@ -106,8 +106,40 @@ export function syncNativeNotificationContext(
     } catch {}
 }
 
+export type NativeAlertKind =
+    | 'broadcast'
+    | 'security'
+    | 'stock'
+    | 'conflict'
+    | 'digest'
+    | 'reminder';
+
+export function getSharedNativeEventCursor(): number {
+    try {
+        if (typeof window === 'undefined' || !Capacitor.isNativePlatform()) return 0;
+        const nativeExporter = (window as any).AndroidExporter;
+        if (nativeExporter && typeof nativeExporter.getLastEventCursor === 'function') {
+            const val = Number(nativeExporter.getLastEventCursor());
+            return Number.isFinite(val) && val > 0 ? val : 0;
+        }
+    } catch {}
+    return 0;
+}
+
+export function setSharedNativeEventCursor(cursor: number): void {
+    try {
+        const safeCursor = Math.floor(Number(cursor) || 0);
+        if (safeCursor <= 0) return;
+        if (typeof window === 'undefined' || !Capacitor.isNativePlatform()) return;
+        const nativeExporter = (window as any).AndroidExporter;
+        if (nativeExporter && typeof nativeExporter.setLastEventCursor === 'function') {
+            nativeExporter.setLastEventCursor(safeCursor);
+        }
+    } catch {}
+}
+
 export function markNativeAlertHandled(
-    kind: 'broadcast' | 'security' | 'stock' | 'conflict',
+    kind: NativeAlertKind,
     key: string,
     timestamp: number = Date.now()
 ): void {
@@ -130,17 +162,16 @@ export function markNativeAlertHandled(
         nativeHandledMemoryCache.set(memKey, ts);
 
         if (typeof window === 'undefined' || !Capacitor.isNativePlatform()) return;
-        scheduleNativeBridgeTask(() => {
-            const nativeExporter = (window as any).AndroidExporter;
-            if (nativeExporter && typeof nativeExporter.markAlertHandled === 'function') {
-                nativeExporter.markAlertHandled(kind, cleanKey, ts);
-            }
-        });
+        // Write synchronously to Android SharedPreferences so background worker can NEVER double-notify
+        const nativeExporter = (window as any).AndroidExporter;
+        if (nativeExporter && typeof nativeExporter.markAlertHandled === 'function') {
+            nativeExporter.markAlertHandled(kind, cleanKey, ts);
+        }
     } catch {}
 }
 
 export function wasNativeAlertHandled(
-    kind: 'broadcast' | 'security' | 'stock' | 'conflict',
+    kind: NativeAlertKind,
     key: string,
     timestamp: number = 0
 ): boolean {
@@ -158,6 +189,19 @@ export function wasNativeAlertHandled(
             }
             return true;
         }
+        // Check Android SharedPreferences synchronously so alerts already delivered in background never repeat in foreground
+        if (typeof window !== 'undefined' && Capacitor.isNativePlatform()) {
+            const nativeExporter = (window as any).AndroidExporter;
+            if (nativeExporter && typeof nativeExporter.wasAlertHandled === 'function') {
+                const handledNative = Boolean(
+                    nativeExporter.wasAlertHandled(kind, cleanKey, Number(timestamp) || 0)
+                );
+                if (handledNative) {
+                    nativeHandledMemoryCache.set(memKey, Number(timestamp) || Date.now());
+                    return true;
+                }
+            }
+        }
         return false;
     } catch {
         return false;
@@ -174,17 +218,23 @@ export function buildCanonicalStockKey(
 
 function inferNativeMetaFromTag(
     dedupeTag?: string
-): { kind: 'broadcast' | 'security' | 'stock' | 'conflict'; key: string; ts: number } | null {
+): { kind: NativeAlertKind; key: string; ts: number } | null {
     if (!dedupeTag) return null;
     if (dedupeTag.startsWith('admin_broadcast_')) {
         const ts = Number(dedupeTag.slice('admin_broadcast_'.length)) || 0;
         return { kind: 'broadcast', key: dedupeTag, ts };
     }
     if (dedupeTag.startsWith('security_alert_')) {
-        return { kind: 'security', key: dedupeTag.slice('security_alert_'.length), ts: 0 };
+        return { kind: 'security', key: dedupeTag, ts: 0 };
     }
     if (dedupeTag.startsWith('offline_conflict_')) {
-        return { kind: 'conflict', key: dedupeTag.slice('offline_conflict_'.length), ts: 0 };
+        return { kind: 'conflict', key: dedupeTag, ts: 0 };
+    }
+    if (dedupeTag.startsWith('daily_digest_')) {
+        return { kind: 'digest', key: dedupeTag, ts: 0 };
+    }
+    if (dedupeTag.startsWith('daily_stock_reminder_') || dedupeTag.startsWith('unset_buy_cost_')) {
+        return { kind: 'reminder', key: dedupeTag, ts: 0 };
     }
     if (dedupeTag.startsWith('stock_')) {
         return { kind: 'stock', key: dedupeTag, ts: 0 };
@@ -290,7 +340,7 @@ export const showLocalNotification = async (
                                 icon: icon || '/pwa-192x192.png',
                                 badge: '/pwa-192x192.png',
                                 tag: uniqueTag,
-                                renotify: true,
+                                renotify: false,
                                 requireInteraction: false,
                                 vibrate: [180, 80, 180],
                                 data: { url: '/', timestamp: Date.now() },

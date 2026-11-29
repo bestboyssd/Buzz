@@ -16,21 +16,7 @@ import {
 } from "firebase/firestore";
 import { db } from "./firebase";
 import { useAuth } from "./AuthContext";
-import {
-  showLocalNotification,
-  getAppBusinessIsoDate,
-  buildCanonicalStockKey,
-  markNativeAlertHandled,
-  wasNativeAlertHandled,
-} from "./utils";
-import {
-  classifyStockTransition,
-  wasStockTransitionRecentlyHandled,
-  markStockTransitionHandled,
-  formatStockAlertNotification,
-  shouldSuppressInitialInstallStockReminder,
-} from "./stockAlerts";
-import { getImageUrl, preloadProductImages } from "./imageUtils";
+import { preloadProductImages } from "./imageUtils";
 import {
   sqliteSaveProducts,
   sqliteSaveProduct,
@@ -923,42 +909,11 @@ export function ProductsProvider({ children }: { children: React.ReactNode }) {
         setProducts(cleanData);
         persistLocalProductsFallback(cleanData);
 
-        // Instant real-time cross-device stock drop detection (out-of-stock / critical / low)
-        // Never fire on the first cloud snapshot of a session or when no user is signed in
-        const activeUid = userRef.current?.uid || "";
-        const hadBaselineStocks =
-          !isFirstCloudSnapshot &&
-          Boolean(activeUid) &&
-          Object.keys(lastSeenStocks.current).length > 0;
+        // Update local stock cache snapshot; OS stock-drop notifications are pushed exclusively by the Cloudflare Server Hub.
         const nextStockMap: Record<string, number> = { ...lastSeenStocks.current };
         for (const prod of cleanData) {
           if (!prod?.id) continue;
-          const nextStock = Math.max(0, Number(prod.stock) || 0);
-          const prevStock = lastSeenStocks.current[prod.id];
-          if (hadBaselineStocks && prevStock !== undefined && nextStock < prevStock) {
-            const severity = classifyStockTransition(prevStock, nextStock);
-            if (severity && !wasStockTransitionRecentlyHandled(prod.id, severity, nextStock)) {
-              markStockTransitionHandled(prod.id, severity, nextStock);
-              const canonicalKey = buildCanonicalStockKey(severity, prod.id, nextStock);
-              const storageKey = `notifications_${activeUid}`;
-              const alreadyHandledNative = wasNativeAlertHandled("stock", canonicalKey, Date.now());
-              markNativeAlertHandled("stock", canonicalKey, Date.now());
-              if (localStorage.getItem(storageKey) !== "false" && !alreadyHandledNative) {
-                const { title, body } = formatStockAlertNotification({
-                  productName: prod.name || "Product",
-                  type: severity,
-                  stock: nextStock,
-                });
-                showLocalNotification(
-                  title,
-                  body,
-                  getImageUrl(prod.image) || "/pwa-192x192.png",
-                  canonicalKey
-                ).catch(() => {});
-              }
-            }
-          }
-          nextStockMap[prod.id] = nextStock;
+          nextStockMap[prod.id] = Math.max(0, Number(prod.stock) || 0);
         }
         lastSeenStocks.current = nextStockMap;
         try {
@@ -1024,208 +979,8 @@ export function ProductsProvider({ children }: { children: React.ReactNode }) {
     return () => unsubscribe();
   }, []);
 
-  // Daily Morning Stock Reminder (Once in the morning, then again tomorrow — matching Set Buy Price schedule)
-  useEffect(() => {
-    if (!user || loading || !isCloudSynced) return;
-
-    const evaluateDailyMorningStockReminder = () => {
-      const uid = user.uid;
-      const deletedIds = getDeletedProductIds();
-      const deletedNames = getDeletedProductNames();
-      const validProducts = products.filter(
-        (p) =>
-          p &&
-          p.id &&
-          !deletedIds.has(String(p.id)) &&
-          !deletedNames.has(String(p.name || "").toLowerCase().trim())
-      );
-
-      const now = Date.now();
-      const todayKey = getAppBusinessIsoDate(now);
-      const userDailyKey = `daily_stock_notified_${uid}_${todayKey}`;
-      const deviceDailyKey = `daily_stock_notified_device_${todayKey}`;
-
-      if (validProducts.length === 0) {
-        return;
-      }
-
-      // Load product IDs already notified today on this device/account
-      const getDailySet = (key: string): Set<string> => {
-        try {
-          const raw = localStorage.getItem(key);
-          if (raw) {
-            const parsed = JSON.parse(raw);
-            if (Array.isArray(parsed)) return new Set(parsed.map(String));
-          }
-        } catch {}
-        return new Set<string>();
-      };
-
-      const userNotifiedSet = getDailySet(userDailyKey);
-      const deviceNotifiedSet = getDailySet(deviceDailyKey);
-
-      // If any product was restocked above 10, remove it from today's notified set
-      let setsModified = false;
-      validProducts.forEach((p) => {
-        const s = Number(p.stock) || 0;
-        if (s > 10 && p.id) {
-          if (userNotifiedSet.has(p.id)) {
-            userNotifiedSet.delete(p.id);
-            setsModified = true;
-          }
-          if (deviceNotifiedSet.has(p.id)) {
-            deviceNotifiedSet.delete(p.id);
-            setsModified = true;
-          }
-        }
-      });
-
-      const outOfStockItems = validProducts.filter((p) => p.id && (Number(p.stock) || 0) === 0);
-      const lowStockItems = validProducts.filter((p) => {
-        const s = Number(p.stock) || 0;
-        return p.id && s > 0 && s <= 10;
-      });
-      const allAttentionItems = [...outOfStockItems, ...lowStockItems];
-
-      if (allAttentionItems.length === 0) {
-        if (setsModified) {
-          try {
-            localStorage.setItem(userDailyKey, JSON.stringify(Array.from(userNotifiedSet)));
-            localStorage.setItem(deviceDailyKey, JSON.stringify(Array.from(deviceNotifiedSet)));
-          } catch {}
-        }
-        return;
-      }
-
-      // Check if we already fired the daily morning stock summary today on this device or for this user
-      const dailySummarySentKey = `daily_stock_summary_sent_${todayKey}`;
-      const userSummarySentKey = `daily_stock_summary_sent_${uid}_${todayKey}`;
-      const deviceBaselineSeededKey = "buzz_device_stock_baseline_seeded_v1";
-      const userBaselineSeededKey = `first_install_stock_seeded_v1_${uid}`;
-
-      // If this app was just installed on this device, this user is logging in on this device for
-      // the first time, or the account was just created, silently seed existing out-of-stock / low-stock
-      // items as baseline so a fresh install or new user never gets an immediate Out of Stock notification.
-      const creationTimeStr = (user as any)?.metadata?.creationTime;
-      const creationMs = creationTimeStr ? new Date(creationTimeStr).getTime() : 0;
-      const isBrandNewAccount = creationMs > 0 && now - creationMs < 3 * 60 * 1000;
-      const shouldSeedSilently = shouldSuppressInitialInstallStockReminder({
-        hasDeviceBaselineSeeded: Boolean(localStorage.getItem(deviceBaselineSeededKey)),
-        hasUserBaselineSeeded: Boolean(localStorage.getItem(userBaselineSeededKey)),
-        isBrandNewAccount,
-      });
-
-      if (shouldSeedSilently) {
-        allAttentionItems.forEach((p) => {
-          if (p.id) {
-            userNotifiedSet.add(p.id);
-            deviceNotifiedSet.add(p.id);
-          }
-        });
-        try {
-          localStorage.setItem(deviceBaselineSeededKey, String(now));
-          localStorage.setItem(userBaselineSeededKey, String(now));
-          localStorage.setItem(userDailyKey, JSON.stringify(Array.from(userNotifiedSet)));
-          localStorage.setItem(deviceDailyKey, JSON.stringify(Array.from(deviceNotifiedSet)));
-          localStorage.setItem(dailySummarySentKey, "true");
-          localStorage.setItem(userSummarySentKey, "true");
-        } catch {}
-        return;
-      }
-
-      const alreadySentDailySummary =
-        localStorage.getItem(dailySummarySentKey) === "true" ||
-        localStorage.getItem(userSummarySentKey) === "true";
-
-      const unnotifiedItems = allAttentionItems.filter(
-        (p) => p.id && !userNotifiedSet.has(p.id) && !deviceNotifiedSet.has(p.id)
-      );
-
-      // Only fire ONCE per day (morning / first check of the day, and again tomorrow)
-      if (!alreadySentDailySummary && unnotifiedItems.length > 0) {
-        allAttentionItems.forEach((p) => {
-          if (p.id) {
-            userNotifiedSet.add(p.id);
-            deviceNotifiedSet.add(p.id);
-          }
-        });
-        try {
-          localStorage.setItem(userDailyKey, JSON.stringify(Array.from(userNotifiedSet)));
-          localStorage.setItem(deviceDailyKey, JSON.stringify(Array.from(deviceNotifiedSet)));
-          localStorage.setItem(dailySummarySentKey, "true");
-          localStorage.setItem(userSummarySentKey, "true");
-        } catch {}
-
-        const storageKey = `notifications_${uid}`;
-        const notificationsEnabled = localStorage.getItem(storageKey) !== "false";
-        if (!notificationsEnabled) return;
-
-        const sampleNames = allAttentionItems
-          .slice(0, 3)
-          .map((p) => `"${p.name}" (${Number(p.stock) || 0})`)
-          .join(", ");
-        const moreCount = allAttentionItems.length - 3;
-
-        let title = "📉 Daily Stock Reminder";
-        let body = "";
-
-        if (outOfStockItems.length > 0 && lowStockItems.length > 0) {
-          title = `🚫 ${outOfStockItems.length} Out of Stock · ${lowStockItems.length} Low Stock`;
-          body = `${sampleNames}${moreCount > 0 ? ` +${moreCount} more` : ""} need restocking today.`;
-        } else if (outOfStockItems.length > 0) {
-          title =
-            outOfStockItems.length === 1
-              ? "🚫 Out of Stock Reminder"
-              : `🚫 ${outOfStockItems.length} Products Out of Stock`;
-          body =
-            outOfStockItems.length === 1
-              ? `"${outOfStockItems[0].name}" is out of stock. Tap to restock in Inventory.`
-              : `${sampleNames}${moreCount > 0 ? ` +${moreCount} more` : ""} are out of stock today.`;
-        } else {
-          title =
-            lowStockItems.length === 1
-              ? "📉 Low Stock Reminder"
-              : `📉 ${lowStockItems.length} Products Running Low`;
-          body =
-            lowStockItems.length === 1
-              ? `"${lowStockItems[0].name}" has only ${Number(lowStockItems[0].stock) || 0} left in stock.`
-              : `${sampleNames}${moreCount > 0 ? ` +${moreCount} more` : ""} are running low on stock today.`;
-        }
-
-        showLocalNotification(
-          title,
-          body,
-          getImageUrl(allAttentionItems[0]?.image),
-          `daily_stock_reminder_${todayKey}`
-        );
-      } else if (setsModified) {
-        try {
-          localStorage.setItem(userDailyKey, JSON.stringify(Array.from(userNotifiedSet)));
-          localStorage.setItem(deviceDailyKey, JSON.stringify(Array.from(deviceNotifiedSet)));
-        } catch {}
-      }
-    };
-
-    let visTimer: ReturnType<typeof setTimeout> | null = null;
-    const handleVisibilityReminder = () => {
-      if (document.visibilityState !== "visible") return;
-      if (visTimer) clearTimeout(visTimer);
-      visTimer = setTimeout(() => {
-        visTimer = null;
-        evaluateDailyMorningStockReminder();
-      }, 900);
-    };
-
-    evaluateDailyMorningStockReminder();
-    const interval = setInterval(evaluateDailyMorningStockReminder, 60 * 1000);
-    document.addEventListener("visibilitychange", handleVisibilityReminder);
-
-    return () => {
-      if (visTimer) clearTimeout(visTimer);
-      clearInterval(interval);
-      document.removeEventListener("visibilitychange", handleVisibilityReminder);
-    };
-  }, [user?.uid, loading, isCloudSynced, products]);
+  // Daily morning stock reminders are now generated and delivered once per business day
+  // by the Cloudflare Server Cron ("30 3 * * *" -> 9:00 AM IST) via BuzzNotificationHub.
 
   return (
     <ProductsContext.Provider

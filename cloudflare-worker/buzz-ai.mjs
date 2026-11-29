@@ -3,11 +3,13 @@
  * Live URL: https://buzz-ai.dassusuman2009.workers.dev
  *
  * Bindings / Secrets:
- *   env.GEMINI_API_KEY  — Google Gemini API key secret (REQUIRED; ONLY uses gemini-3.5-flash-lite)
- *   env.BUZZ_EVENTS_KV  — Cloudflare KV (Events ring buffer, auth governance, atomic stock state, nightly backups)
+ *   env.GEMINI_API_KEY         — Google Gemini API key secret (REQUIRED; ONLY uses gemini-3.5-flash-lite)
+ *   env.BUZZ_EVENTS_KV         — Cloudflare KV (Auth governance, atomic stock state, nightly backups, event fallback)
+ *   env.BUZZ_NOTIFICATION_HUB  — Cloudflare Durable Object (Authoritative real-time Notification Hub + WebSocket push)
  *
- * Cron Trigger:
- *   "30 19 * * *"       — 1:00 AM IST daily shift close: automated Firestore snapshot backup + Daily Store Digest push
+ * Cron Triggers:
+ *   "30 19 * * *"              — 1:00 AM IST daily shift close: automated Firestore snapshot backup + Daily Store Digest
+ *   "30 3 * * *"               — 9:00 AM IST daily morning reminders: Out-of-Stock / Low-Stock & Missing Buy-Cost alerts
  *
  * Endpoints:
  *   GET  /api/health
@@ -17,17 +19,19 @@
  *   POST /api/gemini/analyze-media
  *   POST /api/gemini/clear-chat
  *   GET  /api/avatar-proxy
- *   POST /api/events/publish          (Notification Hub: stock, broadcast, security, conflict, governance)
- *   GET  /api/events/pull             (Instant offline-to-online catch-up queue by cursor)
- *   GET  /api/events/stream           (Live SSE push stream for online devices)
- *   POST /api/pos/atomic-checkout     (Server-authoritative stock deduction & automatic threshold alert publish)
- *   GET  /api/releases/latest         (Edge-cached GitHub release check, 60s TTL)
- *   GET  /api/github/apk-download     (Resumable HTTP Range APK proxy on Cloudflare CDN)
- *   GET  /api/auth/status             (Edge account governance & lockout mirror)
- *   POST /api/auth/status             (Update edge governance mirror)
- *   GET  /api/backups/list            (List last 30 automated nightly cloud backups)
- *   GET  /api/backups/download        (Download a nightly backup JSON snapshot by ?date=YYYY-MM-DD)
- *   POST /api/backups/run-now         (Trigger an immediate cloud backup + optional digest)
+ *   GET  /api/events/ws                 (Real-time WebSocket push from Durable Object BuzzNotificationHub)
+ *   POST /api/events/publish            (Authoritative Server Notification Hub publish + canonical dedupe)
+ *   GET  /api/events/pull               (Instant offline-to-online catch-up queue by monotonic cursor)
+ *   GET  /api/events/stream             (Live SSE push stream for online devices)
+ *   POST /api/events/run-daily-reminders (Trigger server-side daily stock & missing buy-cost reminders)
+ *   POST /api/pos/atomic-checkout       (Server-authoritative stock deduction & automatic threshold alert publish)
+ *   GET  /api/releases/latest           (Edge-cached GitHub release check, 60s TTL)
+ *   GET  /api/github/apk-download       (Resumable HTTP Range APK proxy on Cloudflare CDN)
+ *   GET  /api/auth/status               (Edge account governance & lockout mirror)
+ *   POST /api/auth/status               (Update edge governance mirror)
+ *   GET  /api/backups/list              (List last 30 automated nightly cloud backups)
+ *   GET  /api/backups/download          (Download a nightly backup JSON snapshot by ?date=YYYY-MM-DD)
+ *   POST /api/backups/run-now           (Trigger an immediate cloud backup + optional digest)
  */
 
 const CORS_HEADERS = {
@@ -72,13 +76,15 @@ const VALID_ACTION_TYPES = new Set([
   "ADD_TRANSACTION",
 ]);
 
-const EVENTS_KV_KEY = "events:ring_v1";
+const EVENTS_KV_KEY = "events:ring_v2";
+const DO_STATE_KEY = "hub_state_v2";
 const STOCK_STATE_KV_KEY = "pos:stock_state_v1";
 const GOVERNANCE_KV_KEY = "auth:governance_v1";
 const BACKUP_INDEX_KV_KEY = "backups:index_v1";
-const MAX_EVENTS_BUFFER = 200;
+const MAX_EVENTS_BUFFER = 300;
 const EVENT_RETENTION_MS = 48 * 60 * 60 * 1000; // 48 hours
-const DEDUPE_WINDOW_MS = 3 * 60 * 1000; // 3 minutes
+const STOCK_DEDUPE_WINDOW_MS = 3 * 60 * 1000; // 3 minutes for stock transitions
+const LONG_DEDUPE_WINDOW_MS = 24 * 60 * 60 * 1000; // 24 hours for broadcasts, security, conflicts, digests, reminders
 
 const FIRESTORE_PROJECT_ID = "tidy-byte-g5xj8";
 const FIRESTORE_DB_ID = "ai-studio-remixbuzzv111-8ceddc6a-4499-4e60-a805-dedb47b5266b";
@@ -97,10 +103,536 @@ function jsonResponse(body, status = 200, extraHeaders = {}) {
 }
 
 // ============================================================================
-// 1. CLOUDFLARE EVENT HUB & OFFLINE-TO-ONLINE CATCH-UP QUEUE (KV-BACKED)
+// 1. AUTHORITATIVE SERVER-SIDE NOTIFICATION HUB (DURABLE OBJECT + KV FALLBACK)
 // ============================================================================
 
-async function loadEventStore(env) {
+export function getDedupeWindowMs(kind) {
+  const k = String(kind || "stock").trim().toLowerCase();
+  return k === "stock" ? STOCK_DEDUPE_WINDOW_MS : LONG_DEDUPE_WINDOW_MS;
+}
+
+export function buildCanonicalKey(kind, item = {}, fallbackId = "") {
+  const k = String(kind || "stock").trim().toLowerCase();
+  const explicit = String(item.canonicalKey || "").trim();
+  const ts = Number(item.timestamp) > 0 ? Number(item.timestamp) : Date.now();
+
+  if (k === "stock") {
+    const productId = String(item.productId || "").trim();
+    if (productId) {
+      const severity = String(item.severity || "low_stock").trim().toLowerCase();
+      const stockVal = Math.floor(Math.max(0, Number(item.stock ?? 0) || 0));
+      return `stock_canonical_${severity}_${productId}_${stockVal}`;
+    }
+    return explicit || fallbackId;
+  }
+
+  if (k === "broadcast") {
+    if (explicit.startsWith("admin_broadcast_")) return explicit;
+    if (explicit.startsWith("broadcast_")) {
+      return `admin_${explicit}`;
+    }
+    return `admin_broadcast_${ts}`;
+  }
+
+  if (k === "security") {
+    if (explicit.startsWith("security_alert_")) return explicit;
+    const rawId = explicit || String(item.id || "").trim() || fallbackId;
+    return rawId.startsWith("security_alert_") ? rawId : `security_alert_${rawId}`;
+  }
+
+  if (k === "conflict") {
+    if (explicit.startsWith("offline_conflict_")) return explicit;
+    const rawId = explicit || String(item.id || "").trim() || fallbackId;
+    return rawId.startsWith("offline_conflict_") ? rawId : `offline_conflict_${rawId}`;
+  }
+
+  if (k === "digest") {
+    if (explicit.startsWith("daily_digest_")) return explicit;
+    return explicit || `daily_digest_${getIstDateIso(ts)}`;
+  }
+
+  if (k === "stock_reminder") {
+    if (explicit.startsWith("daily_stock_reminder_")) return explicit;
+    return explicit || `daily_stock_reminder_${getIstDateIso(ts)}`;
+  }
+
+  if (k === "buy_cost_reminder") {
+    if (explicit.startsWith("unset_buy_cost_")) return explicit;
+    return explicit || `unset_buy_cost_${getIstDateIso(ts)}`;
+  }
+
+  return explicit || fallbackId;
+}
+
+export function normalizeServerEvent(item, now = Date.now()) {
+  if (!item || typeof item !== "object") return null;
+  const title = String(item.title || "").trim();
+  const body = String(item.body || "").trim();
+  if (!title && !body) return null;
+
+  const rawKind = String(item.kind || "stock").trim().toLowerCase();
+  const kind = rawKind || "stock";
+  const severity = String(item.severity || "normal").trim().toLowerCase();
+  const ts = Number(item.timestamp) > 0 ? Number(item.timestamp) : now;
+  const fallbackId = `${kind}_${ts}_${Math.random().toString(36).slice(2, 10)}`;
+  const id = String(item.id || fallbackId).trim() || fallbackId;
+  const canonicalKey = buildCanonicalKey(kind, { ...item, timestamp: ts }, id);
+
+  const audienceRaw = String(item.targetAudience || "").trim().toLowerCase();
+  let targetAudience = "all";
+  if (audienceRaw === "admins" || audienceRaw === "users" || audienceRaw === "all") {
+    targetAudience = audienceRaw;
+  } else if (kind === "security" || kind === "digest" || kind === "buy_cost_reminder") {
+    targetAudience = "admins";
+  }
+
+  const realAdminsOnly =
+    item.realAdminsOnly === true || kind === "security" || kind === "buy_cost_reminder";
+
+  const excludeOriginator =
+    typeof item.excludeOriginator === "boolean"
+      ? item.excludeOriginator
+      : kind === "security" || kind === "broadcast";
+
+  const formattedTitle =
+    kind === "broadcast" && title && !title.startsWith("🔔")
+      ? `🔔 ${title}`
+      : title || "Buzz POS Alert";
+
+  return {
+    id,
+    kind,
+    severity,
+    title: formattedTitle,
+    body,
+    canonicalKey,
+    targetAudience,
+    realAdminsOnly,
+    targetUid: String(item.targetUid || "").trim(),
+    excludeOriginator,
+    sourceUid: String(item.sourceUid || "").trim(),
+    sourceEmail: String(item.sourceEmail || "").trim().toLowerCase(),
+    sourceDeviceId: String(item.sourceDeviceId || "").trim(),
+    productId: item.productId ? String(item.productId).trim() : undefined,
+    productName: item.productName ? String(item.productName).trim() : undefined,
+    stock: item.stock !== undefined ? Math.max(0, Number(item.stock) || 0) : undefined,
+    timestamp: ts,
+  };
+}
+
+export function appendEventsToState(store, rawInputs, now = Date.now()) {
+  const inputs = Array.isArray(rawInputs) ? rawInputs : [rawInputs];
+  const currentEvents = Array.isArray(store?.events) ? [...store.events] : [];
+  let cursor = Math.max(Number(store?.lastCursor || 0), now - 1);
+  const added = [];
+  const duplicatesSkipped = [];
+
+  for (const rawItem of inputs) {
+    const normalized = normalizeServerEvent(rawItem, now);
+    if (!normalized) continue;
+
+    const dedupeWindowMs = getDedupeWindowMs(normalized.kind);
+    const isDuplicate = currentEvents.some((existing) => {
+      if (!existing) return false;
+      if (existing.id === normalized.id) return true;
+      if (
+        normalized.canonicalKey &&
+        existing.canonicalKey &&
+        existing.canonicalKey === normalized.canonicalKey &&
+        Math.abs(now - Number(existing.timestamp || existing.cursor || 0)) < dedupeWindowMs
+      ) {
+        return true;
+      }
+      return false;
+    });
+
+    if (isDuplicate) {
+      duplicatesSkipped.push(normalized.canonicalKey);
+      continue;
+    }
+
+    cursor = Math.max(cursor + 1, now);
+    const ev = { ...normalized, cursor };
+    currentEvents.push(ev);
+    added.push(ev);
+  }
+
+  const cutoff = now - EVENT_RETENTION_MS;
+  const trimmed = currentEvents
+    .filter((e) => e && Number(e.timestamp || e.cursor || 0) > cutoff)
+    .slice(-MAX_EVENTS_BUFFER);
+
+  const latestCursor = Math.max(
+    Number(store?.lastCursor || 0),
+    cursor,
+    trimmed.reduce((m, e) => Math.max(m, Number(e?.cursor || 0)), 0)
+  );
+
+  return {
+    nextStore: {
+      lastCursor: latestCursor,
+      events: trimmed,
+    },
+    added,
+    duplicatesSkipped,
+    latestCursor,
+    totalBuffered: trimmed.length,
+  };
+}
+
+export function filterEventsForClient(events, client = {}) {
+  const since = Math.max(0, Number(client.since || 0));
+  const uid = String(client.uid || "").trim();
+  const email = String(client.email || "").trim().toLowerCase();
+  const role = String(client.role || "user").trim().toLowerCase();
+  const isRealAdmin =
+    client.isRealAdmin === true ||
+    String(client.isRealAdmin || "").trim().toLowerCase() === "true" ||
+    role === "superadmin";
+  const isAdmin = isRealAdmin || role === "admin" || role === "true";
+  const deviceId = String(client.deviceId || "").trim();
+
+  return (Array.isArray(events) ? events : []).filter((ev) => {
+    if (!ev) return false;
+    if (Number(ev.cursor || 0) <= since) return false;
+
+    const kind = String(ev.kind || "stock").trim().toLowerCase();
+
+    // Strict security & real-admin enforcement
+    if (ev.realAdminsOnly === true || kind === "security" || kind === "buy_cost_reminder") {
+      if (!isRealAdmin) return false;
+    }
+
+    // Security events NEVER deliver to the intruder's account or originating device
+    if (kind === "security") {
+      if (uid && ev.sourceUid && ev.sourceUid === uid) return false;
+      if (email && ev.sourceEmail && ev.sourceEmail === email) return false;
+      if (deviceId && ev.sourceDeviceId && ev.sourceDeviceId === deviceId) return false;
+      return true;
+    }
+
+    // Broadcast events NEVER deliver back to the sender
+    if (kind === "broadcast") {
+      if (uid && ev.sourceUid && ev.sourceUid === uid) return false;
+      if (deviceId && ev.sourceDeviceId && ev.sourceDeviceId === deviceId) return false;
+    } else if (ev.excludeOriginator === true) {
+      if (deviceId && ev.sourceDeviceId && ev.sourceDeviceId === deviceId) return false;
+      if (!deviceId && uid && ev.sourceUid && ev.sourceUid === uid) return false;
+    }
+
+    // Conflict alerts go to admins AND the bill's creator (targetUid)
+    if (kind === "conflict") {
+      if (isAdmin) return true;
+      if (uid && ev.targetUid && ev.targetUid === uid) return true;
+      if (uid && ev.sourceUid && ev.sourceUid === uid) return true;
+      return false;
+    }
+
+    // Audience checks for all other event kinds
+    if (ev.targetAudience === "admins" && !isAdmin) return false;
+    if (ev.targetAudience === "users" && isAdmin) return false;
+    return true;
+  });
+}
+
+function parseClientParams(url) {
+  return {
+    since: Math.max(0, Number(url.searchParams.get("since") || 0)),
+    uid: String(url.searchParams.get("uid") || "").trim(),
+    email: String(url.searchParams.get("email") || "").trim().toLowerCase(),
+    role: String(url.searchParams.get("role") || "user").trim().toLowerCase(),
+    isRealAdmin: String(url.searchParams.get("isRealAdmin") || "").trim().toLowerCase() === "true",
+    deviceId: String(url.searchParams.get("deviceId") || "").trim(),
+  };
+}
+
+/**
+ * Strongly-consistent Cloudflare Durable Object: BuzzNotificationHub
+ * Single authoritative writer, strict canonical deduplication, and instant (<20ms) WebSocket/SSE push.
+ */
+export class BuzzNotificationHub {
+  constructor(ctx, env) {
+    this.ctx = ctx;
+    this.env = env;
+    this.stateLoaded = false;
+    this.store = { lastCursor: 0, events: [] };
+    this.sseClients = new Set();
+  }
+
+  async ensureLoaded() {
+    if (this.stateLoaded) return;
+    try {
+      const saved = await this.ctx.storage.get(DO_STATE_KEY);
+      if (saved && typeof saved === "object" && Array.isArray(saved.events)) {
+        const cutoff = Date.now() - EVENT_RETENTION_MS;
+        this.store = {
+          lastCursor: Number(saved.lastCursor || 0),
+          events: saved.events.filter((e) => e && Number(e.timestamp || e.cursor || 0) > cutoff),
+        };
+      }
+    } catch {}
+    this.stateLoaded = true;
+  }
+
+  async persistState() {
+    try {
+      await this.ctx.storage.put(DO_STATE_KEY, this.store);
+    } catch {}
+  }
+
+  broadcastEventsToLiveClients(addedEvents) {
+    if (!Array.isArray(addedEvents) || addedEvents.length === 0) return 0;
+    let pushedCount = 0;
+
+    // 1. Instant push to all hibernatable/active WebSockets
+    try {
+      const sockets = this.ctx.getWebSockets();
+      for (const ws of sockets) {
+        try {
+          const meta = ws.deserializeAttachment() || {};
+          const matched = filterEventsForClient(addedEvents, { ...meta, since: 0 });
+          for (const ev of matched) {
+            ws.send(
+              JSON.stringify({
+                type: "event",
+                event: ev,
+                latestCursor: this.store.lastCursor,
+              })
+            );
+            pushedCount++;
+          }
+        } catch {
+          try {
+            ws.close(1011, "Push failed");
+          } catch {}
+        }
+      }
+    } catch {}
+
+    // 2. Instant push to any active SSE clients
+    if (this.sseClients.size > 0) {
+      const encoder = new TextEncoder();
+      for (const client of Array.from(this.sseClients)) {
+        try {
+          const matched = filterEventsForClient(addedEvents, { ...client.meta, since: 0 });
+          for (const ev of matched) {
+            const chunk = `id: ${ev.cursor}\ndata: ${JSON.stringify({
+              type: "event",
+              event: ev,
+              latestCursor: this.store.lastCursor,
+            })}\n\n`;
+            client.controller.enqueue(encoder.encode(chunk));
+            pushedCount++;
+          }
+        } catch {
+          this.sseClients.delete(client);
+        }
+      }
+    }
+
+    return pushedCount;
+  }
+
+  async fetch(request) {
+    await this.ensureLoaded();
+    const url = new URL(request.url);
+    const path = url.pathname.replace(/\/+$/, "") || "/";
+
+    // WebSocket upgrade for instant <20ms foreground push
+    if (path === "/ws" && request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
+      const client = parseClientParams(url);
+      const pair = new WebSocketPair();
+      const [clientSocket, serverSocket] = Object.values(pair);
+
+      this.ctx.acceptWebSocket(serverSocket);
+      serverSocket.serializeAttachment({
+        uid: client.uid,
+        email: client.email,
+        role: client.role,
+        isRealAdmin: client.isRealAdmin,
+        deviceId: client.deviceId,
+      });
+
+      const missed =
+        client.since > 0 ? filterEventsForClient(this.store.events, client) : [];
+      try {
+        serverSocket.send(
+          JSON.stringify({
+            type: "connected",
+            serverTime: Date.now(),
+            latestCursor: this.store.lastCursor,
+            missedCount: missed.length,
+          })
+        );
+        for (const ev of missed) {
+          serverSocket.send(
+            JSON.stringify({
+              type: "event",
+              event: ev,
+              latestCursor: this.store.lastCursor,
+            })
+          );
+        }
+      } catch {}
+
+      return new Response(null, { status: 101, webSocket: clientSocket });
+    }
+
+    if (path === "/publish" && request.method === "POST") {
+      const body = await request.json().catch(() => null);
+      if (!body) return jsonResponse({ error: "Invalid JSON body" }, 400);
+      const rawList = Array.isArray(body.events) ? body.events : [body];
+      const res = appendEventsToState(this.store, rawList, Date.now());
+      this.store = res.nextStore;
+      if (res.added.length > 0) {
+        await this.persistState();
+      }
+      const livePushDelivered = this.broadcastEventsToLiveClients(res.added);
+
+      return jsonResponse({
+        ok: true,
+        hub: "durable-object",
+        publishedCount: res.added.length,
+        duplicatesSkipped: res.duplicatesSkipped.length,
+        livePushDelivered,
+        latestCursor: res.latestCursor,
+        totalBuffered: res.totalBuffered,
+        events: res.added,
+      });
+    }
+
+    if (path === "/pull" && request.method === "GET") {
+      const client = parseClientParams(url);
+      const matched = filterEventsForClient(this.store.events, client);
+      return jsonResponse({
+        ok: true,
+        hub: "durable-object",
+        serverTime: Date.now(),
+        latestCursor: this.store.lastCursor,
+        events: matched,
+      });
+    }
+
+    if (path === "/stream" && request.method === "GET") {
+      const lastEventId = Number(request.headers.get("Last-Event-ID") || 0);
+      const client = parseClientParams(url);
+      client.since = Math.max(lastEventId, client.since);
+      const encoder = new TextEncoder();
+      const hub = this;
+      let sseEntry = null;
+      let pingTimer = null;
+
+      const stream = new ReadableStream({
+        start(controller) {
+          sseEntry = { meta: client, controller };
+          hub.sseClients.add(sseEntry);
+          const send = (payload, eventId) => {
+            const idLine = eventId ? `id: ${eventId}\n` : "";
+            controller.enqueue(encoder.encode(`${idLine}data: ${JSON.stringify(payload)}\n\n`));
+          };
+          send({
+            type: "connected",
+            hub: "durable-object",
+            serverTime: Date.now(),
+            latestCursor: hub.store.lastCursor,
+          });
+          if (client.since > 0) {
+            const missed = filterEventsForClient(hub.store.events, client);
+            for (const ev of missed) {
+              send({ type: "event", event: ev, latestCursor: hub.store.lastCursor }, ev.cursor);
+            }
+          }
+          pingTimer = setInterval(() => {
+            try {
+              controller.enqueue(encoder.encode(`: keepalive ${Date.now()}\n\n`));
+            } catch {
+              clearInterval(pingTimer);
+              hub.sseClients.delete(sseEntry);
+            }
+          }, 15000);
+        },
+        cancel() {
+          if (pingTimer) clearInterval(pingTimer);
+          if (sseEntry) hub.sseClients.delete(sseEntry);
+        },
+      });
+
+      return new Response(stream, {
+        status: 200,
+        headers: {
+          ...CORS_HEADERS,
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache, no-transform",
+        },
+      });
+    }
+
+    if (path === "/stats" && request.method === "GET") {
+      let connectedSockets = 0;
+      try {
+        connectedSockets = this.ctx.getWebSockets().length;
+      } catch {}
+      return jsonResponse({
+        ok: true,
+        hub: "durable-object",
+        connectedSockets,
+        sseClients: this.sseClients.size,
+        totalBuffered: this.store.events.length,
+        latestCursor: this.store.lastCursor,
+      });
+    }
+
+    return jsonResponse({ error: "Not found in hub" }, 404);
+  }
+
+  webSocketMessage(ws, message) {
+    try {
+      const text = typeof message === "string" ? message : new TextDecoder().decode(message);
+      if (text === "ping") {
+        ws.send(JSON.stringify({ type: "pong", serverTime: Date.now() }));
+        return;
+      }
+      const parsed = JSON.parse(text);
+      if (parsed?.type === "ping") {
+        ws.send(JSON.stringify({ type: "pong", serverTime: Date.now() }));
+      } else if (parsed?.type === "update_context") {
+        const prev = ws.deserializeAttachment() || {};
+        ws.serializeAttachment({
+          uid: String(parsed.uid ?? prev.uid ?? "").trim(),
+          email: String(parsed.email ?? prev.email ?? "").trim().toLowerCase(),
+          role: String(parsed.role ?? prev.role ?? "user").trim().toLowerCase(),
+          isRealAdmin:
+            typeof parsed.isRealAdmin === "boolean" ? parsed.isRealAdmin : Boolean(prev.isRealAdmin),
+          deviceId: String(parsed.deviceId ?? prev.deviceId ?? "").trim(),
+        });
+      }
+    } catch {}
+  }
+
+  webSocketClose(ws) {
+    try {
+      ws.close();
+    } catch {}
+  }
+
+  webSocketError(ws) {
+    try {
+      ws.close();
+    } catch {}
+  }
+}
+
+function getNotificationHubStub(env) {
+  if (!env?.BUZZ_NOTIFICATION_HUB) return null;
+  try {
+    const id = env.BUZZ_NOTIFICATION_HUB.idFromName("buzz-store-global-v1");
+    return env.BUZZ_NOTIFICATION_HUB.get(id);
+  } catch {
+    return null;
+  }
+}
+
+async function loadEventStoreKv(env) {
   if (!env?.BUZZ_EVENTS_KV) {
     return { lastCursor: 0, events: [] };
   }
@@ -108,7 +640,7 @@ async function loadEventStore(env) {
     const raw = await env.BUZZ_EVENTS_KV.get(EVENTS_KV_KEY, "json");
     if (raw && Array.isArray(raw.events)) {
       const cutoff = Date.now() - EVENT_RETENTION_MS;
-      const fresh = raw.events.filter((e) => e && Number(e.timestamp || 0) > cutoff);
+      const fresh = raw.events.filter((e) => e && Number(e.timestamp || e.cursor || 0) > cutoff);
       return {
         lastCursor: Number(raw.lastCursor || 0),
         events: fresh,
@@ -120,93 +652,55 @@ async function loadEventStore(env) {
 
 async function appendEventsToHub(env, rawInputs) {
   const inputs = Array.isArray(rawInputs) ? rawInputs : [rawInputs];
-  const store = await loadEventStore(env);
-  const now = Date.now();
-  let cursor = Math.max(store.lastCursor, now - 1);
-  const added = [];
-
-  for (const item of inputs) {
-    if (!item || typeof item !== "object") continue;
-    const title = String(item.title || "").trim();
-    const body = String(item.body || "").trim();
-    if (!title && !body) continue;
-
-    const kind = String(item.kind || "stock").trim().toLowerCase();
-    const severity = String(item.severity || "normal").trim().toLowerCase();
-    const canonicalKey = String(item.canonicalKey || "").trim();
-    const id = String(item.id || `${kind}_${now}_${crypto.randomUUID().slice(0, 8)}`).trim();
-    const ts = Number(item.timestamp) > 0 ? Number(item.timestamp) : now;
-
-    // Deduplicate by exact ID or canonicalKey within 3-minute window
-    const isDuplicate = store.events.some((existing) => {
-      if (!existing) return false;
-      if (existing.id === id) return true;
-      if (
-        canonicalKey &&
-        existing.canonicalKey &&
-        existing.canonicalKey === canonicalKey &&
-        Math.abs(now - Number(existing.timestamp || 0)) < DEDUPE_WINDOW_MS
-      ) {
-        return true;
-      }
-      return false;
+  const stub = getNotificationHubStub(env);
+  if (stub) {
+    const res = await stub.fetch("https://hub.internal/publish", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ events: inputs }),
     });
-    if (isDuplicate) continue;
-
-    cursor = Math.max(cursor + 1, now);
-    const audienceRaw = String(item.targetAudience || "all").trim().toLowerCase();
-    const targetAudience =
-      audienceRaw === "admins" || audienceRaw === "users" ? audienceRaw : "all";
-
-    const ev = {
-      id,
-      cursor,
-      kind,
-      severity,
-      title: title || "Buzz POS Alert",
-      body,
-      canonicalKey: canonicalKey || id,
-      targetAudience,
-      sourceUid: String(item.sourceUid || "").trim(),
-      sourceDeviceId: String(item.sourceDeviceId || "").trim(),
-      productId: item.productId ? String(item.productId) : undefined,
-      productName: item.productName ? String(item.productName) : undefined,
-      stock: item.stock !== undefined ? Number(item.stock) : undefined,
-      timestamp: ts,
-    };
-
-    store.events.push(ev);
-    added.push(ev);
+    const data = await res.json().catch(() => null);
+    if (data && data.ok) {
+      return {
+        added: Array.isArray(data.events) ? data.events : [],
+        duplicatesSkipped: data.duplicatesSkipped || 0,
+        livePushDelivered: data.livePushDelivered || 0,
+        latestCursor: Number(data.latestCursor || 0),
+        totalBuffered: Number(data.totalBuffered || 0),
+      };
+    }
   }
 
-  if (added.length > 0 && env?.BUZZ_EVENTS_KV) {
-    const cutoff = now - EVENT_RETENTION_MS;
-    const trimmed = store.events
-      .filter((e) => Number(e.timestamp || 0) > cutoff)
-      .slice(-MAX_EVENTS_BUFFER);
-    store.events = trimmed;
-    store.lastCursor = cursor;
-    await env.BUZZ_EVENTS_KV.put(EVENTS_KV_KEY, JSON.stringify(store));
+  // Fallback to KV if Durable Object binding is not yet deployed
+  const store = await loadEventStoreKv(env);
+  const res = appendEventsToState(store, inputs, Date.now());
+  if (res.added.length > 0 && env?.BUZZ_EVENTS_KV) {
+    await env.BUZZ_EVENTS_KV.put(EVENTS_KV_KEY, JSON.stringify(res.nextStore));
   }
-
-  return { added, latestCursor: Math.max(store.lastCursor, cursor), totalBuffered: store.events.length };
+  return {
+    added: res.added,
+    duplicatesSkipped: res.duplicatesSkipped.length,
+    livePushDelivered: 0,
+    latestCursor: res.latestCursor,
+    totalBuffered: res.totalBuffered,
+  };
 }
 
-function filterEventsForClient(events, { since, uid, role, deviceId }) {
-  const isAdmin = role === "admin" || role === "superadmin" || role === "true";
-  return events.filter((ev) => {
-    if (!ev) return false;
-    if (Number(ev.cursor || 0) <= since) return false;
-    // Exclude only the exact originating physical device so a second phone signed into the same account still receives alerts
-    if (deviceId && ev.sourceDeviceId) {
-      if (ev.sourceDeviceId === deviceId) return false;
-    } else if (uid && ev.sourceUid && ev.sourceUid === uid && ev.kind !== "security" && ev.kind !== "digest") {
-      return false;
-    }
-    if (ev.targetAudience === "admins" && !isAdmin) return false;
-    if (ev.targetAudience === "users" && isAdmin) return false;
-    return true;
-  });
+async function handleEventsWebSocket(request, url, env) {
+  const stub = getNotificationHubStub(env);
+  if (!stub) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: "WebSocket Durable Object binding BUZZ_NOTIFICATION_HUB is not yet deployed; use /api/events/pull",
+        fallback: "pull",
+      },
+      503
+    );
+  }
+  const hubUrl = new URL("https://hub.internal/ws");
+  hubUrl.search = url.search;
+  return stub.fetch(new Request(hubUrl.toString(), request));
 }
 
 async function handleEventsPublish(request, env) {
@@ -216,7 +710,10 @@ async function handleEventsPublish(request, env) {
   const res = await appendEventsToHub(env, rawList);
   return jsonResponse({
     ok: true,
+    hub: env?.BUZZ_NOTIFICATION_HUB ? "durable-object" : "kv-fallback",
     publishedCount: res.added.length,
+    duplicatesSkipped: res.duplicatesSkipped || 0,
+    livePushDelivered: res.livePushDelivered || 0,
     latestCursor: res.latestCursor,
     totalBuffered: res.totalBuffered,
     events: res.added,
@@ -224,13 +721,16 @@ async function handleEventsPublish(request, env) {
 }
 
 async function handleEventsPull(url, env) {
-  const since = Math.max(0, Number(url.searchParams.get("since") || 0));
-  const uid = String(url.searchParams.get("uid") || "").trim();
-  const role = String(url.searchParams.get("role") || "user").trim().toLowerCase();
-  const deviceId = String(url.searchParams.get("deviceId") || "").trim();
+  const stub = getNotificationHubStub(env);
+  if (stub) {
+    const hubUrl = new URL("https://hub.internal/pull");
+    hubUrl.search = url.search;
+    return stub.fetch(hubUrl.toString());
+  }
 
-  const store = await loadEventStore(env);
-  const matched = filterEventsForClient(store.events, { since, uid, role, deviceId });
+  const client = parseClientParams(url);
+  const store = await loadEventStoreKv(env);
+  const matched = filterEventsForClient(store.events, client);
   const latestCursor = store.events.reduce(
     (max, e) => Math.max(max, Number(e?.cursor || 0)),
     store.lastCursor || 0
@@ -238,6 +738,7 @@ async function handleEventsPull(url, env) {
 
   return jsonResponse({
     ok: true,
+    hub: "kv-fallback",
     serverTime: Date.now(),
     latestCursor,
     events: matched,
@@ -245,11 +746,16 @@ async function handleEventsPull(url, env) {
 }
 
 async function handleEventsStream(request, url, env) {
+  const stub = getNotificationHubStub(env);
+  if (stub) {
+    const hubUrl = new URL("https://hub.internal/stream");
+    hubUrl.search = url.search;
+    return stub.fetch(new Request(hubUrl.toString(), request));
+  }
+
   const lastEventId = Number(request.headers.get("Last-Event-ID") || 0);
-  let since = Math.max(lastEventId, Number(url.searchParams.get("since") || 0));
-  const uid = String(url.searchParams.get("uid") || "").trim();
-  const role = String(url.searchParams.get("role") || "user").trim().toLowerCase();
-  const deviceId = String(url.searchParams.get("deviceId") || "").trim();
+  const client = parseClientParams(url);
+  client.since = Math.max(lastEventId, client.since);
 
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
@@ -260,19 +766,18 @@ async function handleEventsStream(request, url, env) {
       };
 
       try {
-        // Send initial batch + keep-alive polling window (up to ~20s, EventSource auto-reconnects cleanly)
         const deadline = Date.now() + 20000;
         let firstTick = true;
         while (Date.now() < deadline) {
-          const store = await loadEventStore(env);
-          const matched = filterEventsForClient(store.events, { since, uid, role, deviceId });
+          const store = await loadEventStoreKv(env);
+          const matched = filterEventsForClient(store.events, client);
           if (matched.length > 0) {
             for (const ev of matched) {
-              if (ev.cursor > since) since = ev.cursor;
+              if (ev.cursor > client.since) client.since = ev.cursor;
               send({ type: "event", event: ev, latestCursor: store.lastCursor }, ev.cursor);
             }
           } else if (firstTick) {
-            send({ type: "connected", serverTime: Date.now(), latestCursor: store.lastCursor });
+            send({ type: "connected", hub: "kv-fallback", serverTime: Date.now(), latestCursor: store.lastCursor });
           }
           firstTick = false;
           if (Date.now() + 2500 >= deadline) break;
@@ -301,7 +806,7 @@ async function handleEventsStream(request, url, env) {
 // 2. SERVER-AUTHORITATIVE STOCK DEDUCTION & THRESHOLD DETECTOR
 // ============================================================================
 
-function classifyStockDrop(prevStock, nextStock) {
+export function classifyStockDrop(prevStock, nextStock) {
   const prev = Math.max(0, Number(prevStock) || 0);
   const next = Math.max(0, Number(nextStock) || 0);
   if (next >= prev) return null;
@@ -838,6 +1343,122 @@ async function runNightlyBackupAndDigest(env, publishDigest = true) {
   }
 
   return snapshot.summary;
+}
+
+async function runDailyMorningReminders(env) {
+  const now = Date.now();
+  const businessDate = getIstDateIso(now);
+  const products = await fetchFirestoreCollection("products");
+  const validProducts = products.filter((p) => p && p.id && !p.deleted);
+  const publishedEvents = [];
+
+  // 1. Daily Morning Stock Reminder (All Users, once per business day)
+  const outOfStock = validProducts.filter((p) => (Number(p.stock) || 0) <= 0);
+  const lowStock = validProducts.filter((p) => {
+    const s = Number(p.stock) || 0;
+    return s > 0 && s <= 10;
+  });
+  const allAttention = [...outOfStock, ...lowStock];
+  if (allAttention.length > 0) {
+    const sampleNames = allAttention
+      .slice(0, 3)
+      .map((p) => `"${p.name || "Item"}" (${Math.max(0, Number(p.stock) || 0)})`)
+      .join(", ");
+    const moreCount = allAttention.length - 3;
+    let title = "📉 Daily Stock Reminder";
+    let body = "";
+    if (outOfStock.length > 0 && lowStock.length > 0) {
+      title = `🚫 ${outOfStock.length} Out of Stock · ${lowStock.length} Low Stock`;
+      body = `${sampleNames}${moreCount > 0 ? ` +${moreCount} more` : ""} need restocking today.`;
+    } else if (outOfStock.length > 0) {
+      title =
+        outOfStock.length === 1
+          ? "🚫 Out of Stock Reminder"
+          : `🚫 ${outOfStock.length} Products Out of Stock`;
+      body =
+        outOfStock.length === 1
+          ? `"${outOfStock[0].name}" is out of stock. Tap to restock in Inventory.`
+          : `${sampleNames}${moreCount > 0 ? ` +${moreCount} more` : ""} are out of stock today.`;
+    } else {
+      title =
+        lowStock.length === 1
+          ? "📉 Low Stock Reminder"
+          : `📉 ${lowStock.length} Products Running Low`;
+      body =
+        lowStock.length === 1
+          ? `"${lowStock[0].name}" has only ${Number(lowStock[0].stock) || 0} left in stock.`
+          : `${sampleNames}${moreCount > 0 ? ` +${moreCount} more` : ""} are running low on stock today.`;
+    }
+    publishedEvents.push({
+      id: `daily_stock_reminder_${businessDate}`,
+      kind: "stock_reminder",
+      severity: outOfStock.length > 0 ? "high" : "normal",
+      title,
+      body,
+      canonicalKey: `daily_stock_reminder_${businessDate}`,
+      targetAudience: "all",
+      excludeOriginator: false,
+      sourceUid: "cloudflare_cron",
+      sourceDeviceId: "cloudflare_cron",
+      timestamp: now,
+    });
+  }
+
+  // 2. Daily Missing Buy-Cost Reminder (Real Admins Only, for items missing buy cost > 24h)
+  const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+  const overdueBuyCost = validProducts.filter((p) => {
+    const buyPrice = Number(p.buyPrice || p.costPrice || p.purchasePrice || 0);
+    const hasBatchCost =
+      Array.isArray(p.costBatches) &&
+      p.costBatches.some((b) => Number(b?.unitCost || b?.cost || 0) > 0);
+    if (buyPrice > 0 || hasBatchCost) return false;
+    const createdAt = Number(p.createdAt || 0);
+    return createdAt > 0 && now - createdAt >= ONE_DAY_MS;
+  });
+  if (overdueBuyCost.length > 0) {
+    const sampleNames = overdueBuyCost
+      .slice(0, 3)
+      .map((p) => p.name || "Item")
+      .join(", ");
+    const moreCount = overdueBuyCost.length - 3;
+    const title =
+      overdueBuyCost.length === 1
+        ? "💰 Buy Cost Pending (Over 1 Day)"
+        : `💰 ${overdueBuyCost.length} Products Missing Buy Cost`;
+    const body =
+      overdueBuyCost.length === 1
+        ? `"${overdueBuyCost[0].name}" has no buy cost set for over 24 hours. Set its buy price in Admin so profit calculates accurately.`
+        : `${sampleNames}${moreCount > 0 ? ` +${moreCount} more` : ""} still need a buy cost set. Tap to update in Admin → Buy Prices.`;
+
+    publishedEvents.push({
+      id: `unset_buy_cost_${businessDate}`,
+      kind: "buy_cost_reminder",
+      severity: "normal",
+      title,
+      body,
+      canonicalKey: `unset_buy_cost_${businessDate}`,
+      targetAudience: "admins",
+      realAdminsOnly: true,
+      excludeOriginator: false,
+      sourceUid: "cloudflare_cron",
+      sourceDeviceId: "cloudflare_cron",
+      timestamp: now,
+    });
+  }
+
+  let res = { added: [], latestCursor: 0 };
+  if (publishedEvents.length > 0) {
+    res = await appendEventsToHub(env, publishedEvents);
+  }
+
+  return {
+    businessDate,
+    outOfStockCount: outOfStock.length,
+    lowStockCount: lowStock.length,
+    overdueBuyCostCount: overdueBuyCost.length,
+    publishedCount: res.added.length,
+    latestCursor: res.latestCursor,
+  };
 }
 
 async function handleBackupsList(env) {
@@ -1566,12 +2187,19 @@ export default {
         provider: "google-gemini-api",
         model: CLOUDFLARE_GEMINI_MODEL,
         geminiConfigured: Boolean(getGeminiApiKey(env)),
-        eventHubEnabled: Boolean(env?.BUZZ_EVENTS_KV),
+        eventHubEnabled: Boolean(env?.BUZZ_NOTIFICATION_HUB || env?.BUZZ_EVENTS_KV),
+        durableObjectHubEnabled: Boolean(env?.BUZZ_NOTIFICATION_HUB),
+        notificationMode: env?.BUZZ_NOTIFICATION_HUB
+          ? "durable-object-realtime-push"
+          : "kv-pull-fallback",
         features: [
           "gemini-3.5-flash-lite-only",
           "ai-chat-stream",
           "gemini-audio-transcribe-en-bn-hi",
           "vision-analysis",
+          "durable-object-websocket-push",
+          "strict-canonical-dedupe",
+          "server-side-daily-reminders",
           "event-notification-hub",
           "offline-catchup-queue",
           "atomic-stock-alerts",
@@ -1614,7 +2242,10 @@ export default {
       return handleAvatarProxy(url);
     }
 
-    // Priority 1: Server-Side Notification Hub & Offline Catch-Up Queue
+    // Priority 1: Authoritative Server-Side Notification Hub (Durable Object WebSocket/SSE/Pull)
+    if (path === "/api/events/ws" && request.method === "GET") {
+      return handleEventsWebSocket(request, url, env);
+    }
     if (path === "/api/events/publish" && request.method === "POST") {
       return handleEventsPublish(request, env);
     }
@@ -1623,6 +2254,15 @@ export default {
     }
     if (path === "/api/events/stream" && request.method === "GET") {
       return handleEventsStream(request, url, env);
+    }
+    if (path === "/api/events/stats" && request.method === "GET") {
+      const stub = getNotificationHubStub(env);
+      if (stub) return stub.fetch("https://hub.internal/stats");
+      return jsonResponse({ ok: true, hub: "kv-fallback", connectedSockets: 0 });
+    }
+    if (path === "/api/events/run-daily-reminders" && request.method === "POST") {
+      const summary = await runDailyMorningReminders(env);
+      return jsonResponse({ ok: true, summary });
     }
 
     // Priority 2: Atomic Checkout, Release Cache & APK Accelerator, Auth Governance, Nightly Backups
@@ -1662,7 +2302,11 @@ export default {
     return jsonResponse({ error: "Not found", path }, 404);
   },
 
-  async scheduled(_event, env, ctx) {
+  async scheduled(event, env, ctx) {
+    if (event?.cron === "30 3 * * *") {
+      ctx.waitUntil(runDailyMorningReminders(env));
+      return;
+    }
     ctx.waitUntil(runNightlyBackupAndDigest(env, true));
   },
 };

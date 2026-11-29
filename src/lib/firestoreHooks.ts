@@ -1138,7 +1138,7 @@ export const checkoutNewBill = async (
                 sqliteSaveProduct(p).catch(() => {});
             }
             if (stockTransitionsForAlerts.length > 0) {
-                publishStockTransitionAlerts(stockTransitionsForAlerts).catch(() => {});
+                // Send once to server-authoritative atomic checkout; fall back to queued event publish ONLY if edge is unreachable
                 publishAtomicCheckoutToEdge({
                     billId: newBillRef.id,
                     items: stockTransitionsForAlerts.map((t) => ({
@@ -1148,7 +1148,15 @@ export const checkoutNewBill = async (
                         prevStock: Number(t.prevStock),
                     })),
                     sourceUid: cashier?.uid,
-                }).catch(() => {});
+                })
+                    .then((accepted) => {
+                        if (!accepted) {
+                            return publishStockTransitionAlerts(stockTransitionsForAlerts);
+                        }
+                    })
+                    .catch(() => {
+                        publishStockTransitionAlerts(stockTransitionsForAlerts).catch(() => {});
+                    });
             }
             return newBillRef.id;
         } catch (txErr: any) {
@@ -1549,10 +1557,12 @@ export const syncOfflinePendingBills = async (): Promise<void> => {
                         id: conflictId,
                         kind: 'conflict',
                         severity: 'high',
-                        title: '⚠️ Offline Bill Stock Conflict',
+                        title: `⚠️ Offline Bill #${billId.slice(-5)} Stock Conflict`,
                         body: conflictRecord.reason,
-                        canonicalKey: conflictId,
+                        canonicalKey: `offline_conflict_${conflictId}`,
                         targetAudience: 'admins',
+                        targetUid: conflictRecord.userId || undefined,
+                        excludeOriginator: false,
                         sourceUid: conflictRecord.userId || undefined,
                         timestamp: nowTs,
                     }).catch(() => {});

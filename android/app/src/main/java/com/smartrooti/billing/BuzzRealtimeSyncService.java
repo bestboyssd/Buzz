@@ -133,7 +133,7 @@ public class BuzzRealtimeSyncService extends Service {
                                 workerHandler.post(() -> {
                                     try {
                                         Context ctx = getApplicationContext();
-                                        if (BuzzNotificationWorker.areNotificationsEnabled(ctx)) {
+                                        if (!MainActivity.isAppInForeground && BuzzNotificationWorker.areNotificationsEnabled(ctx)) {
                                             BuzzNotificationWorker.runAlertCheckNow(ctx);
                                         }
                                     } catch (Exception ignored) {

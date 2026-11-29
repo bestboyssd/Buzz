@@ -1,0 +1,24 @@
+name = "buzz-ai"
+main = "buzz-ai.mjs"
+compatibility_date = "2025-05-01"
+account_id = "004b1e645593363772bd49517a72bd63"
+
+# Existing KV Namespace (auth governance, atomic stock cache, nightly backups, event fallback)
+[[kv_namespaces]]
+binding = "BUZZ_EVENTS_KV"
+id = "926ae8a03ab349449b1970d2e05f54d1"
+
+# Authoritative Real-Time Notification Hub (Durable Object — strong consistency + instant WebSocket push)
+[[durable_objects.bindings]]
+name = "BUZZ_NOTIFICATION_HUB"
+class_name = "BuzzNotificationHub"
+
+[[migrations]]
+tag = "v1-buzz-notification-hub"
+new_sqlite_classes = ["BuzzNotificationHub"]
+
+# Scheduled Server-Side Jobs:
+#   "30 19 * * *" -> 1:00 AM IST: Nightly Firestore backup + Daily Store Digest notification (Admins)
+#   "30 3 * * *"  -> 9:00 AM IST: Daily Morning Stock Reminder (All) + Missing Buy-Cost Reminder (Real Admins)
+[triggers]
+crons = ["30 19 * * *", "30 3 * * *"]

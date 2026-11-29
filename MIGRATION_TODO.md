@@ -25,6 +25,34 @@
 >    * **STRICT ENGLISH, BENGALI & HINDI TRANSCRIPTION ONLY (NEVER PUNJABI)**:
 >      * Audio transcription (`/api/gemini/transcribe`) on both Cloudflare (`gemini-3.5-flash-lite`) and local `server.ts` MUST accept **ONLY English, Bengali (`বাংলা`), and Hindi (`हिन्दी`)** (plus mixed Banglish/Hinglish).
 >      * Keep the strict anti-Punjabi prompt AND the `hasDisallowedTranscriptScript()` script guard (blocks Gurmukhi `\u0A00-\u0A7F`, Shahmukhi/Urdu `\u0600-\u06FF`, and other non-EN/BN/HI scripts) + automatic Bengali/Hindi corrective retry so Bengali speech is **never** transcribed as Punjabi again.
+> 8. **MANDATORY ANTIGRAVITY SERVER-SIDE NOTIFICATIONS DIRECTIVE (`BuzzNotificationHub` Durable Object)**:
+>    * **ALL NOTIFICATIONS ARE NOW 100% SERVER-SIDE (SINGLE DELIVERY CHANNEL, ZERO DUPLICATES)**:
+>      * Client-side Firestore notification listeners (`App.tsx`, `ProductsContext.tsx`, `stockAlerts.ts`, `sw-notifications.js`) and Android legacy Firestore REST pollers (`BuzzNotificationWorker.java`) have been **removed** for OS push notifications. Every single notification (Out-of-Stock, Critical Low, Low Stock, Admin Broadcasts, Security Alerts / PIN Break-ins, Offline Bill Conflicts, Nightly Digest, Morning Stock Reminder, Missing Buy-Cost Reminder) is now ingested, canonically deduplicated, role-filtered, and pushed **exclusively by the Cloudflare Worker `BuzzNotificationHub` Durable Object** (`cloudflare-worker/buzz-ai.mjs`).
+>    * **EXACT STEPS FOR ANTIGRAVITY TO DEPLOY THE NOTIFICATION SERVER**:
+>      1. Use the included **`cloudflare-worker/wrangler.toml`** when deploying `buzz-ai` to Cloudflare account `004b1e645593363772bd49517a72bd63`:
+>         ```bash
+>         cd cloudflare-worker
+>         npx wrangler deploy
+>         ```
+>      2. Confirm the following Cloudflare bindings & migrations are active (already declared in `cloudflare-worker/wrangler.toml`):
+>         * **Durable Object Binding**: `BUZZ_NOTIFICATION_HUB` -> class `BuzzNotificationHub` (SQLite-backed migration tag `v1-buzz-notification-hub`, `new_sqlite_classes = ["BuzzNotificationHub"]` — supported on Cloudflare Workers Free & Paid plans).
+>         * **KV Namespace Binding**: `BUZZ_EVENTS_KV` -> ID `926ae8a03ab349449b1970d2e05f54d1`.
+>         * **Secret**: `GEMINI_API_KEY` (already set; verify via `npx wrangler secret list`).
+>         * **Cron Triggers**:
+>           * `"30 19 * * *"` (1:00 AM IST daily) — Nightly Firestore backup + Daily Store Digest notification (Admins).
+>           * `"30 3 * * *"` (9:00 AM IST daily) — Morning Stock Reminder (All Users) + Missing Buy-Cost Reminder (Real Admins Only).
+>      3. **Post-Deploy Verification Checklist (MUST PASS)**:
+>         * `curl -s https://buzz-ai.dassusuman2009.workers.dev/api/health` MUST return:
+>           * `"version": "1.3.8"`
+>           * `"model": "gemini-3.5-flash-lite"`
+>           * `"geminiConfigured": true`
+>           * `"durableObjectHubEnabled": true`
+>           * `"notificationMode": "durable-object-realtime-push"`
+>         * `curl -s https://buzz-ai.dassusuman2009.workers.dev/api/events/stats` MUST return `"ok": true, "hub": "durable-object"`.
+>         * Verify WebSocket live push (`wss://buzz-ai.dassusuman2009.workers.dev/api/events/ws?uid=test&role=admin&isRealAdmin=true&deviceId=dev1&since=0`) connects cleanly and receives `{"type":"connected",...}` immediately, and publishing to `POST /api/events/publish` pushes to connected sockets in `<50ms` while rejecting duplicate `canonicalKey` submissions (`"duplicatesSkipped": 1`).
+>         * Verify daily reminders endpoint: `curl -X POST https://buzz-ai.dassusuman2009.workers.dev/api/events/run-daily-reminders` returns `{"ok": true, "summary": ...}`.
+>      4. **Rebuild & Release Native Android APK (`Buzz-v1.3.8.apk`)**:
+>         * Pull the updated Java files (`BuzzNotificationWorker.java`, `MainActivity.java`, `BuzzRealtimeSyncService.java`) and web assets (`npm run build && npx cap sync android`), rebuild the APK, and update the `v1.3.8` GitHub Release so Android devices use the unified server cursor (`getLastEventCursor`/`setLastEventCursor`) and Cloudflare-only background pull with zero duplicate Firestore notifications.
 
 ---
 

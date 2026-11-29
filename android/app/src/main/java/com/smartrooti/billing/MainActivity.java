@@ -781,6 +781,25 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public long getLastEventCursor() {
+            try {
+                return BuzzNotificationWorker.getLastEventCursor(getApplicationContext());
+            } catch (Exception e) {
+                return 0L;
+            }
+        }
+
+        @JavascriptInterface
+        public boolean setLastEventCursor(long cursor) {
+            try {
+                BuzzNotificationWorker.setLastEventCursor(getApplicationContext(), cursor);
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
         public boolean isIgnoringBatteryOptimizations() {
             try {
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;

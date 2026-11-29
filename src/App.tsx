@@ -36,12 +36,15 @@ import { SplashScreen } from "@capacitor/splash-screen";
 import { LocalNotifications } from "@capacitor/local-notifications";
 import { AlertOctagon, Bell, WifiOff, RefreshCw, AlertTriangle, IndianRupee, Download, ArrowRight, X, CheckCircle2 } from "lucide-react";
 import { useAppVersionCheck, triggerInstantApkDownload, cancelApkDownload } from "./lib/versionCheck";
-import { pullCloudflareEvents, startCloudflareEventStream } from "./lib/cloudflareEvents";
+import {
+  pullCloudflareEvents,
+  startCloudflareEventStream,
+  getUnifiedEventCursor,
+} from "./lib/cloudflareEvents";
 import { triggerHaptic } from "./lib/haptics";
 import {
   doc,
   onSnapshot,
-  getDoc,
   getDocs,
   collection,
   deleteDoc,
@@ -51,7 +54,7 @@ import {
   limit,
   arrayUnion,
 } from "firebase/firestore";
-import { db, auth } from "./lib/firebase";
+import { db } from "./lib/firebase";
 import {
   getOfflinePendingBills,
   syncOfflinePendingBills,
@@ -61,24 +64,15 @@ import {
   Product,
 } from "./lib/firestoreHooks";
 import {
-  showLocalNotification,
   ensureNotificationChannel,
   formatPrice,
   getAppBusinessIsoDate,
   getDeviceId,
   isLocalSecurityAlertTriggered,
   isPerformanceModeEnabled,
-  buildCanonicalStockKey,
   markNativeAlertHandled,
-  wasNativeAlertHandled,
   syncNativeNotificationContext,
 } from "./lib/utils";
-import {
-  wasStockTransitionRecentlyHandled,
-  markStockTransitionHandled,
-  shouldNotifyFeedStockAlert,
-} from "./lib/stockAlerts";
-import appletConfig from "../firebase-applet-config.json";
 
 const formatDateToDMY = (timestamp: number | string | Date) => {
   const d = new Date(timestamp);
@@ -301,31 +295,6 @@ function AppContent() {
         }
         return [...prev, conflict];
       });
-      const currentUid = auth.currentUser?.uid;
-      if (currentUid) {
-        try {
-          const sKey = `notified_sync_conflict_ids_${currentUid}`;
-          const raw = localStorage.getItem(sKey);
-          const arr = raw ? JSON.parse(raw) : [];
-          const nextIds = Array.isArray(arr) ? arr.map(String) : [];
-          if (!nextIds.includes(String(conflict.id))) {
-            nextIds.push(String(conflict.id));
-            localStorage.setItem(sKey, JSON.stringify(nextIds.slice(-200)));
-          }
-        } catch {}
-      }
-      const alreadyNative = wasNativeAlertHandled("conflict", conflict.id, Date.now());
-      markNativeAlertHandled("conflict", conflict.id, Date.now());
-      if (!alreadyNative) {
-        showLocalNotification(
-          `⚠️ Offline Bill #${conflict.billId.slice(-5)} Failed`,
-          `Stock was already billed online while you were offline. Bill (₹${formatPrice(
-            conflict.total
-          )}) was cancelled.`,
-          "/pwa-192x192.png",
-          `offline_conflict_${conflict.id}`
-        );
-      }
     };
     const handleConflictResolvedByRetry = (e: Event) => {
       const custom = e as CustomEvent<{ billId?: string; conflictId?: string }>;
@@ -385,10 +354,10 @@ function AppContent() {
     };
   }, []);
 
-  // Global real-time listener for Firestore `sync_conflicts` so Admins & bill creators get instant alerts across all devices
+  // Global real-time listener for Firestore `sync_conflicts` to keep in-app conflict modal state synced
+  // (OS push notifications are delivered exclusively by the authoritative Cloudflare Server Notification Hub)
   useEffect(() => {
     if (!user?.uid) return;
-    const storageKey = `notified_sync_conflict_ids_${user.uid}`;
     const dismissedKey = `dismissed_sync_conflict_ids_${user.uid}`;
 
     const readIdSet = (k: string): Set<string> => {
@@ -401,20 +370,12 @@ function AppContent() {
       } catch {}
       return new Set();
     };
-    const saveIdSet = (k: string, s: Set<string>) => {
-      try {
-        localStorage.setItem(k, JSON.stringify(Array.from(s).slice(-200)));
-      } catch {}
-    };
 
-    let isFirstSnapshot = true;
     const unsubscribe = onSnapshot(
       collection(db, "sync_conflicts"),
       (snapshot) => {
         const userCanSeeAll = Boolean(isRealAdmin || isAdmin);
-        const notifiedIds = readIdSet(storageKey);
         const dismissedIds = readIdSet(dismissedKey);
-        let notifiedChanged = false;
 
         const activeRelevant: SyncConflictRecord[] = [];
         snapshot.forEach((docSnap) => {
@@ -422,30 +383,7 @@ function AppContent() {
           if (rec.status !== "unresolved") return;
           if (!userCanSeeAll && rec.userId !== user.uid) return;
           activeRelevant.push(rec);
-
-          const ts = Number(rec.failedAt || rec.conflictDetectedAt || rec.billDate) || 0;
-          if (!notifiedIds.has(rec.id)) {
-            notifiedIds.add(rec.id);
-            notifiedChanged = true;
-            const alreadyNative = wasNativeAlertHandled("conflict", rec.id, ts);
-            markNativeAlertHandled("conflict", rec.id, ts || Date.now());
-            // Notify immediately for live conflicts (or conflicts from last 2 minutes) if not already posted natively
-            if (!alreadyNative && (!isFirstSnapshot || ts >= Date.now() - 120000)) {
-              showLocalNotification(
-                `⚠️ Offline Bill #${String(rec.billId || "").slice(-5)} Conflict`,
-                `Stock conflict (₹${formatPrice(rec.total)}) by ${rec.userName || "Staff"}. Tap to review.`,
-                "/pwa-192x192.png",
-                `offline_conflict_${rec.id}`
-              );
-            }
-          } else {
-            markNativeAlertHandled("conflict", rec.id, ts || Date.now());
-          }
         });
-
-        if (notifiedChanged) {
-          saveIdSet(storageKey, notifiedIds);
-        }
 
         // Keep modal/banner state synced with any unresolved conflicts not dismissed locally
         const modalCandidates = activeRelevant
@@ -458,7 +396,6 @@ function AppContent() {
         setOfflineConflictAlerts((prev) => {
           const byId = new Map<string, SyncConflictRecord>();
           modalCandidates.forEach((c) => byId.set(c.id, c));
-          // Drop resolved items; preserve order of still-unresolved local items
           const prevStillUnresolved = prev.filter((p) => byId.has(p.id));
           const merged = [...prevStillUnresolved];
           for (const c of modalCandidates) {
@@ -468,133 +405,12 @@ function AppContent() {
           }
           return merged;
         });
-
-        isFirstSnapshot = false;
       },
       () => {}
     );
 
     return () => unsubscribe();
   }, [user?.uid, isAdmin, isRealAdmin]);
-
-  // Real-time cross-device stock_alerts_feed listener so alerts from other devices ring immediately
-  useEffect(() => {
-    if (!user?.uid) return;
-    const uid = user.uid;
-    const deviceId = getDeviceId();
-    const notifiedKey = `notified_stock_events_v2_${uid}`;
-    const baselineKey = `stock_feed_baseline_ts_v1_${uid}`;
-    let firstSnap = true;
-
-    let baselineTimestamp = Date.now();
-    try {
-      const existingBaseline = Number(localStorage.getItem(baselineKey) || 0);
-      if (existingBaseline > 0) {
-        baselineTimestamp = existingBaseline;
-      } else {
-        localStorage.setItem(baselineKey, String(baselineTimestamp));
-      }
-    } catch {}
-
-    const readNotified = (): { set: Set<string>; hadHistory: boolean } => {
-      try {
-        const raw = localStorage.getItem(notifiedKey);
-        if (raw !== null) {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) {
-            return { set: new Set(parsed.map(String)), hadHistory: true };
-          }
-        }
-      } catch {}
-      return { set: new Set(), hadHistory: false };
-    };
-
-    const unsub = onSnapshot(
-      doc(db, "settings", "stock_alerts_feed"),
-      (snap) => {
-        if (!snap.exists()) {
-          try {
-            if (localStorage.getItem(notifiedKey) === null) {
-              localStorage.setItem(notifiedKey, JSON.stringify([]));
-            }
-          } catch {}
-          firstSnap = false;
-          return;
-        }
-        const data = snap.data();
-        const alerts: any[] = Array.isArray(data?.latestAlerts) ? data.latestAlerts : [];
-        const cutoff = Date.now() - 86400000;
-        const { set: known, hadHistory } = readNotified();
-        let changed = !hadHistory;
-
-        for (const ev of alerts) {
-          if (!ev || !ev.id) continue;
-          const ts = Number(ev.timestamp) || 0;
-          if (ts <= cutoff) continue;
-          const evId = String(ev.id);
-          const prodId = String(ev.productId || "");
-          const stock = Math.max(0, Number(ev.stock) || 0);
-          const type = (ev.type || "low_stock") as "out_of_stock" | "critical_low" | "low_stock";
-          const canonicalKey = prodId ? buildCanonicalStockKey(type, prodId, stock) : evId;
-
-          const alreadyHandledNative =
-            wasNativeAlertHandled("stock", evId, ts) ||
-            wasNativeAlertHandled("stock", canonicalKey, ts);
-          markNativeAlertHandled("stock", evId, ts);
-          if (prodId) {
-            markNativeAlertHandled("stock", canonicalKey, ts);
-          }
-
-          if (known.has(evId)) continue;
-          known.add(evId);
-          changed = true;
-
-          // Do not double-notify the initiating device, historical alerts on fresh install, or alerts already handled locally/natively
-          const fromSelf = Boolean(ev.sourceDeviceId && ev.sourceDeviceId === deviceId);
-          const recentlyHandledLocal = prodId
-            ? wasStockTransitionRecentlyHandled(prodId, type, stock)
-            : false;
-          if (
-            shouldNotifyFeedStockAlert({
-              eventTimestamp: ts,
-              baselineTimestamp,
-              isFirstSnapshot: firstSnap,
-              hasPriorNotifiedHistory: hadHistory,
-              fromSelf,
-              alreadyHandledNative,
-              recentlyHandledLocal,
-            })
-          ) {
-            if (prodId) {
-              markStockTransitionHandled(prodId, type, stock);
-            }
-            const name = ev.productName || "Product";
-            const title =
-              type === "out_of_stock"
-                ? "🚫 Out of Stock Alert"
-                : type === "critical_low"
-                ? "⚠️ Critical Low Stock"
-                : "📉 Low Stock Alert";
-            const body =
-              type === "out_of_stock"
-                ? `"${name}" just ran out of stock (0 left)!`
-                : `"${name}" has only ${stock} unit${stock === 1 ? "" : "s"} left!`;
-            showLocalNotification(title, body, "/pwa-192x192.png", canonicalKey).catch(() => {});
-          }
-        }
-
-        if (changed) {
-          try {
-            localStorage.setItem(notifiedKey, JSON.stringify(Array.from(known).slice(-250)));
-          } catch {}
-        }
-        firstSnap = false;
-      },
-      () => {}
-    );
-
-    return () => unsub();
-  }, [user?.uid]);
 
   const getDismissedKey = (uid?: string) =>
     uid ? `dismissedSecurityMessageTime_${uid}` : user ? `dismissedSecurityMessageTime_${user.uid}` : "dismissedSecurityMessageTime";
@@ -755,26 +571,8 @@ function AppContent() {
           return;
         }
 
+        // Keep in-app announcement modal synced; OS push notification comes solely from Cloudflare Server Hub
         setBroadcastNotification(data);
-        const lastNotified = Math.max(
-          parseInt(localStorage.getItem(getNotifiedBroadcastKey(currentUid)) || "0", 10),
-          lastBroadcastNotifiedRef.current
-        );
-        const broadcastKey = `admin_broadcast_${ts}`;
-        const alreadyNative = wasNativeAlertHandled("broadcast", broadcastKey, ts);
-        markNativeAlertHandled("broadcast", broadcastKey, ts);
-        if (ts > lastNotified) {
-          lastBroadcastNotifiedRef.current = ts;
-          localStorage.setItem(getNotifiedBroadcastKey(currentUid), ts.toString());
-          if (!alreadyNative && ts > Date.now() - 86400000) {
-            showLocalNotification(
-              `🔔 ${data.title || "Admin Announcement"}`,
-              data.message || "",
-              "/pwa-192x192.png",
-              broadcastKey
-            );
-          }
-        }
       },
       (err) => {
         console.warn("Broadcast notification listener error bypassed", err);
@@ -913,63 +711,11 @@ function AppContent() {
         return !acked && ts > dismissedTime;
       });
 
-      // Consolidate cold-start security alerts so opening the app doesn't chime for historical events
-      const notifiedSet = getNotifiedIdSet();
-      let setModified = false;
-
+      // In-app security modal only; OS push notifications come exclusively from the Cloudflare Server Hub
       if (isInitialSecurityPassRef.current || isInitialSnapshotPass) {
         if (globalSnapLoaded && collectionSnapLoaded) {
           isInitialSecurityPassRef.current = false;
         }
-        unreadEvents.forEach((ev) => {
-          const evId = String(ev.alertId || ev.id || `ev_${ev.timestamp}`);
-          if (!notifiedSet.has(evId)) {
-            notifiedSet.add(evId);
-            setModified = true;
-            const ts = Number(ev.timestamp) || Date.now();
-            if (ts > lastNotifiedRef.current) {
-              lastNotifiedRef.current = ts;
-              localStorage.setItem(getNotifiedKey(currentUid), ts.toString());
-            }
-          }
-        });
-      } else {
-        unreadEvents.forEach((ev, idx) => {
-          const evId = String(ev.alertId || ev.id || `ev_${ev.timestamp}`);
-          const ts = Number(ev.timestamp) || Date.now();
-          const alreadyNative = wasNativeAlertHandled("security", evId, ts);
-          markNativeAlertHandled("security", evId, ts);
-          if (!notifiedSet.has(evId)) {
-            notifiedSet.add(evId);
-            setModified = true;
-            if (ts > lastNotifiedRef.current) {
-              lastNotifiedRef.current = ts;
-              localStorage.setItem(getNotifiedKey(currentUid), ts.toString());
-            }
-            // Fire system push notification for any unread event after cold-start pass if not yet posted natively
-            if (!alreadyNative && ts > cutoff) {
-              const breachNum = ev.breachCount || idx + 1;
-              const msg =
-                ev.type === "pin_login_bypass"
-                  ? `⚠️ Non-Admin account "${ev.userName || "Anonymous"}" (${
-                      ev.userEmail || "no email"
-                    }) logged into Admin Panel using PIN (Break-In #${breachNum}).`
-                  : ev.message ||
-                    `${ev.userName || "Someone"} triggered a security alert on the Admin Panel.`;
-
-              showLocalNotification(
-                breachNum > 1 ? `🚨 Security Alert (Break-In #${breachNum})` : "🚨 Security Alert",
-                msg,
-                "/pwa-192x192.png",
-                `security_alert_${evId}`
-              );
-            }
-          }
-        });
-      }
-
-      if (setModified) {
-        saveNotifiedIdSet(notifiedSet);
       }
 
       if (unreadEvents.length > 0) {
@@ -1073,16 +819,21 @@ function AppContent() {
     };
   }, [user?.uid, isRealAdmin]);
 
-  // 24/7 Cloudflare Edge Notification Hub: real-time foreground SSE + instant offline-to-online catch-up
+  // Authoritative 24/7 Cloudflare Durable Object Notification Hub:
+  // Real-time WebSocket push (<30ms) + instant offline-to-online reconnect catch-up (SINGLE delivery channel)
   useEffect(() => {
     if (!user?.uid) return;
     const userIsAdmin = Boolean(isAdmin || isRealAdmin);
-    const stopStream = startCloudflareEventStream(user.uid, userIsAdmin);
+    const clientOptions = {
+      isRealAdmin: Boolean(isRealAdmin),
+      email: user.email || "",
+    };
+    const stopStream = startCloudflareEventStream(user.uid, userIsAdmin, clientOptions);
 
     const handleEdgeCatchUp = () => {
       if (typeof navigator !== "undefined" && !navigator.onLine) return;
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-      pullCloudflareEvents(user.uid, userIsAdmin).catch(() => {});
+      pullCloudflareEvents(user.uid, userIsAdmin, clientOptions).catch(() => {});
     };
 
     window.addEventListener("online", handleEdgeCatchUp);
@@ -1095,9 +846,9 @@ function AppContent() {
       window.removeEventListener("appResumed", handleEdgeCatchUp);
       document.removeEventListener("visibilitychange", handleEdgeCatchUp);
     };
-  }, [user?.uid, isAdmin, isRealAdmin]);
+  }, [user?.uid, user?.email, isAdmin, isRealAdmin]);
 
-  // Background Service Worker + Unthrottled Web Worker Notification Bridge
+  // Web/PWA Service Worker Context Sync (for background pull from Cloudflare Server Hub only)
   useEffect(() => {
     ensureNotificationChannel().catch(() => {});
     if (!user) {
@@ -1113,12 +864,18 @@ function AppContent() {
       return;
     }
 
-    let bgWorker: Worker | null = null;
-    let workerUrl: string | null = null;
+    const storageKey = `notifications_${user.uid}`;
+    const notificationsEnabled = localStorage.getItem(storageKey) !== "false";
+    try {
+      const nativeExporter = (window as any).AndroidExporter;
+      if (nativeExporter && typeof nativeExporter.setNotificationsEnabled === "function") {
+        nativeExporter.setNotificationsEnabled(Boolean(notificationsEnabled));
+      }
+    } catch {}
 
     const syncContextToServiceWorker = async () => {
-      // On native Android, BuzzRealtimeSyncService + BuzzNotificationWorker own background polling;
-      // keep Service Worker disabled so web SW never fires duplicate notifications.
+      // On native Android, BuzzRealtimeSyncService + BuzzNotificationWorker own background delivery;
+      // keep Web Service Worker disabled on native so it never duplicates Android alerts.
       if (Capacitor.isNativePlatform()) return;
       if (!("serviceWorker" in navigator)) return;
       try {
@@ -1126,210 +883,25 @@ function AppContent() {
         const targetSW = reg?.active || reg?.waiting || navigator.serviceWorker.controller;
         if (!targetSW) return;
 
-        let idToken = "";
-        try {
-          if (typeof (user as any).getIdToken === "function") {
-            idToken = await (user as any).getIdToken();
-          }
-        } catch {}
-
-        const storageKey = `notifications_${user.uid}`;
-        const notificationsEnabled = localStorage.getItem(storageKey) !== "false";
-        try {
-          const nativeExporter = (window as any).AndroidExporter;
-          if (nativeExporter && typeof nativeExporter.setNotificationsEnabled === "function") {
-            nativeExporter.setNotificationsEnabled(Boolean(notificationsEnabled));
-          }
-        } catch {}
-        const notifiedSecurityIds = (() => {
-          try {
-            return JSON.parse(localStorage.getItem(getNotifiedSecurityIdsKey(user.uid)) || "[]");
-          } catch {
-            return [];
-          }
-        })();
-        const localTriggeredSecurityIds = (() => {
-          try {
-            return JSON.parse(localStorage.getItem("local_triggered_security_alerts_v1") || "[]");
-          } catch {
-            return [];
-          }
-        })();
-        const notifiedStockIds = (() => {
-          try {
-            return JSON.parse(localStorage.getItem(`notified_stock_events_v2_${user.uid}`) || "[]");
-          } catch {
-            return [];
-          }
-        })();
-
+        const { cursor: currentCursor } = getUnifiedEventCursor(user.uid);
         targetSW.postMessage({
           type: "SET_NOTIFICATION_CONTEXT",
           payload: {
-            projectId: appletConfig.projectId || "",
-            databaseId: appletConfig.firestoreDatabaseId || "(default)",
-            apiKey: appletConfig.apiKey || "",
             userUid: user.uid,
             userEmail: user.email || "",
             deviceId: getDeviceId(),
             isAdmin: Boolean(isAdmin),
             isRealAdmin: Boolean(isRealAdmin),
-            idToken,
-            notificationsEnabled,
-            lastBroadcastNotifiedTime: parseInt(
-              localStorage.getItem(getNotifiedBroadcastKey(user.uid)) || "0",
-              10
-            ),
-            notifiedSecurityIds,
-            localTriggeredSecurityIds,
-            notifiedStockIds,
+            notificationsEnabled: localStorage.getItem(storageKey) !== "false",
+            lastCursor: currentCursor,
           },
         });
       } catch {}
     };
 
-    const pollBackgroundAlertsNative = async () => {
-      if (!user) return;
-      const uid = user.uid;
-      const storageKey = `notifications_${uid}`;
-      if (localStorage.getItem(storageKey) === "false") return;
-      const cutoff = Date.now() - 86400000;
-
-      // 1. Poll Admin Broadcast
-      try {
-        const bSnap = await getDoc(doc(db, "settings", "admin_broadcast_notification"));
-        if (bSnap.exists()) {
-          const data = bSnap.data();
-          const ts = Number(data?.timestamp) || 0;
-          const target = data?.targetAudience || "all";
-          const userIsAdmin = Boolean(isRealAdmin || isAdmin);
-          const roleMatches =
-            target === "all" ||
-            (target === "admins" && userIsAdmin) ||
-            (target === "users" && !userIsAdmin);
-          const acked =
-            Array.isArray(data?.acknowledgedBy) && data.acknowledgedBy.includes(uid);
-          const dismissedTs = parseInt(
-            localStorage.getItem(getDismissedBroadcastKey(uid)) || "0",
-            10
-          );
-          const lastNotified = Math.max(
-            parseInt(localStorage.getItem(getNotifiedBroadcastKey(uid)) || "0", 10),
-            lastBroadcastNotifiedRef.current
-          );
-
-          const broadcastKey = `admin_broadcast_${ts}`;
-          const alreadyNative = wasNativeAlertHandled("broadcast", broadcastKey, ts);
-          if (
-            ts > cutoff &&
-            data?.senderUid !== uid &&
-            roleMatches &&
-            !acked &&
-            ts > dismissedTs &&
-            ts > lastNotified
-          ) {
-            lastBroadcastNotifiedRef.current = ts;
-            localStorage.setItem(getNotifiedBroadcastKey(uid), ts.toString());
-            markNativeAlertHandled("broadcast", broadcastKey, ts);
-            setBroadcastNotification(data);
-            if (!alreadyNative) {
-              showLocalNotification(
-                `🔔 ${data.title || "Admin Announcement"}`,
-                data.message || "",
-                "/pwa-192x192.png",
-                broadcastKey
-              );
-            }
-          }
-        }
-      } catch {}
-
-      // 2. Poll Stock Alerts Feed
-      try {
-        const sSnap = await getDoc(doc(db, "settings", "stock_alerts_feed"));
-        if (sSnap.exists()) {
-          const sData = sSnap.data();
-          const events = Array.isArray(sData?.latestAlerts)
-            ? sData.latestAlerts
-            : Array.isArray(sData?.events)
-            ? sData.events
-            : [];
-          const recentCutoff = Date.now() - 3600000;
-          const notifiedKey = `notified_stock_events_v2_${uid}`;
-          let knownSet: Set<string>;
-          try {
-            knownSet = new Set(JSON.parse(localStorage.getItem(notifiedKey) || "[]"));
-          } catch {
-            knownSet = new Set();
-          }
-          let changed = false;
-          const myDeviceId = getDeviceId();
-
-          for (const ev of events) {
-            if (!ev) continue;
-            const ts = Number(ev.timestamp) || 0;
-            const evId = String(ev.id || `stock_${ts}`);
-            const prodId = String(ev.productId || ev.productName || "unknown").trim();
-            const stock = Math.max(0, Number(ev.stock ?? 0));
-            const type: "out_of_stock" | "critical_low" | "low_stock" =
-              ev.type === "out_of_stock" || ev.type === "critical_low" || ev.type === "low_stock"
-                ? ev.type
-                : stock <= 0
-                ? "out_of_stock"
-                : "low_stock";
-            const canonicalKey = prodId ? buildCanonicalStockKey(type, prodId, stock) : evId;
-            const evDevice = ev.sourceDeviceId || ev.deviceId || "";
-            const fromSelf =
-              ev.triggeredByUid === uid ||
-              (Boolean(myDeviceId && evDevice) && String(myDeviceId) === String(evDevice));
-            const alreadyNative =
-              wasNativeAlertHandled("stock", canonicalKey, ts) ||
-              wasNativeAlertHandled("stock", evId, ts);
-            const recentlyLocal = prodId
-              ? wasStockTransitionRecentlyHandled(prodId, type, stock)
-              : false;
-
-            if (
-              ts > recentCutoff &&
-              !fromSelf &&
-              !alreadyNative &&
-              !recentlyLocal &&
-              !knownSet.has(evId)
-            ) {
-              knownSet.add(evId);
-              changed = true;
-              markNativeAlertHandled("stock", canonicalKey, ts);
-              if (prodId) {
-                markStockTransitionHandled(prodId, type, stock);
-              }
-              const name = ev.productName || "Product";
-              const title =
-                type === "out_of_stock"
-                  ? "🚫 Out of Stock Alert"
-                  : type === "critical_low"
-                  ? "⚠️ Critical Low Stock"
-                  : "📉 Low Stock Alert";
-              const body =
-                type === "out_of_stock"
-                  ? `"${name}" just ran out of stock (0 left)!`
-                  : `"${name}" has only ${stock} unit${stock === 1 ? "" : "s"} left!`;
-              showLocalNotification(title, body, "/pwa-192x192.png", canonicalKey).catch(() => {});
-            }
-          }
-          if (changed) {
-            try {
-              localStorage.setItem(notifiedKey, JSON.stringify(Array.from(knownSet).slice(-250)));
-            } catch {}
-          }
-        }
-      } catch {}
-    };
-
     syncContextToServiceWorker();
-    pollBackgroundAlertsNative().catch(() => {});
 
-    // Register periodic background sync if supported by browser/PWA
-    if ("serviceWorker" in navigator) {
+    if (!Capacitor.isNativePlatform() && "serviceWorker" in navigator) {
       navigator.serviceWorker.ready
         .then((reg: any) => {
           if (reg && reg.periodicSync && typeof reg.periodicSync.register === "function") {
@@ -1341,61 +913,15 @@ function AppContent() {
         .catch(() => {});
     }
 
-    // Create an unthrottled Web Worker timer that triggers native & Service Worker background checks while app is minimized/hidden
-    try {
-      const intervalMs = performanceMode ? 12000 : 4000;
-      const workerCode = `
-        setInterval(() => {
-          self.postMessage('TICK');
-        }, ${intervalMs});
-      `;
-      const blob = new Blob([workerCode], { type: "application/javascript" });
-      workerUrl = URL.createObjectURL(blob);
-      bgWorker = new Worker(workerUrl);
-      bgWorker.onmessage = () => {
-        if (document.visibilityState === "hidden") {
-          pollBackgroundAlertsNative().catch(() => {});
-          if (!Capacitor.isNativePlatform()) {
-            syncContextToServiceWorker().then(() => {
-              if ("serviceWorker" in navigator) {
-                navigator.serviceWorker
-                  .getRegistration()
-                  .then((reg) => {
-                    const targetSW = reg?.active || navigator.serviceWorker.controller;
-                    targetSW?.postMessage({ type: "CHECK_NOTIFICATIONS_NOW" });
-                  })
-                  .catch(() => {});
-              }
-            });
-          }
-        }
-      };
-    } catch {}
-
-    let visPollTimer: ReturnType<typeof setTimeout> | null = null;
     const handleVisChange = () => {
-      if (visPollTimer) clearTimeout(visPollTimer);
-      visPollTimer = setTimeout(() => {
-        visPollTimer = null;
-        syncContextToServiceWorker();
-        if (document.visibilityState === "visible") {
-          pollBackgroundAlertsNative().catch(() => {});
-        }
-      }, 500);
+      syncContextToServiceWorker();
     };
     document.addEventListener("visibilitychange", handleVisChange);
 
     return () => {
-      if (visPollTimer) clearTimeout(visPollTimer);
       document.removeEventListener("visibilitychange", handleVisChange);
-      if (bgWorker) {
-        bgWorker.terminate();
-      }
-      if (workerUrl) {
-        URL.revokeObjectURL(workerUrl);
-      }
     };
-  }, [user?.uid, isAdmin, isRealAdmin, performanceMode]);
+  }, [user?.uid, user?.email, isAdmin, isRealAdmin]);
 
   useEffect(() => {
     const getStorageKey = (key: string) => (user ? `${key}_${user.uid}` : key);
@@ -1605,52 +1131,8 @@ function AppContent() {
       const isDismissed = localStorage.getItem(modalDismissKey) === "true";
       setBuyCostReminderDismissedToday((prev) => (prev === isDismissed ? prev : isDismissed));
 
-      if (overdueList.length === 0) return;
-
-      const dailyNotifiedKey = `unset_buy_cost_notified_${user.uid}_${todayKey}`;
-      let notifiedTodayIds: string[] = [];
-      try {
-        const raw = localStorage.getItem(dailyNotifiedKey);
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) notifiedTodayIds = parsed;
-        }
-      } catch {}
-
-      const notifiedSet = new Set(notifiedTodayIds);
-      const unnotifiedOverdue = overdueList.filter((p) => !notifiedSet.has(p.id));
-
-      if (unnotifiedOverdue.length > 0) {
-        unnotifiedOverdue.forEach((p) => notifiedSet.add(p.id));
-        try {
-          localStorage.setItem(dailyNotifiedKey, JSON.stringify(Array.from(notifiedSet)));
-        } catch {}
-
-        const storageKey = `notifications_${user.uid}`;
-        const notificationsEnabled = localStorage.getItem(storageKey) !== "false";
-        if (notificationsEnabled) {
-          const sampleNames = overdueList
-            .slice(0, 3)
-            .map((p) => p.name)
-            .join(", ");
-          const moreCount = overdueList.length - 3;
-          const title =
-            overdueList.length === 1
-              ? "💰 Buy Cost Pending (Over 1 Day)"
-              : `💰 ${overdueList.length} Products Missing Buy Cost`;
-          const body =
-            overdueList.length === 1
-              ? `"${overdueList[0].name}" has no buy cost set for over 24 hours. Set its buy price in Admin so past & future bills calculate profit.`
-              : `${sampleNames}${moreCount > 0 ? ` +${moreCount} more` : ""} still need a buy cost set. Tap to update in Admin → Buy Prices.`;
-
-          showLocalNotification(
-            title,
-            body,
-            "/pwa-192x192.png",
-            `unset_buy_cost_${todayKey}`
-          );
-        }
-      }
+      // OS push notification for missing buy costs is generated & delivered once per day by the Cloudflare Server Hub.
+      // This hook maintains only the in-app reminder banner state.
     };
 
     let visBuyCostTimer: ReturnType<typeof setTimeout> | null = null;

@@ -1823,9 +1823,12 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
           severity: "high",
           title: "🚨 Security Lockout Alert",
           body: alertMessage,
-          canonicalKey: alertRef.id,
+          canonicalKey: `security_alert_${alertRef.id}`,
           targetAudience: "admins",
+          realAdminsOnly: true,
+          excludeOriginator: true,
           sourceUid: user.uid,
+          sourceEmail: user.email || "",
           sourceDeviceId: currentDeviceId,
           timestamp: now,
         }).catch(() => {});

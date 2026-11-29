@@ -1078,14 +1078,16 @@ export function Admin() {
         id: payload.id,
         kind: "broadcast",
         severity: "normal",
-        title: payload.title,
+        title: `🔔 ${payload.title}`,
         body: payload.message,
-        canonicalKey: payload.id,
+        canonicalKey: `admin_broadcast_${ts}`,
         targetAudience:
           broadcastTarget === "admins" || broadcastTarget === "users"
             ? broadcastTarget
             : "all",
+        excludeOriginator: true,
         sourceUid: user.uid,
+        sourceEmail: user.email || "",
         sourceDeviceId: getDeviceId(),
         timestamp: ts,
       }).catch(() => {});
@@ -4010,7 +4012,7 @@ export function Admin() {
               // 1. Store security alert in security_alerts collection with deviceId and acknowledgedBy: [intruderUid]
               await setDoc(alertRef, newEvent).catch(() => {});
 
-              // 2. Update global_security_message with full events list & breachCount so all admins on other devices receive every notification
+              // 2. Update global_security_message for in-app modal overlay
               await setDoc(globalMsgRef, {
                 alertId: alertRef.id,
                 deviceId: currentDeviceId,
@@ -4023,6 +4025,26 @@ export function Admin() {
                 breachCount,
                 events: updatedEvents,
                 acknowledgedBy: [intruderUid],
+              }).catch(() => {});
+
+              // 2b. Publish instantly to Cloudflare Server Notification Hub (Real Admins Only, excluding intruder)
+              publishCloudflareEvent({
+                id: alertRef.id,
+                kind: "security",
+                severity: "high",
+                title:
+                  breachCount > 1
+                    ? `🚨 Security Alert (Break-In #${breachCount})`
+                    : "🚨 Security Alert",
+                body: alertMessage,
+                canonicalKey: `security_alert_${alertRef.id}`,
+                targetAudience: "admins",
+                realAdminsOnly: true,
+                excludeOriginator: true,
+                sourceUid: intruderUid,
+                sourceEmail: intruderEmail,
+                sourceDeviceId: currentDeviceId,
+                timestamp: now,
               }).catch(() => {});
 
               // 3. Record permanent audit entry in activity logs
