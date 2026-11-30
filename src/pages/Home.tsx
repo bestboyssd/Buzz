@@ -560,42 +560,6 @@ export function Home() {
                     })()}
                     <div className="inset-0 bg-gradient-to-t from-black/15 via-transparent to-transparent pointer-events-none absolute" />
 
-                    {/* Frosted Packet / Active Lot / Expiry Pill (non-blocking top-left) */}
-                    {(() => {
-                      const uMode = normalizeUnitMode(product.unitMode, product.packSize);
-                      const pSize = uMode === "packet" ? normalizePackSize("packet", product.packSize) : 1;
-                      const batches =
-                        product.trackBatches ||
-                        (Array.isArray(product.stockBatches) && product.stockBatches.length > 0)
-                          ? normalizeStockBatches(product.stockBatches, catalogStock)
-                          : [];
-                      const activeLot = batches.find((b) => (b.remainingQty ?? 0) > 0);
-                      const exp = activeLot?.expiresAt ? getExpiryStatus(activeLot.expiresAt) : null;
-                      if (!activeLot && uMode !== "packet") return null;
-
-                      let badgeLabel = "";
-                      let toneCls = "bg-slate-900/70 text-white border-white/15";
-                      if (exp && exp.hasExpiry && exp.daysLeft <= 2) {
-                        badgeLabel = exp.daysLeft < 0 ? "Expired" : exp.daysLeft === 0 ? "Exp today" : `${exp.daysLeft}d left`;
-                        toneCls =
-                          exp.tone === "red"
-                            ? "bg-rose-600/90 text-white border-rose-300/40"
-                            : "bg-amber-500/90 text-slate-950 border-amber-200/50";
-                      } else if (activeLot?.lotNumber) {
-                        badgeLabel = activeLot.lotNumber;
-                      } else if (uMode === "packet") {
-                        badgeLabel = `1 pkt=${pSize}`;
-                      }
-
-                      return (
-                        <div
-                          className={`absolute top-2 left-2 z-10 pointer-events-none px-2 py-0.5 rounded-full backdrop-blur-md text-[10px] font-bold tracking-tight border shadow-sm max-w-[68%] truncate ${toneCls}`}
-                        >
-                          {badgeLabel}
-                        </div>
-                      );
-                    })()}
-
                     {/* Interactive Quantity Stepper Overlay when item is in cart */}
                     <AnimatePresence>
                       {quantityInCart > 0 && (
@@ -719,7 +683,8 @@ export function Home() {
                       const compactLabel = formatStockWithUnits(
                         remainingStock,
                         product.unitMode,
-                        product.packSize
+                        product.packSize,
+                        product.category
                       ).compactPos;
                       if (isOutOfStock) {
                         return (

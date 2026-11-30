@@ -89,8 +89,7 @@ async function checkBackgroundNotifications() {
   const email = String(cfg.userEmail || "").trim().toLowerCase();
   const deviceId = String(cfg.deviceId || "").trim();
   const isRealAdmin = Boolean(cfg.isRealAdmin);
-  const isAdmin = Boolean(cfg.isAdmin || isRealAdmin);
-  const role = isRealAdmin ? "superadmin" : isAdmin ? "admin" : "user";
+  const role = isRealAdmin ? "superadmin" : "user";
   const shouldSeedOnly = lastCursor <= 0;
 
   try {
@@ -126,14 +125,31 @@ async function checkBackgroundNotifications() {
 
       // Client-side defense-in-depth: strictly enforce role/audience boundaries
       const kind = String(ev.kind || "stock").trim().toLowerCase();
+      const evId = String(ev.id || "").trim().toLowerCase();
+      const canonical = String(ev.canonicalKey || "").trim().toLowerCase();
       const targetAudience = String(ev.targetAudience || "all").trim().toLowerCase();
+      const hasAdminOnlyPrefix =
+        evId.startsWith("digest_") ||
+        evId.startsWith("daily_digest_") ||
+        evId.startsWith("security_") ||
+        evId.startsWith("unset_buy_cost_") ||
+        evId.startsWith("backup_") ||
+        canonical.startsWith("digest_") ||
+        canonical.startsWith("daily_digest_") ||
+        canonical.startsWith("security_") ||
+        canonical.startsWith("unset_buy_cost_") ||
+        canonical.startsWith("backup_");
       const realAdminsOnly =
         ev.realAdminsOnly === true ||
+        hasAdminOnlyPrefix ||
+        kind === "digest" ||
+        kind === "backup" ||
         kind === "security" ||
         kind === "buy_cost_reminder" ||
-        kind === "buy_cost_set";
+        kind === "buy_cost_set" ||
+        kind === "account_governance";
       if (realAdminsOnly && !isRealAdmin) continue;
-      if ((kind === "digest" || kind === "backup" || targetAudience === "admins") && !isAdmin) {
+      if (targetAudience === "admins" && !isRealAdmin) {
         if (
           kind !== "conflict" ||
           !(uid && (ev.targetUid === uid || ev.sourceUid === uid))
@@ -141,7 +157,7 @@ async function checkBackgroundNotifications() {
           continue;
         }
       }
-      if (targetAudience === "users" && (isAdmin || isRealAdmin)) continue;
+      if (targetAudience === "users" && isRealAdmin) continue;
       if (kind === "security") {
         if (uid && ev.sourceUid && ev.sourceUid === uid) continue;
         if (email && ev.sourceEmail && String(ev.sourceEmail).toLowerCase() === email) continue;

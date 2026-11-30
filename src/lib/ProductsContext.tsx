@@ -19,7 +19,16 @@ import { useAuth } from "./AuthContext";
 import { preloadProductImages } from "./imageUtils";
 import { sqliteSaveProducts, sqliteSaveProduct, sqliteDeleteProduct, sqliteGetProducts, sqliteClearProducts } from "./sqliteAdapter";
 import type { CostBatch } from "./firestoreHooks";
-import { normalizeStockBatches, normalizeUnitMode, normalizePackSize, consumeStockBatchesForSale, type StockBatch, type ProductUnitMode } from "./batchUtils";
+import {
+  buildInitialStockBatchesForProduct,
+  consumeStockBatchesForSale,
+  isFrozenCategory,
+  normalizePackSize,
+  normalizeStockBatches,
+  normalizeUnitMode,
+  type ProductUnitMode,
+  type StockBatch,
+} from "./batchUtils";
 import { scheduleStoreSnapshotSyncToEdge } from "./cloudflareEvents";
 
 let cachedDeletedIdsSet: Set<string> | null = null;
@@ -447,16 +456,36 @@ export const normalizeAndDedupeProducts = (items: any[]): Product[] => {
       }
     }
 
-    const rawUnitMode = normalizeUnitMode(item.unitMode, item.packSize);
-    const resolvedPackSize = rawUnitMode === "packet" ? normalizePackSize("packet", item.packSize) : 1;
+    const isFrozen = isFrozenCategory(item.category);
+    const rawUnitMode = normalizeUnitMode(item.unitMode, item.packSize, item.category);
+    const resolvedPackSize = normalizePackSize(rawUnitMode, item.packSize, item.category);
     const resolvedTrackBatches =
+      isFrozen ||
       Boolean(item.trackBatches) ||
       (Array.isArray(item.stockBatches) && item.stockBatches.length > 0);
-    const resolvedStockBatches = resolvedTrackBatches
+    let resolvedStockBatches = resolvedTrackBatches
       ? normalizeStockBatches(item.stockBatches, currentStock)
       : Array.isArray(item.stockBatches)
         ? normalizeStockBatches(item.stockBatches, currentStock)
         : undefined;
+
+    if (isFrozen && currentStock > 0 && (!resolvedStockBatches || resolvedStockBatches.length === 0)) {
+      const rawTs = Number(item.updatedAt) || Number(item.createdAt) || Date.now();
+      const TenDaysMs = 10 * 86400000;
+      const anchorTs = rawTs > Date.now() - TenDaysMs ? rawTs : Date.now();
+      resolvedStockBatches = buildInitialStockBatchesForProduct(
+        {
+          id: idStr,
+          name: cleanName,
+          category: "frozen",
+          unitMode: rawUnitMode,
+          packSize: resolvedPackSize,
+          trackBatches: true,
+        },
+        currentStock,
+        { addedAt: anchorTs, forceTrack: true }
+      ).stockBatches;
+    }
 
     const normalized: Product = {
       ...item,

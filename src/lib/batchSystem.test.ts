@@ -2,13 +2,18 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   DEFAULT_FROZEN_EXPIRY_DAYS,
-  appendStockBatch,
+  EXPIRY_WARNING_DAYS,
+  FROZEN_EXPIRY_ALERT_AFTER_DAYS,
+  addStockBatchToProduct,
+  buildInitialStockBatchesForProduct,
   computeDefaultExpiryAt,
   consumeStockBatchesForSale,
   createStockBatch,
   formatStockWithUnits,
+  getBatchDailySummary,
   getExpiryStatus,
   normalizePackSize,
+  normalizeUnitMode,
   previewStockBatchesForSale,
   reconcileStockBatchesOnManualEdit,
   restoreStockBatchesFromSale,
@@ -18,67 +23,89 @@ import {
   shouldDisplayInAppBroadcast,
 } from "./cloudflareEvents";
 import {
+  collectBatchExpiryEvents,
   filterEventsForClient,
   looksLikeRomanizedIndicSpeech,
   normalizeServerEvent,
 } from "../../cloudflare-worker/buzz-ai.mjs";
 
-describe("v1.4.0 Batch, Lot, Packet Unit & 7-Day Expiry System", () => {
-  it("converts packet units accurately (10 pkt × 10 pcs = 100 pcs) and formats leftovers", () => {
-    assert.equal(normalizePackSize("packet", 10), 10);
-    const exactPackets = formatStockWithUnits(100, "packet", 10);
-    assert.equal(exactPackets.packets, 10);
-    assert.equal(exactPackets.loosePieces, 0);
-    assert.equal(exactPackets.primary, "10 pkt");
-    assert.equal(exactPackets.secondary, "100 pcs total");
-    assert.equal(exactPackets.compactPos, "10 pkt (100)");
+describe("v1.4.0 Lot-Free Per-Batch 10-Day Frozen Expiry & 6-Day Quantity Alert System", () => {
+  it("uses plain piece units across all categories (packet system removed) and summarizes Added Last Day vs Added Today", () => {
+    assert.equal(normalizeUnitMode("piece", 1, "frozen"), "piece");
+    assert.equal(normalizeUnitMode("packet", 10, "frozen"), "piece");
+    assert.equal(normalizeUnitMode("packet", 10, "fresh"), "piece");
+    assert.equal(normalizePackSize("packet", 10, "frozen"), 1);
+    assert.equal(normalizePackSize("packet", 10, "fresh"), 1);
 
-    const partial = formatStockWithUnits(25, "packet", 10);
-    assert.equal(partial.packets, 2);
-    assert.equal(partial.loosePieces, 5);
-    assert.equal(partial.primary, "2 pkt + 5 pcs");
-    assert.equal(partial.compactPos, "2p+5 left");
+    const stockFmt = formatStockWithUnits(140, "packet", 10, "frozen");
+    assert.equal(stockFmt.isPacket, false);
+    assert.equal(stockFmt.totalPieces, 140);
+    assert.equal(stockFmt.primary, "140 pcs");
+    assert.equal(stockFmt.compactPos, "140 left");
+
+    const now = new Date(2026, 10, 30, 14, 0, 0).getTime();
+    const todayMorning = new Date(2026, 10, 30, 9, 0, 0).getTime();
+    const yesterdayAfternoon = new Date(2026, 10, 29, 16, 0, 0).getTime();
+    const threeDaysAgo = new Date(2026, 10, 27, 10, 0, 0).getTime();
+
+    const summary = getBatchDailySummary(
+      [
+        { id: "b1", addedAt: threeDaysAgo, initialQty: 50, remainingQty: 20 },
+        { id: "b2", addedAt: yesterdayAfternoon, initialQty: 40, remainingQty: 35 },
+        { id: "b3", addedAt: todayMorning, initialQty: 60, remainingQty: 60 },
+      ],
+      now
+    );
+    assert.equal(summary.addedYesterdayQty, 40);
+    assert.equal(summary.addedYesterdayRemainingQty, 35);
+    assert.equal(summary.addedYesterdayBatchesCount, 1);
+    assert.equal(summary.addedTodayQty, 60);
+    assert.equal(summary.addedTodayRemainingQty, 60);
+    assert.equal(summary.addedTodayBatchesCount, 1);
+    assert.equal(summary.olderRemainingQty, 20);
   });
 
-  it("defaults frozen expiry to addedAt + 10 days, supports custom expiry dates on other categories, and computes urgency tones", () => {
+  it("defaults frozen expiry to addedAt + 10 days and triggers warning after 6 days pass (4 days left)", () => {
     assert.equal(DEFAULT_FROZEN_EXPIRY_DAYS, 10);
-    const addedAt = Date.UTC(2026, 10, 1, 9, 0, 0);
+    assert.equal(FROZEN_EXPIRY_ALERT_AFTER_DAYS, 6);
+    assert.equal(EXPIRY_WARNING_DAYS, 4);
+
+    const addedAt = Date.UTC(2026, 10, 30, 9, 0, 0);
     const expiresAt = computeDefaultExpiryAt(addedAt, DEFAULT_FROZEN_EXPIRY_DAYS);
     assert.equal(Math.round((expiresAt - addedAt) / 86400000), 10);
 
-    const safeStatus = getExpiryStatus(expiresAt, addedAt + 2 * 86400000);
-    assert.equal(safeStatus.tone, "emerald");
-    assert.equal(safeStatus.daysLeft, 8);
+    // Day 5 (5 days left) -> safe emerald
+    const day5Status = getExpiryStatus(expiresAt, addedAt + 5 * 86400000);
+    assert.equal(day5Status.tone, "emerald");
+    assert.equal(day5Status.isExpiringSoon, false);
+    assert.equal(day5Status.daysLeft, 5);
 
-    const warnStatus = getExpiryStatus(expiresAt, addedAt + 8 * 86400000);
-    assert.equal(warnStatus.tone, "amber");
-    assert.equal(warnStatus.daysLeft, 2);
+    // Day 6 elapsed (4 days left) -> warning amber
+    const day6Status = getExpiryStatus(expiresAt, addedAt + 6 * 86400000);
+    assert.equal(day6Status.tone, "amber");
+    assert.equal(day6Status.isExpiringSoon, true);
+    assert.equal(day6Status.daysLeft, 4);
 
+    // Expired -> red
     const expiredStatus = getExpiryStatus(expiresAt, addedAt + 12 * 86400000);
     assert.equal(expiredStatus.tone, "red");
     assert.equal(expiredStatus.isExpired, true);
 
-    const frozenAutoBatch = createStockBatch({
-      productName: "Roll Base",
-      qtyPieces: 100,
-      isFrozen: true,
-      addedAt,
-    });
-    assert.ok(frozenAutoBatch.expiresAt && frozenAutoBatch.expiresAt > addedAt);
-    assert.equal(getExpiryStatus(frozenAutoBatch.expiresAt, addedAt).daysLeft, 10);
-
-    const freshCustomExp = computeDefaultExpiryAt(addedAt, 21);
-    const freshCustomBatch = createStockBatch({
-      productName: "Paneer",
-      qtyPieces: 20,
-      isFrozen: false,
-      addedAt,
-      expiresAt: freshCustomExp,
-    });
-    assert.equal(getExpiryStatus(freshCustomBatch.expiresAt, addedAt).daysLeft, 21);
+    const frozenInitialBatches = buildInitialStockBatchesForProduct(
+      {
+        category: "frozen",
+        unitMode: "piece",
+        packSize: 1,
+      },
+      90,
+      { addedAt }
+    ).stockBatches;
+    assert.equal(frozenInitialBatches.length, 1);
+    assert.equal(frozenInitialBatches[0].remainingQty, 90);
+    assert.equal(frozenInitialBatches[0].lotNumber, undefined);
+    assert.equal(getExpiryStatus(frozenInitialBatches[0].expiresAt, addedAt).daysLeft, 10);
 
     const freshNoExpBatch = createStockBatch({
-      productName: "Cold Coffee",
       qtyPieces: 20,
       isFrozen: false,
       addedAt,
@@ -86,85 +113,123 @@ describe("v1.4.0 Batch, Lot, Packet Unit & 7-Day Expiry System", () => {
     assert.equal(freshNoExpBatch.expiresAt, undefined);
   });
 
-  it("consumes and restores FIFO lot batches across categories accurately", () => {
-    const day1 = Date.UTC(2026, 10, 1, 8, 0, 0);
-    const day3 = Date.UTC(2026, 10, 3, 8, 0, 0);
+  it("creates independent per-restock batches via addStockBatchToProduct, consumes FEFO, and alerts exact expiring quantity after 6 days", () => {
+    const day0 = Date.UTC(2026, 10, 30, 8, 0, 0); // Nov 30
+    const day3 = Date.UTC(2026, 11, 3, 8, 0, 0); // Dec 3 (3 days later)
+    const day6 = Date.UTC(2026, 11, 6, 9, 0, 0); // Dec 6 (6 days after Batch 1 was created -> 4 days left on Batch 1, 7 days left on Batch 2)
 
-    const lot1 = createStockBatch({
-      productName: "Kachori",
-      qtyPieces: 30,
-      packSize: 10,
-      packetCount: 3,
-      lotNumber: "LOT-01",
-      addedAt: day1,
-      expiresAt: computeDefaultExpiryAt(day1, 7),
-    });
+    // 1. Create product initially with 90 pcs of Dalpuri (Frozen)
+    const initialBatches = buildInitialStockBatchesForProduct(
+      {
+        category: "frozen",
+        unitMode: "piece",
+        packSize: 1,
+      },
+      90,
+      { addedAt: day0 }
+    ).stockBatches;
+    assert.equal(initialBatches.length, 1);
 
-    const lot2 = createStockBatch({
-      productName: "Kachori",
-      qtyPieces: 50,
-      packSize: 10,
-      packetCount: 5,
-      lotNumber: "LOT-02",
-      addedAt: day3,
-      expiresAt: computeDefaultExpiryAt(day3, 7),
-    });
-
-    const afterRestock = appendStockBatch([lot1], lot2);
-    assert.equal(afterRestock.length, 2);
-
-    const productWith2Lots = {
-      id: "kachori_1",
-      name: "Kachori",
-      stock: 80,
-      category: "fresh",
-      unitMode: "packet" as const,
-      packSize: 10,
+    const dalpuriAfterCreate = {
+      id: "dalpuri_1",
+      name: "Dalpuri",
+      stock: 90,
+      category: "frozen",
+      unitMode: "piece" as const,
+      packSize: 1,
       trackBatches: true,
-      stockBatches: afterRestock,
+      stockBatches: initialBatches,
     };
 
-    // Selling 45 pcs takes all 30 pcs of LOT-01 plus 15 pcs of LOT-02
-    const preview = previewStockBatchesForSale(productWith2Lots, 45);
-    assert.equal(preview.length, 2);
-    assert.deepEqual(
-      preview.map((s) => ({ lot: s.lotNumber, qty: s.qty })),
+    // 2. Add 50 pcs via Add Stock 3 days later -> creates Batch 2 with its own 10-day expiry
+    const batchesAfterRestock = addStockBatchToProduct(dalpuriAfterCreate, {
+      qtyPieces: 50,
+      addedAt: day3,
+    });
+    assert.equal(batchesAfterRestock.length, 2);
+    assert.equal(batchesAfterRestock[0].remainingQty, 90);
+    assert.equal(batchesAfterRestock[1].remainingQty, 50);
+    assert.ok((batchesAfterRestock[0].expiresAt ?? 0) < (batchesAfterRestock[1].expiresAt ?? 0));
+
+    // 3. Sell 20 pcs -> FEFO deducts from Batch 1 (leaving 70 pcs in Batch 1 and 50 pcs in Batch 2)
+    const dalpuriWith2Batches = {
+      ...dalpuriAfterCreate,
+      stock: 140,
+      stockBatches: batchesAfterRestock,
+    };
+    const preview = previewStockBatchesForSale(dalpuriWith2Batches, 20);
+    assert.equal(preview.length, 1);
+    assert.equal(preview[0].batchId, batchesAfterRestock[0].id);
+    assert.equal(preview[0].qty, 20);
+
+    const saleAfter20 = consumeStockBatchesForSale(dalpuriWith2Batches, 20);
+    assert.equal(saleAfter20.updatedStockBatches.length, 2);
+    assert.equal(saleAfter20.updatedStockBatches[0].remainingQty, 70);
+    assert.equal(saleAfter20.updatedStockBatches[1].remainingQty, 50);
+
+    // 4. After 6 days pass from Batch 1 creation (day6):
+    // Batch 1 has 4 days left (70 pcs expiring); Batch 2 still has 7 days left (50 pcs safe).
+    const eventsOnDay6 = collectBatchExpiryEvents(
       [
-        { lot: "LOT-01", qty: 30 },
-        { lot: "LOT-02", qty: 15 },
-      ]
+        {
+          ...dalpuriWith2Batches,
+          stock: 120,
+          stockBatches: saleAfter20.updatedStockBatches,
+        },
+      ],
+      day6,
+      "2026-12-06"
     );
+    assert.equal(eventsOnDay6.length, 1);
+    const alertEv = eventsOnDay6[0];
+    assert.equal(alertEv.kind, "expiry_reminder");
+    assert.equal(alertEv.expiringQty, 70);
+    assert.equal(alertEv.title.includes("4d"), true);
+    assert.equal(alertEv.title.includes("70 pcs"), true);
+    assert.equal(alertEv.body.includes('70 pcs of "Dalpuri"'), true);
+    assert.equal(alertEv.title.toLowerCase().includes("lot"), false);
+    assert.equal(alertEv.body.toLowerCase().includes("lot"), false);
 
-    const consumed = consumeStockBatchesForSale(productWith2Lots, 45);
-    assert.equal(consumed.batchesUsed.length, 2);
-    assert.equal(consumed.updatedStockBatches.length, 1);
-    assert.equal(consumed.updatedStockBatches[0].lotNumber, "LOT-02");
-    assert.equal(consumed.updatedStockBatches[0].remainingQty, 35);
-
-    // Deleting the bill restores 30 pcs back to LOT-01 and 15 pcs back to LOT-02
-    const restored = restoreStockBatchesFromSale(
-      { ...productWith2Lots, stock: 35, stockBatches: consumed.updatedStockBatches },
-      45,
-      consumed.batchesUsed
+    // 5. Selling 80 more pcs consumes all 70 pcs of Batch 1 and 10 pcs of Batch 2
+    const saleAfter80More = consumeStockBatchesForSale(
+      {
+        ...dalpuriWith2Batches,
+        stock: 120,
+        stockBatches: saleAfter20.updatedStockBatches,
+      },
+      80
     );
-    const lot1Restored = restored.find((b) => b.lotNumber === "LOT-01");
-    const lot2Restored = restored.find((b) => b.lotNumber === "LOT-02");
-    assert.equal(lot1Restored?.remainingQty, 30);
-    assert.equal(lot2Restored?.remainingQty, 50);
+    assert.equal(saleAfter80More.updatedStockBatches.length, 1);
+    assert.equal(saleAfter80More.updatedStockBatches[0].id, batchesAfterRestock[1].id);
+    assert.equal(saleAfter80More.updatedStockBatches[0].remainingQty, 40);
+
+    // Restoring that 80-pc sale restores 70 pcs to Batch 1 and 10 pcs to Batch 2
+    const restoredBatches = restoreStockBatchesFromSale(
+      {
+        ...dalpuriWith2Batches,
+        stock: 40,
+        stockBatches: saleAfter80More.updatedStockBatches,
+      },
+      80,
+      saleAfter80More.batchesUsed
+    );
+    assert.equal(restoredBatches.length, 2);
+    assert.equal(restoredBatches[0].remainingQty, 70);
+    assert.equal(restoredBatches[1].remainingQty, 50);
 
     // Manual edit reconciliation keeps total remaining qty equal to nextStock
     const adjusted = reconcileStockBatchesOnManualEdit(
-      { ...productWith2Lots, stock: 80, stockBatches: restored },
-      80,
-      95
+      { ...dalpuriWith2Batches, stock: 120, stockBatches: restoredBatches },
+      120,
+      135
     );
     const totalRemaining = adjusted.reduce((sum, b) => sum + (b.remainingQty || 0), 0);
-    assert.equal(totalRemaining, 95);
+    assert.equal(totalRemaining, 135);
   });
 });
 
 describe("v1.4.0 Strict Notification Role & Audience Isolation & Bengali ASR Guard", () => {
-  it("prevents admin-only events from reaching normal users and user-only events from reaching admins", () => {
+  it("prevents Z-Report digest, security, backup, buy-cost, and admin-only events from reaching normal users even if role=admin with isRealAdmin=false", () => {
     const rawEvents = [
       normalizeServerEvent({ id: "sec_1", kind: "security", title: "Sec", body: "Lock", timestamp: 1000 }, 1000),
       normalizeServerEvent({ id: "dig_1", kind: "digest", title: "Digest", body: "Z-Report", timestamp: 1001 }, 1001),
@@ -186,6 +251,17 @@ describe("v1.4.0 Strict Notification Role & Audience Isolation & Bengali ASR Gua
       since: 0,
     }).map((e: any) => e.id);
     assert.deepEqual(normalUserIds, ["bc_user", "bc_all", "exp_1"]);
+
+    // Even if an old phone or PIN-unlocked non-admin passes role="admin" with isRealAdmin=false,
+    // Z-Report (dig_1), security (sec_1), backup (bak_1), buy_cost (buy_1), and bc_admin are strictly blocked!
+    const pinUnlockedNonAdminIds = filterEventsForClient(rawEvents, {
+      uid: "u_staff",
+      role: "admin",
+      isRealAdmin: false,
+      deviceId: "dev_staff",
+      since: 0,
+    }).map((e: any) => e.id);
+    assert.deepEqual(pinUnlockedNonAdminIds, ["bc_user", "bc_all", "exp_1"]);
 
     const realAdminIds = filterEventsForClient(rawEvents, {
       uid: "u_sender",
@@ -209,11 +285,21 @@ describe("v1.4.0 Strict Notification Role & Audience Isolation & Bengali ASR Gua
     assert.equal(senderDeviceIds.includes("bc_all"), false);
 
     const adminBcast = rawEvents.find((e: any) => e.id === "bc_admin")!;
+    const digestEvent = rawEvents.find((e: any) => e.id === "dig_1")!;
     const userBcast = rawEvents.find((e: any) => e.id === "bc_user")!;
     assert.equal(
       doesCloudflareEventMatchClient(adminBcast as any, {
         uid: "u_normal",
-        isAdmin: false,
+        isAdmin: true,
+        isRealAdmin: false,
+        deviceId: "dev_normal",
+      }),
+      false
+    );
+    assert.equal(
+      doesCloudflareEventMatchClient(digestEvent as any, {
+        uid: "u_normal",
+        isAdmin: true,
         isRealAdmin: false,
         deviceId: "dev_normal",
       }),

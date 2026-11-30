@@ -1,11 +1,13 @@
 package com.smartrooti.billing;
 
+import android.Manifest;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.media.AudioAttributes;
 import android.media.RingtoneManager;
 import android.net.ConnectivityManager;
@@ -16,6 +18,8 @@ import android.os.Build;
 import android.os.PowerManager;
 import androidx.annotation.NonNull;
 import androidx.core.app.NotificationCompat;
+import androidx.core.app.NotificationManagerCompat;
+import androidx.core.content.ContextCompat;
 import androidx.work.Worker;
 import androidx.work.WorkerParameters;
 import org.json.JSONArray;
@@ -148,7 +152,7 @@ public class BuzzNotificationWorker extends Worker {
             boolean isRealAdmin,
             String deviceId
     ) throws Exception {
-        String role = isRealAdmin ? "superadmin" : (isAdmin ? "admin" : "user");
+        String role = isRealAdmin ? "superadmin" : "user";
         return CLOUDFLARE_EVENTS_PULL_URL
                 + "?since=" + Math.max(0L, since)
                 + "&uid=" + URLEncoder.encode(uid != null ? uid : "", "UTF-8")
@@ -466,18 +470,31 @@ public class BuzzNotificationWorker extends Worker {
     ) {
         if (ev == null || uid == null || uid.trim().isEmpty()) return false;
         String rawKind = ev.optString("kind", "stock").trim().toLowerCase(Locale.US);
+        String evId = ev.optString("id", "").trim().toLowerCase(Locale.US);
+        String canonicalKey = ev.optString("canonicalKey", "").trim().toLowerCase(Locale.US);
         String targetAudience = ev.optString("targetAudience", "all").trim().toLowerCase(Locale.US);
+        boolean hasAdminOnlyPrefix = evId.startsWith("digest_")
+                || evId.startsWith("daily_digest_")
+                || evId.startsWith("security_")
+                || evId.startsWith("unset_buy_cost_")
+                || evId.startsWith("backup_")
+                || canonicalKey.startsWith("digest_")
+                || canonicalKey.startsWith("daily_digest_")
+                || canonicalKey.startsWith("security_")
+                || canonicalKey.startsWith("unset_buy_cost_")
+                || canonicalKey.startsWith("backup_");
         boolean realAdminsOnly = ev.optBoolean("realAdminsOnly", false)
+                || hasAdminOnlyPrefix
+                || "digest".equals(rawKind)
+                || "backup".equals(rawKind)
                 || "security".equals(rawKind)
                 || "buy_cost_reminder".equals(rawKind)
-                || "buy_cost_set".equals(rawKind);
+                || "buy_cost_set".equals(rawKind)
+                || "account_governance".equals(rawKind);
         if (realAdminsOnly && !isRealAdmin) {
             return false;
         }
-        if (("digest".equals(rawKind) || "backup".equals(rawKind)) && !isAdmin && !isRealAdmin) {
-            return false;
-        }
-        if ("users".equals(targetAudience) && (isAdmin || isRealAdmin)) {
+        if ("users".equals(targetAudience) && isRealAdmin) {
             return false;
         }
 
@@ -490,7 +507,7 @@ public class BuzzNotificationWorker extends Worker {
             if (!uid.isEmpty() && uid.equals(sourceUid)) return false;
             if (!email.isEmpty() && email.equals(sourceEmail)) return false;
             if (!deviceId.isEmpty() && deviceId.equals(sourceDeviceId)) return false;
-            return true;
+            return isRealAdmin;
         }
 
         if ("broadcast".equals(rawKind) || ev.optBoolean("excludeOriginator", false)) {
@@ -502,11 +519,11 @@ public class BuzzNotificationWorker extends Worker {
         }
 
         if ("conflict".equals(rawKind)) {
-            if (isAdmin || isRealAdmin) return true;
+            if (isRealAdmin) return true;
             return !uid.isEmpty() && (uid.equals(targetUid) || uid.equals(sourceUid));
         }
 
-        if ("admins".equals(targetAudience) && !isAdmin && !isRealAdmin) {
+        if ("admins".equals(targetAudience) && !isRealAdmin) {
             return false;
         }
         return true;
@@ -632,14 +649,32 @@ public class BuzzNotificationWorker extends Worker {
         }
     }
 
-    public static void showNativeNotification(Context context, int id, String title, String body) {
-        sendNotification(context, id, title, body);
+    public static boolean hasSystemNotificationPermission(Context context) {
+        if (context == null) return false;
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) {
+                    return false;
+                }
+            }
+            return NotificationManagerCompat.from(context).areNotificationsEnabled();
+        } catch (Exception e) {
+            return true;
+        }
     }
 
-    public static void sendNotification(Context context, int id, String title, String body) {
+    public static boolean showNativeNotification(Context context, int id, String title, String body) {
+        return sendNotification(context, id, title, body);
+    }
+
+    public static boolean sendNotification(Context context, int id, String title, String body) {
+        if (!hasSystemNotificationPermission(context)) {
+            return false;
+        }
         ensureChannel(context);
         NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
-        if (nm == null) return;
+        if (nm == null) return false;
 
         Intent launchIntent = new Intent(context, MainActivity.class);
         launchIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
@@ -660,6 +695,11 @@ public class BuzzNotificationWorker extends Worker {
                 .setAutoCancel(true)
                 .setContentIntent(pi);
 
-        nm.notify(id, builder.build());
+        try {
+            nm.notify(id, builder.build());
+            return true;
+        } catch (SecurityException se) {
+            return false;
+        }
     }
 }

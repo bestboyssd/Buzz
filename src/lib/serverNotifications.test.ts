@@ -196,7 +196,8 @@ describe("Server-side Notification Hub (Cloudflare BuzzNotificationHub)", () => 
     }).map((e) => e.id);
     assert.deepEqual(realAdminEvents, ["stock_1", "sec_1", "bcast_admins", "conflict_1", "buycost_1"]);
 
-    // 2. Temporary/non-real admin sees stock, bcast_admins, conflict — NEVER security or buy_cost_reminder
+    // 2. Non-real admin (even if role="admin" with isRealAdmin=false) is treated strictly as a normal user
+    //    and NEVER receives security, digest, bcast_admins, or buy_cost_reminder
     const tempAdminEvents = filterEventsForClient(events, {
       since: 0,
       uid: "temp_admin",
@@ -205,7 +206,7 @@ describe("Server-side Notification Hub (Cloudflare BuzzNotificationHub)", () => 
       isRealAdmin: false,
       deviceId: "dev_temp",
     }).map((e) => e.id);
-    assert.deepEqual(tempAdminEvents, ["stock_1", "bcast_admins", "conflict_1"]);
+    assert.deepEqual(tempAdminEvents, ["stock_1", "bcast_users"]);
 
     // 3. Real Admin who was the sender of bcast_admins does NOT receive their own broadcast
     const senderAdminEvents = filterEventsForClient(events, {

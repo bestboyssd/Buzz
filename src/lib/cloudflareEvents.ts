@@ -320,7 +320,14 @@ export function scheduleStoreSnapshotSyncToEdge(payload: {
         : undefined;
 
       const sig = JSON.stringify({
-        p: compactProducts?.map((x) => `${x.id}:${x.stock}:${x.costPrice || 0}:${x.stockBatches?.length || 0}:${x.updatedAt}`),
+        p: compactProducts?.map(
+          (x) =>
+            `${x.id}:${x.stock}:${x.costPrice || 0}:${
+              Array.isArray(x.stockBatches)
+                ? x.stockBatches.map((b: any) => `${b.id}:${b.remainingQty}:${b.expiresAt || 0}`).join(",")
+                : ""
+            }:${x.updatedAt}`
+        ),
         b: compactBills ? `${compactBills.length}:${compactBills[0]?.id || ""}:${compactBills[0]?.total || 0}` : undefined,
       });
       if (sig === lastStoreSyncSignature) return;
@@ -351,6 +358,8 @@ export async function syncCloudflareAuthGovernance(payload: {
   blockedEmails?: string[];
   deletedUids?: Record<string, number>;
   deletedEmails?: Record<string, number>;
+  adminUids?: string[];
+  adminEmails?: string[];
   forcedLogoutAt?: number;
   photoVersion?: { key: string; ts: number };
 }): Promise<void> {
@@ -441,25 +450,42 @@ export function doesCloudflareEventMatchClient(
   const email = String(client?.email || "").trim().toLowerCase();
   const deviceId = String(client?.deviceId || "").trim();
   const isRealAdmin = Boolean(client?.isRealAdmin);
-  const isAdmin = isRealAdmin || Boolean(client?.isAdmin);
 
   const kind = String(ev.kind || "stock").trim().toLowerCase();
+  const evId = String(ev.id || "").trim().toLowerCase();
+  const canonicalKey = String(ev.canonicalKey || "").trim().toLowerCase();
   const audienceRaw = String(ev.targetAudience || "").trim().toLowerCase();
+  const hasAdminOnlyPrefix =
+    evId.startsWith("digest_") ||
+    evId.startsWith("daily_digest_") ||
+    evId.startsWith("security_") ||
+    evId.startsWith("unset_buy_cost_") ||
+    evId.startsWith("backup_") ||
+    canonicalKey.startsWith("digest_") ||
+    canonicalKey.startsWith("daily_digest_") ||
+    canonicalKey.startsWith("security_") ||
+    canonicalKey.startsWith("unset_buy_cost_") ||
+    canonicalKey.startsWith("backup_");
+
   const realAdminsOnly =
     ev.realAdminsOnly === true ||
+    hasAdminOnlyPrefix ||
+    kind === "digest" ||
+    kind === "backup" ||
     kind === "security" ||
     kind === "buy_cost_reminder" ||
-    kind === "buy_cost_set";
+    kind === "buy_cost_set" ||
+    kind === "account_governance";
+
   const effectiveAudience =
-    realAdminsOnly || kind === "digest" || kind === "backup"
+    realAdminsOnly
       ? "admins"
       : audienceRaw === "admins" || audienceRaw === "users" || audienceRaw === "all"
         ? audienceRaw
         : "all";
 
   if (realAdminsOnly && !isRealAdmin) return false;
-  if ((kind === "digest" || kind === "backup") && !isAdmin) return false;
-  if (effectiveAudience === "users" && isAdmin) return false;
+  if (effectiveAudience === "users" && isRealAdmin) return false;
 
   if (kind === "security") {
     if (uid && ev.sourceUid && ev.sourceUid === uid) return false;
@@ -477,13 +503,13 @@ export function doesCloudflareEventMatchClient(
   }
 
   if (kind === "conflict") {
-    if (isAdmin) return true;
+    if (isRealAdmin) return true;
     if (uid && ev.targetUid && ev.targetUid === uid) return true;
     if (uid && ev.sourceUid && ev.sourceUid === uid) return true;
     return false;
   }
 
-  if (effectiveAudience === "admins" && !isAdmin) return false;
+  if (effectiveAudience === "admins" && !isRealAdmin) return false;
   return true;
 }
 
@@ -609,22 +635,24 @@ function handleIncomingCloudflareEvent(
     } catch {}
   }
 
+  const hasDedicatedModal = nativeKind === "broadcast" || nativeKind === "security";
   showLocalNotification(
     ev.title || "Buzz POS Alert",
     ev.body || "",
     "/pwa-192x192.png",
-    canonicalKey
+    canonicalKey,
+    { suppressInAppBanner: hasDedicatedModal }
   ).catch(() => {});
 }
 
 function buildQueryParams(
   uid: string,
-  isAdmin: boolean,
+  _isAdmin: boolean,
   since: number,
   options?: CloudflareClientOptions
 ): string {
   const isRealAdmin = Boolean(options?.isRealAdmin);
-  const role = isRealAdmin ? "superadmin" : isAdmin ? "admin" : "user";
+  const role = isRealAdmin ? "superadmin" : "user";
   const email = String(options?.email || "").trim().toLowerCase();
   const deviceId = getDeviceId();
   return (
@@ -645,8 +673,8 @@ export async function pullCloudflareEvents(
   uid: string,
   isAdmin: boolean,
   options?: CloudflareClientOptions
-): Promise<void> {
-  if (!uid) return;
+): Promise<boolean> {
+  if (!uid) return false;
   flushPendingCloudflareEvents().catch(() => {});
 
   const { cursor: since, isFirstSeed } = getUnifiedEventCursor(uid);
@@ -663,12 +691,12 @@ export async function pullCloudflareEvents(
 
     const res = await fetch(url, { method: "GET", cache: "no-store", signal: controller.signal });
     clearTimeout(timer);
-    if (!res.ok) return;
+    if (!res.ok) return false;
     const data = await res.json().catch(() => null);
-    if (!data?.ok) return;
+    if (!data?.ok) return false;
 
     const serverLatest = Number(data.latestCursor || 0);
-    const seedFallback = isFirstSeed ? Number(data.serverTime || 0) : 0;
+    const seedFallback = isFirstSeed ? Number(data.serverTime || Date.now()) : 0;
     const latestCursor = Math.max(since, serverLatest > 0 ? serverLatest : seedFallback);
     if (latestCursor > 0) {
       advanceUnifiedEventCursor(uid, latestCursor);
@@ -676,7 +704,7 @@ export async function pullCloudflareEvents(
 
     if (isFirstSeed) {
       // Seed baseline on first run so fresh installs never spam historical notifications
-      return;
+      return true;
     }
 
     const events: CloudflareStoreEvent[] = Array.isArray(data.events) ? data.events : [];
@@ -688,7 +716,10 @@ export async function pullCloudflareEvents(
     for (const ev of events) {
       handleIncomingCloudflareEvent(ev, uid, clientRole);
     }
-  } catch {}
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -740,15 +771,23 @@ export function startCloudflareEventStream(
     if (typeof navigator !== "undefined" && !navigator.onLine) return;
 
     const { cursor: since, isFirstSeed } = getUnifiedEventCursor(uid);
-    // Ensure initial baseline seed finishes before opening push stream
+    // Ensure initial baseline seed finishes before opening push stream, without ever tight-looping if offline
     if (isFirstSeed) {
       pullCloudflareEvents(uid, isAdmin, options)
-        .then(() => {
-          if (!closed) connectWebSocket();
+        .then((seededOk) => {
+          if (closed) return;
+          const after = getUnifiedEventCursor(uid);
+          if (seededOk && !after.isFirstSeed) {
+            connectWebSocket();
+          } else {
+            // Seed local baseline so real-time WebSocket can open immediately instead of deadlocking on first install
+            advanceUnifiedEventCursor(uid, Date.now());
+            reconnectTimer = setTimeout(connectWebSocket, 1500);
+          }
         })
         .catch(() => {
           if (!closed) {
-            reconnectTimer = setTimeout(connectWebSocket, 3000);
+            reconnectTimer = setTimeout(connectWebSocket, 4000);
           }
         });
       return;

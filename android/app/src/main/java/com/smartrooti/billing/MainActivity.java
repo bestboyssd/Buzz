@@ -218,13 +218,12 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public boolean postNotification(int id, String title, String body) {
             try {
-                BuzzNotificationWorker.showNativeNotification(
+                return BuzzNotificationWorker.showNativeNotification(
                     MainActivity.this,
                     id,
                     title != null ? title : "Buzz POS Alert",
                     body != null ? body : ""
                 );
-                return true;
             } catch (Exception e) {
                 return false;
             }
@@ -1003,6 +1002,18 @@ public class MainActivity extends BridgeActivity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             getWindow().setNavigationBarContrastEnforced(false);
             getWindow().setStatusBarContrastEnforced(false);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == NOTIFICATION_PERMISSION_REQUEST_CODE) {
+            try {
+                BuzzNotificationWorker.ensureChannel(this);
+                BuzzRealtimeSyncService.startIfPermitted(this);
+            } catch (Exception ignored) {
+            }
         }
     }
 

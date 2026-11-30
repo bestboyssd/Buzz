@@ -1106,6 +1106,12 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             // Write back synchronized values to local storage for the current session
             localStorage.setItem(`hapticsEnabled_${currentUser.uid}`, hapticsEnabled.toString());
             localStorage.setItem(`notifications_${currentUser.uid}`, notifications.toString());
+            localStorage.setItem("notifications", notifications.toString());
+            window.dispatchEvent(
+              new CustomEvent("notificationsSettingChanged", {
+                detail: { enabled: notifications },
+              })
+            );
             localStorage.setItem(`keepScreenOn_reset_v2_${currentUser.uid}`, "true");
             localStorage.setItem("keepScreenOn_reset_v2", "true");
             localStorage.setItem("keepScreenOn", keepScreenOn.toString());

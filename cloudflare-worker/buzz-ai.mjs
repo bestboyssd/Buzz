@@ -202,8 +202,14 @@ export function normalizeServerEvent(item, now = Date.now()) {
   }
 
   const realAdminsOnly =
-    item.realAdminsOnly === true || kind === "security" || kind === "buy_cost_reminder" || kind === "buy_cost_set";
-  if (realAdminsOnly || kind === "digest" || kind === "backup") {
+    item.realAdminsOnly === true ||
+    kind === "digest" ||
+    kind === "backup" ||
+    kind === "security" ||
+    kind === "buy_cost_reminder" ||
+    kind === "buy_cost_set" ||
+    kind === "account_governance";
+  if (realAdminsOnly) {
     targetAudience = "admins";
   }
 
@@ -304,12 +310,18 @@ export function filterEventsForClient(events, client = {}) {
   const uid = String(client.uid || "").trim();
   const email = String(client.email || "").trim().toLowerCase();
   const role = String(client.role || "user").trim().toLowerCase();
+  const isOwnerEmail = email === "suman.das.199972@gmail.com";
+  const explicitRealAdminFlag =
+    client.isRealAdmin === true ||
+    String(client.isRealAdmin || "").trim().toLowerCase() === "true";
+  const explicitRealAdminFalse =
+    client.isRealAdmin === false ||
+    String(client.isRealAdmin || "").trim().toLowerCase() === "false";
   const isRealAdmin =
-    role !== "user" &&
-    (client.isRealAdmin === true ||
-      String(client.isRealAdmin || "").trim().toLowerCase() === "true" ||
-      role === "superadmin");
-  const isAdmin = isRealAdmin || role === "admin" || role === "true";
+    isOwnerEmail ||
+    (role !== "user" &&
+      !explicitRealAdminFalse &&
+      (explicitRealAdminFlag || role === "superadmin"));
   const deviceId = String(client.deviceId || "").trim();
 
   return (Array.isArray(events) ? events : []).filter((ev) => {
@@ -317,27 +329,45 @@ export function filterEventsForClient(events, client = {}) {
     if (Number(ev.cursor || 0) <= since) return false;
 
     const kind = String(ev.kind || "stock").trim().toLowerCase();
+    const evId = String(ev.id || "").trim().toLowerCase();
+    const canonicalKey = String(ev.canonicalKey || "").trim().toLowerCase();
     const evAudience = String(ev.targetAudience || "all").trim().toLowerCase();
+    const hasAdminOnlyPrefix =
+      evId.startsWith("digest_") ||
+      evId.startsWith("daily_digest_") ||
+      evId.startsWith("security_") ||
+      evId.startsWith("unset_buy_cost_") ||
+      evId.startsWith("backup_") ||
+      canonicalKey.startsWith("digest_") ||
+      canonicalKey.startsWith("daily_digest_") ||
+      canonicalKey.startsWith("security_") ||
+      canonicalKey.startsWith("unset_buy_cost_") ||
+      canonicalKey.startsWith("backup_");
 
-    // Strict security & real-admin enforcement
-    if (ev.realAdminsOnly === true || kind === "security" || kind === "buy_cost_reminder" || kind === "buy_cost_set") {
+    // Strict security & real-admin enforcement: Z-Report (digest), backups, security alerts, and buy-cost reminders
+    // NEVER go to normal users, even if an older client passes role=admin without isRealAdmin=true.
+    if (
+      ev.realAdminsOnly === true ||
+      hasAdminOnlyPrefix ||
+      kind === "digest" ||
+      kind === "backup" ||
+      kind === "security" ||
+      kind === "buy_cost_reminder" ||
+      kind === "buy_cost_set" ||
+      kind === "account_governance"
+    ) {
       if (!isRealAdmin) return false;
     }
 
-    // Admin-only categories never reach normal users
-    if (kind === "digest" || kind === "backup") {
-      if (!isAdmin) return false;
-    }
-
-    // Normal-user-only alerts never reach admins or real admins
-    if (evAudience === "users" && isAdmin) return false;
+    // Normal-user-only alerts never reach real admins
+    if (evAudience === "users" && isRealAdmin) return false;
 
     // Security events NEVER deliver to the intruder's account or originating device
     if (kind === "security") {
       if (uid && ev.sourceUid && ev.sourceUid === uid) return false;
       if (email && ev.sourceEmail && ev.sourceEmail === email) return false;
       if (deviceId && ev.sourceDeviceId && ev.sourceDeviceId === deviceId) return false;
-      return true;
+      return isRealAdmin;
     }
 
     // Broadcast & originator-excluded events exclude ONLY the sending physical device so multi-device
@@ -350,17 +380,17 @@ export function filterEventsForClient(events, client = {}) {
       }
     }
 
-    // Conflict alerts go to admins AND the bill's creator (targetUid)
+    // Conflict alerts go to real admins AND the bill's creator (targetUid)
     if (kind === "conflict") {
-      if (isAdmin) return true;
+      if (isRealAdmin) return true;
       if (uid && ev.targetUid && ev.targetUid === uid) return true;
       if (uid && ev.sourceUid && ev.sourceUid === uid) return true;
       return false;
     }
 
     // Audience checks for all other event kinds
-    if (evAudience === "admins" && !isAdmin) return false;
-    if (evAudience === "users" && isAdmin) return false;
+    if (evAudience === "admins" && !isRealAdmin) return false;
+    if (evAudience === "users" && isRealAdmin) return false;
     return true;
   });
 }
@@ -1301,50 +1331,63 @@ function getIstDayStartMs(ms = Date.now()) {
   return Date.parse(`${istStr}T00:00:00.000+05:30`);
 }
 
-function collectBatchExpiryEvents(products, now = Date.now(), businessDate = getIstDateIso(now)) {
+function formatIstDateShort(ms) {
+  const istMs = Number(ms) + 5.5 * 60 * 60 * 1000;
+  const d = new Date(istMs);
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return `${d.getUTCDate()} ${months[d.getUTCMonth()]}`;
+}
+
+const EXPIRY_WARNING_DAYS = 4; // 10-day frozen shelf life -> alert after 6 days (4 days remaining)
+
+export function collectBatchExpiryEvents(products, now = Date.now(), businessDate = getIstDateIso(now)) {
   const events = [];
   const todayIstStart = getIstDayStartMs(now);
   for (const prod of products) {
     if (!prod || !prod.id || prod.deleted) continue;
     const batches = Array.isArray(prod.stockBatches) ? prod.stockBatches : [];
     if (batches.length === 0) continue;
-    for (const b of batches) {
+    const prodName = String(prod.name || "Product").trim() || "Product";
+
+    for (let i = 0; i < batches.length; i++) {
+      const b = batches[i];
       if (!b || typeof b !== "object") continue;
       const rem = Math.max(0, Math.floor(Number(b.remainingQty ?? b.quantity ?? 0) || 0));
       const exp = Number(b.expiresAt || 0);
       if (rem <= 0 || exp <= 0) continue;
       const expIstStart = getIstDayStartMs(exp);
       const daysLeft = Math.round((expIstStart - todayIstStart) / 86400000);
-      if (daysLeft > 2) continue;
+      if (daysLeft > EXPIRY_WARNING_DAYS) continue;
 
-      const lotLabel = String(b.lotNumber || "LOT").trim();
-      const lotKeySafe = lotLabel.replace(/[^a-zA-Z0-9_-]/g, "_");
-      const packSize = Math.max(1, Math.floor(Number(prod.packSize || b.packSize || 1)));
-      const unitDesc =
-        prod.unitMode === "packet" && packSize > 1
-          ? `${rem} pcs (${Math.floor(rem / packSize)} pkt${rem % packSize > 0 ? ` + ${rem % packSize} pcs` : ""})`
-          : `${rem} pcs`;
+      const batchIdRaw = String(b.id || `b_${b.addedAt || 0}_${exp}_${i}`).trim();
+      const batchKeySafe = batchIdRaw.replace(/[^a-zA-Z0-9_-]/g, "_");
+      const pcsLabel = `${rem} ${rem === 1 ? "pc" : "pcs"}`;
+      const unitDesc = pcsLabel;
 
-      let title = "⏰ Batch Expiring Soon";
-      let body = `"${prod.name || "Product"}" · Lot ${lotLabel} (${unitDesc}) expires in ${daysLeft} days (${getIstDateIso(exp)}).`;
+      const addedAtMs = Number(b.addedAt || 0);
+      const addedClause = addedAtMs > 0 ? ` (added ${formatIstDateShort(addedAtMs)})` : "";
+      const expShort = formatIstDateShort(exp);
+
+      let title = `⏰ Expiring in ${daysLeft}d: ${prodName} (${pcsLabel})`;
+      let body = `${unitDesc} of "${prodName}"${addedClause} will expire in ${daysLeft} days (${expShort}).`;
       let severity = "normal";
       if (daysLeft < 0) {
         const ago = Math.abs(daysLeft);
-        title = "🚨 Stock Batch Expired";
-        body = `"${prod.name || "Product"}" · Lot ${lotLabel} (${unitDesc}) expired ${ago === 1 ? "yesterday" : `${ago} days ago`}! Remove from sale.`;
+        title = `🚨 Expired: ${prodName} (${pcsLabel})`;
+        body = `${unitDesc} of "${prodName}"${addedClause} expired ${ago === 1 ? "yesterday" : `${ago} days ago`}! Remove from sale.`;
         severity = "high";
       } else if (daysLeft === 0) {
-        title = "⏰ Batch Expires Today";
-        body = `"${prod.name || "Product"}" · Lot ${lotLabel} (${unitDesc}) expires today (${getIstDateIso(exp)})!`;
+        title = `⏰ Expires Today: ${prodName} (${pcsLabel})`;
+        body = `${unitDesc} of "${prodName}"${addedClause} expires today (${expShort})!`;
         severity = "high";
       } else if (daysLeft === 1) {
-        title = "⚠️ Batch Expires Tomorrow";
-        body = `"${prod.name || "Product"}" · Lot ${lotLabel} (${unitDesc}) expires tomorrow (${getIstDateIso(exp)}).`;
+        title = `⚠️ Expires Tomorrow: ${prodName} (${pcsLabel})`;
+        body = `${unitDesc} of "${prodName}"${addedClause} expires tomorrow (${expShort}).`;
         severity = "high";
       }
 
-      const stage = daysLeft <= 0 ? "due" : "soon";
-      const canonicalKey = `expiry_${prod.id}_${lotKeySafe}_${stage}_${businessDate}`;
+      const stage = daysLeft < 0 ? "expired" : daysLeft === 0 ? "today" : `d${daysLeft}`;
+      const canonicalKey = `expiry_${prod.id}_${batchKeySafe}_${stage}_${businessDate}`;
       events.push({
         id: `${canonicalKey}_${now}`,
         kind: "expiry_reminder",
@@ -1353,7 +1396,9 @@ function collectBatchExpiryEvents(products, now = Date.now(), businessDate = get
         body,
         canonicalKey,
         productId: String(prod.id),
-        productName: String(prod.name || ""),
+        productName: prodName,
+        batchId: batchIdRaw,
+        expiringQty: rem,
         stock: rem,
         targetAudience: "all",
         excludeOriginator: false,
@@ -1545,6 +1590,7 @@ async function runNightlyBackupAndDigest(env, publishDigest = true) {
       body: `Sales: ₹${totalRevenue.toLocaleString("en-IN")} (${dayBills.length} bills) · Expenses: ₹${totalExpenses.toLocaleString("en-IN")} · Net: ₹${netProfit.toLocaleString("en-IN")}${restockNote}`,
       canonicalKey: `daily_digest_${businessDate}`,
       targetAudience: "admins",
+      realAdminsOnly: true,
       sourceUid: "cloudflare_cron",
       sourceDeviceId: "cloudflare_cron",
       timestamp: now,
@@ -1640,8 +1686,13 @@ async function runDailyMorningReminders(env) {
       (Array.isArray(mapEntry.costBatches) &&
         mapEntry.costBatches.some((b) => Number(b?.costPrice || b?.unitCost || b?.cost || 0) > 0));
     if (buyPrice > 0 || hasBatchCost) return false;
-    const createdAt = Number(p.createdAt || 0);
-    return createdAt > 0 && now - createdAt >= ONE_DAY_MS;
+    const batchAddedAt =
+      Array.isArray(p.stockBatches) && p.stockBatches.length > 0
+        ? Number(p.stockBatches[0]?.addedAt || 0)
+        : 0;
+    const createdAt = Number(p.createdAt || batchAddedAt || 0);
+    // Legacy catalog items without createdAt are pre-existing (>24h old)
+    return createdAt <= 0 || now - createdAt >= ONE_DAY_MS;
   });
   if (overdueBuyCost.length > 0) {
     const sampleNames = overdueBuyCost

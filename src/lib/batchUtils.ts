@@ -1,11 +1,13 @@
 export type ProductUnitMode = 'piece' | 'packet';
 
+export const FROZEN_PACK_SIZE = 10;
 export const DEFAULT_FROZEN_EXPIRY_DAYS = 10;
-export const EXPIRY_WARNING_DAYS = 2;
+export const FROZEN_EXPIRY_ALERT_AFTER_DAYS = 6;
+// 10-day frozen shelf life minus 6 days elapsed = alert when 4 days or fewer remain
+export const EXPIRY_WARNING_DAYS = DEFAULT_FROZEN_EXPIRY_DAYS - FROZEN_EXPIRY_ALERT_AFTER_DAYS;
 
 export interface StockBatch {
   id: string;
-  lotNumber: string;
   addedAt: number;
   expiresAt?: number;
   initialQty: number;
@@ -13,14 +15,17 @@ export interface StockBatch {
   packetCount?: number;
   packSize?: number;
   note?: string;
+  /** @deprecated Legacy field kept optional only for reading older stored documents */
+  lotNumber?: string;
 }
 
 export interface BatchUsageSlice {
   batchId?: string;
-  lotNumber: string;
   qty: number;
   addedAt: number;
   expiresAt?: number;
+  /** @deprecated Legacy field kept optional only for reading older stored documents */
+  lotNumber?: string;
 }
 
 export interface StockBatchProductLike {
@@ -32,19 +37,87 @@ export interface StockBatchProductLike {
   packSize?: number;
   trackBatches?: boolean;
   stockBatches?: StockBatch[];
+  createdAt?: number;
+  updatedAt?: number;
 }
 
-export function normalizeUnitMode(mode?: string, packSize?: number): ProductUnitMode {
-  if (mode === 'packet') return 'packet';
-  if (Number(packSize) > 1 && mode !== 'piece') return 'packet';
+export function isFrozenCategory(category?: string): boolean {
+  return String(category || '').toLowerCase().trim() === 'frozen';
+}
+
+export function normalizeUnitMode(
+  _mode?: string,
+  _packSize?: number,
+  _category?: string
+): ProductUnitMode {
   return 'piece';
 }
 
-export function normalizePackSize(unitMode?: string, rawPackSize?: number): number {
-  const cleanMode = normalizeUnitMode(unitMode, rawPackSize);
-  if (cleanMode !== 'packet') return 1;
-  const parsed = Math.floor(Number(rawPackSize) || 0);
-  return Math.min(1000, Math.max(2, parsed >= 2 ? parsed : 10));
+export function normalizePackSize(
+  _unitMode?: string,
+  _rawPackSize?: number,
+  _category?: string
+): number {
+  return 1;
+}
+
+export interface BatchDailySummary {
+  addedTodayQty: number;
+  addedTodayRemainingQty: number;
+  addedTodayBatchesCount: number;
+  addedYesterdayQty: number;
+  addedYesterdayRemainingQty: number;
+  addedYesterdayBatchesCount: number;
+  olderRemainingQty: number;
+  olderBatchesCount: number;
+}
+
+export function getBatchDailySummary(
+  batches: StockBatch[] | undefined,
+  now: number = Date.now()
+): BatchDailySummary {
+  const list = Array.isArray(batches) ? batches : [];
+  const todayIso = toDateInputValue(now);
+  const yesterdayIso = toDateInputValue(now - 86400000);
+
+  let addedTodayQty = 0;
+  let addedTodayRemainingQty = 0;
+  let addedTodayBatchesCount = 0;
+  let addedYesterdayQty = 0;
+  let addedYesterdayRemainingQty = 0;
+  let addedYesterdayBatchesCount = 0;
+  let olderRemainingQty = 0;
+  let olderBatchesCount = 0;
+
+  for (const b of list) {
+    if (!b) continue;
+    const rem = Math.max(0, Math.floor(Number(b.remainingQty) || 0));
+    const init = Math.max(rem, Math.floor(Number(b.initialQty) || rem));
+    const batchIso = toDateInputValue(Number(b.addedAt) || now);
+    if (batchIso === todayIso) {
+      addedTodayQty += init;
+      addedTodayRemainingQty += rem;
+      addedTodayBatchesCount += 1;
+    } else if (batchIso === yesterdayIso) {
+      addedYesterdayQty += init;
+      addedYesterdayRemainingQty += rem;
+      addedYesterdayBatchesCount += 1;
+    } else {
+      olderRemainingQty += rem;
+      olderBatchesCount += 1;
+    }
+  }
+
+  return {
+    addedTodayQty,
+    addedTodayRemainingQty,
+    addedTodayBatchesCount,
+    addedYesterdayQty,
+    addedYesterdayRemainingQty,
+    addedYesterdayBatchesCount,
+    olderRemainingQty,
+    olderBatchesCount,
+  };
 }
 
 export function toDateInputValue(ts: number = Date.now()): string {
@@ -78,8 +151,18 @@ export function computeDefaultExpiryAt(
   const base = Number(addedAt) > 0 ? Number(addedAt) : Date.now();
   const d = new Date(base);
   d.setDate(d.getDate() + Math.max(1, Math.floor(days)));
-  d.setHours(23, 59, 59, 999);
   return d.getTime();
+}
+
+export function compareStockBatchesFefo(a: StockBatch, b: StockBatch): number {
+  const aExp = Number(a.expiresAt) || 0;
+  const bExp = Number(b.expiresAt) || 0;
+  if (aExp > 0 && bExp > 0 && aExp !== bExp) {
+    return aExp - bExp;
+  }
+  if (aExp > 0 && bExp <= 0) return -1;
+  if (bExp > 0 && aExp <= 0) return 1;
+  return (Number(a.addedAt) || 0) - (Number(b.addedAt) || 0);
 }
 
 export function getExpiryStatus(
@@ -211,40 +294,11 @@ export function formatBatchAgeLabel(ts: number, now: number = Date.now()): strin
   return `${days} days ago`;
 }
 
-export function generateDefaultLotNumber(
-  productName?: string,
-  addedAt: number = Date.now(),
-  existingBatches: StockBatch[] = []
-): string {
-  const alpha = String(productName || '')
-    .toUpperCase()
-    .replace(/[^A-Z0-9]/g, '')
-    .slice(0, 3);
-  const prefix = alpha.length >= 2 ? alpha : 'LOT';
-  const d = new Date(Number(addedAt) > 0 ? Number(addedAt) : Date.now());
-  const dd = String(d.getDate()).padStart(2, '0');
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const dateCode = `${dd}${mm}`;
-  const base = `${prefix}-${dateCode}`;
-
-  const used = new Set(
-    (Array.isArray(existingBatches) ? existingBatches : [])
-      .map((b) => String(b?.lotNumber || '').trim().toUpperCase())
-      .filter(Boolean)
-  );
-  for (let seq = 1; seq <= 99; seq++) {
-    const candidate = `${base}-${String(seq).padStart(2, '0')}`;
-    if (!used.has(candidate)) {
-      return candidate;
-    }
-  }
-  return `${base}-${Math.random().toString(36).slice(2, 4).toUpperCase()}`;
-}
-
 export function formatStockWithUnits(
   stock: number,
   unitMode?: string,
-  packSize?: number
+  packSize?: number,
+  category?: string
 ): {
   isPacket: boolean;
   packSize: number;
@@ -256,8 +310,8 @@ export function formatStockWithUnits(
   compactPos: string;
 } {
   const totalPieces = Math.max(0, Math.floor(Number(stock) || 0));
-  const cleanMode = normalizeUnitMode(unitMode, packSize);
-  const cleanPack = normalizePackSize(cleanMode, packSize);
+  const cleanMode = normalizeUnitMode(unitMode, packSize, category);
+  const cleanPack = normalizePackSize(cleanMode, packSize, category);
 
   if (cleanMode !== 'packet' || cleanPack <= 1) {
     return {
@@ -339,7 +393,6 @@ export function normalizeStockBatches(
     const init = Math.max(rem, Math.floor(Number(b.initialQty ?? b.quantity ?? rem)));
     const addedAt = Number(b.addedAt || b.effectiveDate || b.createdAt) || Date.now();
     const expiresAtRaw = Number(b.expiresAt || 0);
-    const lotNumber = String(b.lotNumber || '').trim() || generateDefaultLotNumber(undefined, addedAt, cleanList);
     const packSize = b.packSize !== undefined && Number(b.packSize) > 1 ? Math.floor(Number(b.packSize)) : undefined;
     const packetCount =
       b.packetCount !== undefined && Number(b.packetCount) > 0
@@ -348,8 +401,7 @@ export function normalizeStockBatches(
         ? Math.round((init / packSize) * 100) / 100
         : undefined;
     cleanList.push({
-      id: String(b.id || `sbatch_${addedAt}_${i}`),
-      lotNumber,
+      id: String(b.id || `batch_${addedAt}_${i}`),
       addedAt,
       ...(expiresAtRaw > 0 ? { expiresAt: expiresAtRaw } : {}),
       initialQty: init,
@@ -360,8 +412,8 @@ export function normalizeStockBatches(
     });
   }
 
-  // FIFO order: earliest expiry first if set, otherwise oldest addedAt first
-  cleanList.sort((a, b) => a.addedAt - b.addedAt);
+  // FEFO order: earliest expiry first if set, otherwise oldest addedAt first
+  cleanList.sort(compareStockBatchesFefo);
 
   if (maxStockCap !== undefined && !isNaN(Number(maxStockCap))) {
     let cap = Math.max(0, Math.floor(Number(maxStockCap)));
@@ -382,7 +434,6 @@ export function normalizeStockBatches(
 }
 
 export function createStockBatch(input: {
-  lotNumber?: string;
   addedAt?: number;
   expiresAt?: number;
   isFrozen?: boolean;
@@ -395,9 +446,6 @@ export function createStockBatch(input: {
 }): StockBatch {
   const addedAt = Number(input.addedAt) > 0 ? Number(input.addedAt) : Date.now();
   const qty = Math.max(1, Math.floor(Number(input.qtyPieces) || 1));
-  const lotNumber =
-    String(input.lotNumber || '').trim() ||
-    generateDefaultLotNumber(input.productName, addedAt, input.existingBatches);
   const expiresAt =
     Number(input.expiresAt) > 0
       ? Number(input.expiresAt)
@@ -411,11 +459,12 @@ export function createStockBatch(input: {
   const cleanPacketCount =
     input.packetCount !== undefined && Number(input.packetCount) > 0
       ? Math.round(Number(input.packetCount) * 100) / 100
+      : cleanPackSize && cleanPackSize > 1
+      ? Math.round((qty / cleanPackSize) * 100) / 100
       : undefined;
 
   return {
-    id: `lot_${addedAt}_${Math.random().toString(36).slice(2, 7)}`,
-    lotNumber,
+    id: `batch_${addedAt}_${Math.random().toString(36).slice(2, 7)}`,
     addedAt,
     ...(expiresAt !== undefined && expiresAt > 0 ? { expiresAt } : {}),
     initialQty: qty,
@@ -432,8 +481,116 @@ export function appendStockBatch(
 ): StockBatch[] {
   const normalized = normalizeStockBatches(existingBatches || []);
   normalized.push(newBatch);
-  normalized.sort((a, b) => a.addedAt - b.addedAt);
+  normalized.sort(compareStockBatchesFefo);
   return normalized;
+}
+
+/**
+ * Creates the initial batch array when a product is first created or seeded.
+ * Frozen products always enable batch tracking with automatic 10-day expiry.
+ * When initialStock === 0, returns [] so the first stock later added becomes Batch 1.
+ */
+export function buildInitialStockBatchesForProduct(
+  product: StockBatchProductLike,
+  initialStock: number,
+  options?: {
+    addedAt?: number;
+    expiresAt?: number;
+    forceTrack?: boolean;
+  }
+): { trackBatches: boolean; stockBatches: StockBatch[] } {
+  const cleanStock = Math.max(0, Math.floor(Number(initialStock) || 0));
+  const frozen = isFrozenCategory(product.category);
+  const trackBatches = Boolean(frozen || options?.forceTrack || product.trackBatches);
+  if (!trackBatches) {
+    return { trackBatches: false, stockBatches: [] };
+  }
+  if (cleanStock <= 0) {
+    return { trackBatches: true, stockBatches: [] };
+  }
+  const addedAt = Number(options?.addedAt) > 0 ? Number(options!.addedAt) : Date.now();
+  const expiresAt =
+    Number(options?.expiresAt) > 0
+      ? Number(options!.expiresAt)
+      : frozen
+      ? computeDefaultExpiryAt(addedAt, DEFAULT_FROZEN_EXPIRY_DAYS)
+      : undefined;
+  const packSize = frozen ? FROZEN_PACK_SIZE : undefined;
+
+  return {
+    trackBatches: true,
+    stockBatches: [
+      createStockBatch({
+        productName: product.name,
+        qtyPieces: cleanStock,
+        isFrozen: frozen,
+        addedAt,
+        ...(expiresAt !== undefined ? { expiresAt } : {}),
+        packSize,
+      }),
+    ],
+  };
+}
+
+/**
+ * Adds a restock quantity as a brand-new independent batch on the same product
+ * with its own addedAt and expiry date. If the product already had untracked stock
+ * prior to this restock, that existing stock is preserved as its own earlier batch
+ * so the new restock never overwrites or merges into previous stock's expiry.
+ */
+export function addStockBatchToProduct(
+  product: StockBatchProductLike,
+  input: {
+    qtyPieces: number;
+    addedAt?: number;
+    expiresAt?: number;
+    note?: string;
+  }
+): StockBatch[] {
+  const qtyPieces = Math.max(1, Math.floor(Number(input.qtyPieces) || 0));
+  const currentStock = Math.max(0, Math.floor(Number(product.stock) || 0));
+  const frozen = isFrozenCategory(product.category);
+  const addedAt = Number(input.addedAt) > 0 ? Number(input.addedAt) : Date.now();
+  const packSize = frozen ? FROZEN_PACK_SIZE : undefined;
+
+  const existing = normalizeStockBatches(product.stockBatches, currentStock);
+  const trackedSum = existing.reduce((sum, b) => sum + b.remainingQty, 0);
+  const untrackedPrior = Math.max(0, currentStock - trackedSum);
+
+  const baseBatches = [...existing];
+  if (untrackedPrior > 0) {
+    const rawAnchor = Number(product.createdAt) || Number(product.updatedAt) || addedAt;
+    const priorAddedAt = rawAnchor > 0 && rawAnchor <= addedAt ? rawAnchor : addedAt;
+    baseBatches.push(
+      createStockBatch({
+        productName: product.name,
+        qtyPieces: untrackedPrior,
+        isFrozen: frozen,
+        addedAt: priorAddedAt,
+        packSize,
+      })
+    );
+  }
+
+  const hasPriorExpiry = baseBatches.some((b) => Number(b.expiresAt || 0) > 0);
+  const resolvedExpiresAt =
+    Number(input.expiresAt) > 0
+      ? Number(input.expiresAt)
+      : frozen || hasPriorExpiry
+      ? computeDefaultExpiryAt(addedAt, DEFAULT_FROZEN_EXPIRY_DAYS)
+      : undefined;
+
+  const newBatch = createStockBatch({
+    productName: product.name,
+    qtyPieces,
+    isFrozen: frozen,
+    addedAt,
+    ...(resolvedExpiresAt !== undefined ? { expiresAt: resolvedExpiresAt } : {}),
+    packSize,
+    note: input.note,
+  });
+
+  return appendStockBatch(baseBatches, newBatch);
 }
 
 export function previewStockBatchesForSale(
@@ -457,7 +614,6 @@ export function previewStockBatchesForSale(
     if (take > 0) {
       slices.push({
         batchId: b.id,
-        lotNumber: b.lotNumber,
         qty: take,
         addedAt: b.addedAt,
         ...(b.expiresAt ? { expiresAt: b.expiresAt } : {}),
@@ -496,7 +652,6 @@ export function consumeStockBatchesForSale(
       const take = Math.min(rem, remainingToSell);
       batchesUsed.push({
         batchId: b.id,
-        lotNumber: b.lotNumber,
         qty: take,
         addedAt: b.addedAt,
         ...(b.expiresAt ? { expiresAt: b.expiresAt } : {}),
@@ -524,13 +679,13 @@ export function restoreStockBatchesFromSale(
 ): StockBatch[] {
   const qty = Math.max(0, Math.floor(Number(restoredQty) || 0));
   const current = normalizeStockBatches(product?.stockBatches);
-  const trackEnabled = Boolean(product?.trackBatches || current.length > 0);
+  const frozen = isFrozenCategory(product?.category);
+  const trackEnabled = Boolean(frozen || product?.trackBatches || current.length > 0);
   if (qty <= 0 || !trackEnabled) {
     return current;
   }
 
   const next = current.map((b) => ({ ...b }));
-  const isFrozen = String(product?.category || '').toLowerCase().trim() === 'frozen';
 
   if (Array.isArray(batchesUsed) && batchesUsed.length > 0) {
     let remainingToRestore = qty;
@@ -540,7 +695,7 @@ export function restoreStockBatchesFromSale(
       const existing = next.find(
         (b) =>
           (slice.batchId && b.id === slice.batchId) ||
-          (slice.lotNumber && b.lotNumber === slice.lotNumber)
+          (slice.addedAt && b.addedAt === slice.addedAt && (b.expiresAt || 0) === (slice.expiresAt || 0))
       );
       if (existing) {
         existing.remainingQty += restorePart;
@@ -550,12 +705,11 @@ export function restoreStockBatchesFromSale(
         const expiresAt =
           Number(slice.expiresAt) > 0
             ? Number(slice.expiresAt)
-            : isFrozen
+            : frozen
             ? computeDefaultExpiryAt(addedAt, DEFAULT_FROZEN_EXPIRY_DAYS)
             : undefined;
         next.push({
-          id: slice.batchId || `lot_restored_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          lotNumber: slice.lotNumber || generateDefaultLotNumber(product?.name, addedAt, next),
+          id: slice.batchId || `batch_restored_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           addedAt,
           ...(expiresAt ? { expiresAt } : {}),
           initialQty: restorePart,
@@ -575,7 +729,7 @@ export function restoreStockBatchesFromSale(
           createStockBatch({
             productName: product?.name,
             qtyPieces: remainingToRestore,
-            isFrozen: isFrozen || hasPriorExpiry,
+            isFrozen: frozen || hasPriorExpiry,
             packSize: product?.unitMode === 'packet' ? product.packSize : undefined,
           })
         );
@@ -589,48 +743,59 @@ export function restoreStockBatchesFromSale(
       createStockBatch({
         productName: product?.name,
         qtyPieces: qty,
-        isFrozen,
+        isFrozen: frozen,
         packSize: product?.unitMode === 'packet' ? product.packSize : undefined,
       })
     );
   }
 
-  next.sort((a, b) => a.addedAt - b.addedAt);
+  next.sort(compareStockBatchesFefo);
   return next;
 }
 
 export function reconcileStockBatchesOnManualEdit(
   product: StockBatchProductLike,
   prevStock: number,
-  nextStock: number
+  nextStock: number,
+  now: number = Date.now()
 ): StockBatch[] {
   const prev = Math.max(0, Math.floor(Number(prevStock) || 0));
   const next = Math.max(0, Math.floor(Number(nextStock) || 0));
+  const frozen = isFrozenCategory(product.category);
   const currentBatches = normalizeStockBatches(product.stockBatches, prev);
-  if (!product.trackBatches && currentBatches.length === 0) {
+  if (!frozen && !product.trackBatches && currentBatches.length === 0) {
     return currentBatches;
   }
 
   if (next === 0) return [];
   if (next < prev) {
-    return consumeStockBatchesForSale({ ...product, stock: prev, stockBatches: currentBatches }, prev - next)
-      .updatedStockBatches;
+    const trackedSum = currentBatches.reduce((sum, b) => sum + b.remainingQty, 0);
+    const hydratedBatches =
+      trackedSum < prev
+        ? appendStockBatch(
+            currentBatches,
+            createStockBatch({
+              productName: product.name,
+              qtyPieces: prev - trackedSum,
+              isFrozen: frozen,
+              addedAt: Number(product.createdAt) || now,
+              packSize: frozen ? FROZEN_PACK_SIZE : undefined,
+            })
+          )
+        : currentBatches;
+    return consumeStockBatchesForSale(
+      { ...product, stock: prev, stockBatches: hydratedBatches },
+      prev - next
+    ).updatedStockBatches;
   }
   if (next > prev) {
-    const delta = next - prev;
-    const isFrozen = String(product.category || '').toLowerCase().trim() === 'frozen';
-    const hasPriorExpiry = currentBatches.some((b) => Number(b.expiresAt || 0) > 0);
-    const packSize = product.unitMode === 'packet' ? normalizePackSize('packet', product.packSize) : undefined;
-    const newBatch = createStockBatch({
-      productName: product.name,
-      qtyPieces: delta,
-      isFrozen: isFrozen || hasPriorExpiry,
-      packSize,
-      packetCount: packSize && packSize > 1 ? Math.round((delta / packSize) * 100) / 100 : undefined,
-      existingBatches: currentBatches,
-      addedAt: Date.now(),
-    });
-    return appendStockBatch(currentBatches, newBatch);
+    return addStockBatchToProduct(
+      { ...product, stock: prev, stockBatches: currentBatches },
+      {
+        qtyPieces: next - prev,
+        addedAt: now,
+      }
+    );
   }
   return currentBatches;
 }

@@ -279,35 +279,159 @@ function getUniqueNotificationId(key: string): number {
     return (Math.abs(hash) % 800000000) + 10000 + notificationSeqCounter;
 }
 
+export type InAppNotificationTone =
+    | 'danger'
+    | 'warning'
+    | 'expiry'
+    | 'success'
+    | 'info'
+    | 'default';
+
+export interface InAppNotificationDetail {
+    id: string;
+    title: string;
+    body: string;
+    dedupeTag?: string;
+    tone: InAppNotificationTone;
+    timestamp: number;
+}
+
+export interface ShowLocalNotificationOptions {
+    suppressInAppBanner?: boolean;
+    tone?: InAppNotificationTone;
+    force?: boolean;
+}
+
+export function inferInAppNotificationTone(
+    title: string,
+    body: string,
+    dedupeTag?: string
+): InAppNotificationTone {
+    const tag = String(dedupeTag || '').toLowerCase();
+    const combined = `${title || ''} ${body || ''}`.toLowerCase();
+
+    if (
+        tag.startsWith('security_alert_') ||
+        tag.startsWith('offline_conflict_') ||
+        tag.includes('out_of_stock') ||
+        combined.includes('out of stock') ||
+        combined.includes('security') ||
+        combined.includes('expired') ||
+        combined.includes('conflict')
+    ) {
+        return 'danger';
+    }
+    if (
+        tag.startsWith('expiry_') ||
+        combined.includes('expir')
+    ) {
+        return 'expiry';
+    }
+    if (
+        tag.includes('critical_low') ||
+        tag.includes('low_stock') ||
+        tag.startsWith('daily_stock_reminder_') ||
+        tag.startsWith('unset_buy_cost_') ||
+        combined.includes('low stock') ||
+        combined.includes('buy cost') ||
+        combined.includes('buy price')
+    ) {
+        return 'warning';
+    }
+    if (
+        tag.startsWith('notif_enabled_') ||
+        tag.startsWith('buy_cost_set_') ||
+        combined.includes('enabled') ||
+        combined.includes('updated') ||
+        combined.includes('completed')
+    ) {
+        return 'success';
+    }
+    if (
+        tag.startsWith('daily_digest_') ||
+        tag.startsWith('app_update_') ||
+        combined.includes('update') ||
+        combined.includes('digest')
+    ) {
+        return 'info';
+    }
+    return 'default';
+}
+
+export function buildInAppNotificationPayload(
+    title: string,
+    body: string,
+    dedupeTag?: string,
+    tone?: InAppNotificationTone,
+    now: number = Date.now()
+): InAppNotificationDetail {
+    const cleanTitle = String(title || 'Buzz POS Alert').trim() || 'Buzz POS Alert';
+    const cleanBody = String(body || '').trim();
+    const cleanTag = dedupeTag ? String(dedupeTag).trim() : undefined;
+    return {
+        id: cleanTag
+            ? `inapp_${cleanTag}_${now}`
+            : `inapp_${now}_${Math.random().toString(36).slice(2, 7)}`,
+        title: cleanTitle,
+        body: cleanBody,
+        ...(cleanTag ? { dedupeTag: cleanTag } : {}),
+        tone: tone || inferInAppNotificationTone(cleanTitle, cleanBody, cleanTag),
+        timestamp: now,
+    };
+}
+
+export function dispatchInAppNotificationBanner(
+    detail: InAppNotificationDetail
+): boolean {
+    if (typeof window === 'undefined') return false;
+    try {
+        window.dispatchEvent(
+            new CustomEvent<InAppNotificationDetail>('buzzInAppNotification', {
+                detail,
+            })
+        );
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 export const showLocalNotification = async (
     title: string,
     body: string,
     icon?: string,
-    dedupeTag?: string
+    dedupeTag?: string,
+    options?: ShowLocalNotificationOptions
 ) => {
     try {
         const user = auth.currentUser;
         const storageKey = user ? `notifications_${user.uid}` : 'notifications';
-        const notificationsEnabled = localStorage.getItem(storageKey) !== 'false';
-        if (!notificationsEnabled) {
+        const userPref = localStorage.getItem(storageKey);
+        const globalPref = localStorage.getItem('notifications');
+        const notificationsEnabled =
+            userPref !== null ? userPref !== 'false' : globalPref !== 'false';
+        if (!notificationsEnabled && !options?.force) {
             return;
         }
 
         const key = dedupeTag || `${title.trim()}::${body.trim()}`;
         const dedupeWindowMs = dedupeTag ? KEYED_DEDUPE_WINDOW_MS : DEDUPE_WINDOW_MS;
         const now = Date.now();
-        const memLast = recentNotificationsMemory.get(key) || 0;
-        if (now - memLast < dedupeWindowMs) {
-            return;
+        if (!options?.force) {
+            const memLast = recentNotificationsMemory.get(key) || 0;
+            if (now - memLast < dedupeWindowMs) {
+                return;
+            }
+
+            const storageDedupeKey = `notif_dedupe_${key.slice(0, 140)}`;
+            const storedLast = parseInt(localStorage.getItem(storageDedupeKey) || '0', 10);
+            if (now - storedLast < dedupeWindowMs) {
+                recentNotificationsMemory.set(key, storedLast);
+                return;
+            }
         }
 
         const storageDedupeKey = `notif_dedupe_${key.slice(0, 140)}`;
-        const storedLast = parseInt(localStorage.getItem(storageDedupeKey) || '0', 10);
-        if (now - storedLast < dedupeWindowMs) {
-            recentNotificationsMemory.set(key, storedLast);
-            return;
-        }
-
         recentNotificationsMemory.set(key, now);
         try {
             localStorage.setItem(storageDedupeKey, String(now));
@@ -324,14 +448,27 @@ export const showLocalNotification = async (
         } catch {}
         inferAndMarkNativeTag(dedupeTag);
 
+        // Always show a foreground in-app notification banner when the app is visible,
+        // so installed PWAs and native Android APKs never silently miss alerts.
+        const isPageVisible =
+            typeof document === 'undefined' || document.visibilityState === 'visible';
+        if (!options?.suppressInAppBanner && isPageVisible) {
+            dispatchInAppNotificationBanner(
+                buildInAppNotificationPayload(title, body, dedupeTag, options?.tone, now)
+            );
+        }
+
         const deliverWebNotification = async (uniqueTag: string) => {
-            if (!('Notification' in window)) return;
+            if (typeof window === 'undefined' || !('Notification' in window)) return;
             const postViaWeb = async () => {
                 if ('serviceWorker' in navigator) {
                     try {
                         const reg =
                             (await navigator.serviceWorker.getRegistration()) ||
-                            (await navigator.serviceWorker.ready);
+                            (await Promise.race([
+                                navigator.serviceWorker.ready,
+                                new Promise<null>((resolve) => setTimeout(() => resolve(null), 1200)),
+                            ]));
                         if (reg && typeof reg.showNotification === 'function') {
                             await reg.showNotification(title, {
                                 body,
@@ -347,20 +484,26 @@ export const showLocalNotification = async (
                         }
                     } catch {}
                 }
-                new Notification(title, {
-                    body,
-                    icon: icon || '/pwa-192x192.png',
-                    tag: uniqueTag,
-                });
+                // Android Chrome installed PWAs forbid `new Notification(...)` and require SW.showNotification;
+                // wrap cleanly so it never throws an unhandled TypeError.
+                try {
+                    new Notification(title, {
+                        body,
+                        icon: icon || '/pwa-192x192.png',
+                        tag: uniqueTag,
+                    });
+                } catch {}
             };
 
             if (Notification.permission === 'granted') {
                 await postViaWeb();
-            } else if (Notification.permission !== 'denied') {
-                const permission = await Notification.requestPermission();
-                if (permission === 'granted') {
-                    await postViaWeb();
-                }
+            } else if (Notification.permission === 'default') {
+                try {
+                    const permission = await Notification.requestPermission();
+                    if (permission === 'granted') {
+                        await postViaWeb();
+                    }
+                } catch {}
             }
         };
 

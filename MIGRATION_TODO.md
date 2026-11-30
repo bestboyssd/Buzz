@@ -1,4 +1,4 @@
-# Handover & Architecture Guide — Buzz POS (`v1.3.8`)
+# Handover & Architecture Guide — Buzz POS (`v1.4.0`)
 
 > [!WARNING]
 > ### 🛑 CRITICAL AGENT RULES — READ FIRST
@@ -12,50 +12,30 @@
 >      1. Pull latest changes from the GitHub repo (`git pull origin main`).
 >      2. Build web assets (`npm run build`) and sync Capacitor (`npx cap sync android`).
 >      3. Build the Android APK (`cd android && ./gradlew assembleDebug` or release build).
->      4. Upload/publish the APK to GitHub Releases under tag `vX.Y.Z` (matching the version in `package.json` / `metadata.json`, e.g., `v1.3.8`) with only the `Buzz-vX.Y.Z.apk` asset (do not upload generic `Buzz.apk`).
+>      4. Upload/publish the APK to GitHub Releases under tag `vX.Y.Z` (matching the version in `package.json` / `metadata.json`, e.g., `v1.4.0`) with only the `Buzz-vX.Y.Z.apk` asset (do not upload generic `Buzz.apk`).
 >    * When the user says **`update`**:
 >      1. If any local files or app fixes were made, stage all changes (`git add .`).
 >      2. Commit with a clear message (`git commit -m "..."`).
 >      3. Push the updates to the GitHub repository (`git push origin main`).
-> 7. **✅ COMPLETED — MANDATORY ANTIGRAVITY CLOUDFLARE SERVER DIRECTIVE (`v1.3.8`)** — *See `/ANTIGRAVITY_PROMPT.md` for the complete deployment checklist*:
->    * [x] **ONLY USE `gemini-3.5-flash-lite` (Gemini 3.5 Flash-Lite) FOR TEXT/CHAT/VISION/ASR ON THE CLOUDFLARE SERVER (`cloudflare-worker/buzz-ai.mjs`)**:
->      * [x] Deployed `cloudflare-worker/buzz-ai.mjs` (`Version ID: 835e35fa-26e5-4f86-94e0-540457216c35`) using **ONLY `gemini-3.5-flash-lite`** via Google Gemini REST API for `/api/gemini/chat`, `/api/gemini/chat-stream`, `/api/gemini/transcribe`, and `/api/gemini/analyze-media` (verified live `POST /api/gemini/chat` → `200 OK`).
->      * [x] `POST /api/gemini/tts` uses **`gemini-3.8-flash-lite-tts`** (`prebuiltVoiceConfig: { voiceName: "Kore" }`, 24kHz WAV) exclusively for the "Listen" button (verified live `POST /api/gemini/tts` → `200 OK`, `mimeType: audio/wav`).
->      * [x] **DO NOT use any other model** on Cloudflare — NO Llama, NO Gemma, NO Mistral, NO Whisper, and NO secondary chat fallback models.
->      * [x] Cloudflare Worker secret `GEMINI_API_KEY` set on `buzz-ai` (`wrangler secret put GEMINI_API_KEY`) and verified `GET https://buzz-ai.dassusuman2009.workers.dev/api/health` returns `"version": "1.3.8"`, `"model": "gemini-3.5-flash-lite"`, `"models.tts": "gemini-3.8-flash-lite-tts"`, and `"geminiConfigured": true`.
->    * [x] **STRICT ENGLISH, BENGALI & HINDI TRANSCRIPTION ONLY (NEVER PUNJABI)**:
->      * [x] Audio transcription (`/api/gemini/transcribe`) on both Cloudflare (`gemini-3.5-flash-lite`, `temperature: 0`, `vocabHints`) and local `server.ts` (`gemini-3.5-transcribe` primary + fallback) accepts **ONLY English, Bengali (`বাংলা`), and Hindi (`हिन्दी`)** (plus mixed Banglish/Hinglish).
->      * [x] Strict anti-Punjabi prompt AND `hasDisallowedTranscriptScript()` script guard + automatic Bengali/Hindi corrective retry active.
-> 8. **✅ COMPLETED — MANDATORY ANTIGRAVITY SERVER-SIDE NOTIFICATIONS DIRECTIVE (`BuzzNotificationHub` Durable Object)**:
->    * [x] **ALL NOTIFICATIONS ARE NOW 100% SERVER-SIDE (SINGLE DELIVERY CHANNEL, ZERO DUPLICATES)**:
->      * Client-side Firestore notification listeners (`App.tsx`, `ProductsContext.tsx`, `stockAlerts.ts`, `sw-notifications.js`) and Android legacy Firestore REST pollers (`BuzzNotificationWorker.java`) are removed for OS push notifications; all alerts are handled **exclusively by `BuzzNotificationHub` Durable Object** (`cloudflare-worker/buzz-ai.mjs`).
->    * [x] **DEPLOYED & VERIFIED STEPS**:
->      1. [x] Deployed with `cloudflare-worker/wrangler.toml` to Cloudflare account `004b1e645593363772bd49517a72bd63` (`npx wrangler deploy`).
->      2. [x] Confirmed active bindings & migrations:
->         * [x] **Durable Object Binding**: `BUZZ_NOTIFICATION_HUB` -> class `BuzzNotificationHub` (`v1-buzz-notification-hub`, `new_sqlite_classes = ["BuzzNotificationHub"]`).
->         * [x] **KV Namespace Binding**: `BUZZ_EVENTS_KV` -> ID `926ae8a03ab349449b1970d2e05f54d1`.
->         * [x] **Secret**: `GEMINI_API_KEY` set and verified live.
->         * [x] **Cron Triggers**: `"30 19 * * *"` (1:00 AM IST) and `"30 3 * * *"` (9:00 AM IST) deployed.
->      3. [x] **Post-Deploy Verification Checklist (ALL PASSED)**:
->         * [x] `GET /api/health` returned `"version": "1.3.8"`, `"model": "gemini-3.5-flash-lite"`, `"geminiConfigured": true`, `"durableObjectHubEnabled": true`, `"notificationMode": "durable-object-realtime-push"`.
->         * [x] `GET /api/events/stats` returned `"ok": true, "hub": "durable-object"`.
->         * [x] WebSocket live push (`wss://buzz-ai.dassusuman2009.workers.dev/api/events/ws?...`) connected and received `{"type":"connected",...}` immediately (canonical dedupe unit-tested in `serverNotifications.test.ts`).
->         * [x] `POST /api/events/run-daily-reminders` returned `{"ok": true, "summary": ...}`.
->      4. [x] **Rebuild & Release Native Android APK (`Buzz-v1.3.8.apk`)**:
->         * [x] Ran `npx tsx --test --test-force-exit src/lib/*.test.ts` (33/33 passed), `npm run lint`, `npm run build`, `npx cap sync android`, `scripts/patch-capacitor-android.mjs`, `gradlew testDebugUnitTest assembleRelease`, and published `Buzz-v1.3.8.apk` to GitHub Release `v1.3.8` (`GET /api/releases/latest` verified returning `v1.3.8`).
+> 7. **🚀 MANDATORY ANTIGRAVITY CLOUDFLARE SERVER & APK DEPLOYMENT DIRECTIVE (`v1.4.0`)** — *See `/ANTIGRAVITY_PROMPT.md` for the ready-to-paste Antigravity deployment checklist*:
+>    * [ ] **Redeploy `cloudflare-worker/buzz-ai.mjs` (`v1.4.0`) to Cloudflare (`https://buzz-ai.dassusuman2009.workers.dev`, Account `004b1e645593363772bd49517a72bd63`)**:
+>      * Includes the new `collectBatchExpiryEvents()` logic (`EXPIRY_WARNING_DAYS = 4`, triggering after 6 days pass on a 10-day Frozen batch, showing exact expiring quantity per batch with zero lot numbers).
+>      * Continues using **ONLY `gemini-3.5-flash-lite`** for `/api/gemini/chat`, `/api/gemini/chat-stream`, `/api/gemini/transcribe`, and `/api/gemini/analyze-media`, and **`gemini-3.8-flash-lite-tts`** (`"Kore"` voice) for `/api/gemini/tts`.
+>    * [ ] **Build & Publish Native Android APK (`Buzz-v1.4.0.apk`) to GitHub Release `v1.4.0`**:
+>      * Run `npx tsx --test --test-force-exit src/lib/*.test.ts`, `npm run build`, `npx cap sync android`, `node scripts/patch-capacitor-android.mjs`, `cd android && ./gradlew assembleDebug` (or `assembleRelease`), and upload `Buzz-v1.4.0.apk` to GitHub Release `v1.4.0`.
 
 ---
 
 ## 📱 1. Application Overview & Tech Stack
-* **App Name**: Buzz (`Buzz - v1.3.8`)
+* **App Name**: Buzz (`Buzz - v1.4.0`)
 * **Android Package / Namespace**: `com.smartrooti.billing`
-* **Version**: `1.3.8` (`versionCode 138`, `versionName "1.3.8"`) synchronized across:
-  * `package.json` (`"version": "1.3.8"`)
-  * `metadata.json` (`"name": "Buzz - v1.3.8"`)
-  * `index.html` (`<title>Buzz - v1.3.8</title>`)
-  * `android/app/build.gradle` (`versionCode 138`, `versionName "1.3.8"`)
-  * `cloudflare-worker/buzz-ai.mjs` (`version: "1.3.8"`)
-  * `src/lib/versionCheck.ts` (`getInitialBundledVersion()` resolves the highest semver between `package.json` and `metadata.json`, returning `"1.3.8"`)
+* **Version**: `1.4.0` (`versionCode 140`, `versionName "1.4.0"`) synchronized across:
+  * `package.json` (`"version": "1.4.0"`)
+  * `metadata.json` (`"name": "Buzz - v1.4.0"`)
+  * `index.html` (`<title>Buzz - v1.4.0</title>`)
+  * `android/app/build.gradle` (`versionCode 140`, `versionName "1.4.0"`)
+  * `cloudflare-worker/buzz-ai.mjs` (`version: "1.4.0"`)
+  * `src/lib/versionCheck.ts` (`getInitialBundledVersion()` resolves the highest semver between `package.json` and `metadata.json`, returning `"1.4.0"`)
   * `src/pages/Settings.tsx` (`getAppVersion()` resolves via `versionCheck.ts` / `package.json`)
 * **Core Tech Stack**:
   * **Frontend**: React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + `motion/react` + `lucide-react` + `recharts`.

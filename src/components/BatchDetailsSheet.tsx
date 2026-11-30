@@ -1,30 +1,29 @@
-import React, { useMemo, useState, useEffect } from "react";
+import React, { useState, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { motion, AnimatePresence, useDragControls } from "motion/react";
 import {
   X,
   Layers,
   Calendar,
-  Clock,
   Plus,
   Package,
-  AlertTriangle,
-  CheckCircle2,
   Sparkles,
-  Edit2,
   Check,
+  Clock,
+  ChevronDown,
+  ChevronUp,
+  ArrowRight,
 } from "lucide-react";
 import {
   DEFAULT_FROZEN_EXPIRY_DAYS,
+  buildInitialStockBatchesForProduct,
+  compareStockBatchesFefo,
   computeDefaultExpiryAt,
-  formatBatchAgeLabel,
   formatBatchDateShort,
-  formatStockWithUnits,
   fromDateInputValue,
   getExpiryStatus,
-  normalizePackSize,
+  isFrozenCategory,
   normalizeStockBatches,
-  normalizeUnitMode,
   toDateInputValue,
   type StockBatch,
 } from "../lib/batchUtils";
@@ -39,7 +38,39 @@ interface BatchDetailsSheetProps {
   onClose: () => void;
   product: Product | null;
   onAddBatch?: (product: Product) => void;
-  onUpdateBatches?: (product: Product, nextBatches: StockBatch[]) => void;
+  onUpdateBatches?: (
+    product: Product,
+    nextBatches: StockBatch[],
+    trackBatches?: boolean
+  ) => void;
+}
+
+function formatBatchDate(ms?: number): string {
+  const n = Number(ms || 0);
+  if (!Number.isFinite(n) || n <= 0) return "—";
+  try {
+    return new Date(n).toLocaleDateString("en-IN", {
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+    });
+  } catch {
+    return formatBatchDateShort(n);
+  }
+}
+
+function formatRelativeAddedDay(addedMs: number, nowMs = Date.now()): string {
+  const todayStart = new Date(nowMs);
+  todayStart.setHours(0, 0, 0, 0);
+  const addedDayStart = new Date(addedMs);
+  addedDayStart.setHours(0, 0, 0, 0);
+
+  const diffDays = Math.round(
+    (todayStart.getTime() - addedDayStart.getTime()) / 86400000
+  );
+  if (diffDays <= 0) return "Added today";
+  if (diffDays === 1) return "Added yesterday";
+  return `Added ${diffDays}d ago`;
 }
 
 export function BatchDetailsSheet({
@@ -51,74 +82,185 @@ export function BatchDetailsSheet({
 }: BatchDetailsSheetProps) {
   const perf = isPerformanceModeEnabled();
   const dragControls = useDragControls();
-  const springTx = useOptimizedTransition({ type: "spring", damping: 30, stiffness: 360 });
+  const springTx = useOptimizedTransition({
+    type: "spring",
+    damping: 30,
+    stiffness: 360,
+  });
+
+  const isFrozen = isFrozenCategory(product?.category);
+  const totalStock = Math.max(0, Math.floor(Number(product?.stock) || 0));
+
+  const [trackEnabled, setTrackEnabled] = useState<boolean>(true);
+  const [draftBatches, setDraftBatches] = useState<StockBatch[]>([]);
   const [editingBatchId, setEditingBatchId] = useState<string | null>(null);
-  const [draftExpiryDate, setDraftExpiryDate] = useState<string>("");
-  const [draftUseExpiry, setDraftUseExpiry] = useState<boolean>(true);
-  const [draftLotNumber, setDraftLotNumber] = useState<string>("");
 
   useEffect(() => {
-    if (!isOpen) {
-      setEditingBatchId(null);
+    if (!isOpen || !product) return;
+    setEditingBatchId(null);
+    const frozen = isFrozenCategory(product.category);
+    const stock = Math.max(0, Math.floor(Number(product.stock) || 0));
+    const existing = normalizeStockBatches(product.stockBatches, stock);
+    const shouldTrack =
+      frozen || Boolean(product.trackBatches) || existing.length > 0;
+    setTrackEnabled(shouldTrack);
+
+    if (existing.length > 0) {
+      setDraftBatches(existing);
+    } else if (stock > 0) {
+      const rawTs =
+        Number(product.updatedAt) || Number(product.createdAt) || Date.now();
+      const tenDaysMs = 10 * 86400000;
+      const anchorTs = rawTs > Date.now() - tenDaysMs ? rawTs : Date.now();
+      const seeded = buildInitialStockBatchesForProduct(
+        {
+          id: product.id,
+          name: product.name,
+          category: product.category,
+          unitMode: "piece",
+          packSize: 1,
+          trackBatches: true,
+        },
+        stock,
+        {
+          addedAt: anchorTs,
+          expiresAt: computeDefaultExpiryAt(
+            anchorTs,
+            DEFAULT_FROZEN_EXPIRY_DAYS
+          ),
+          forceTrack: true,
+        }
+      ).stockBatches;
+      setDraftBatches(seeded);
+      if (
+        frozen &&
+        onUpdateBatches &&
+        (!product.stockBatches || product.stockBatches.length === 0)
+      ) {
+        onUpdateBatches(product, seeded, true);
+      }
+    } else {
+      setDraftBatches([]);
     }
   }, [isOpen, product?.id]);
 
-  const { activeBatches, depletedBatches, unitSummary, unitMode, packSize, soonestExpiry } =
-    useMemo(() => {
-      if (!product) {
-        return {
-          activeBatches: [] as StockBatch[],
-          depletedBatches: [] as StockBatch[],
-          unitSummary: formatStockWithUnits(0),
-          unitMode: "piece" as const,
-          packSize: 1,
-          soonestExpiry: null as ReturnType<typeof getExpiryStatus> | null,
-        };
-      }
-      const uMode = normalizeUnitMode(product.unitMode, product.packSize);
-      const pSize = uMode === "packet" ? normalizePackSize("packet", product.packSize) : 1;
-      const totalStock = Math.max(0, Math.floor(Number(product.stock) || 0));
-      const allBatches = normalizeStockBatches(product.stockBatches, totalStock);
-      const active = allBatches.filter((b) => (b.remainingQty ?? 0) > 0);
-      const depleted = (Array.isArray(product.stockBatches) ? product.stockBatches : []).filter(
-        (b) => Number(b?.remainingQty ?? 0) <= 0
-      );
-      const expCandidates = active
-        .map((b) => ({ b, status: getExpiryStatus(b.expiresAt) }))
-        .filter((item) => item.status.hasExpiry)
-        .sort((a, b) => a.status.daysLeft - b.status.daysLeft);
-
-      return {
-        activeBatches: active,
-        depletedBatches: depleted,
-        unitSummary: formatStockWithUnits(totalStock, uMode, pSize),
-        unitMode: uMode,
-        packSize: pSize,
-        soonestExpiry: expCandidates[0]?.status ?? null,
-      };
-    }, [product]);
-
   if (typeof document === "undefined") return null;
 
-  const badgeColors = (tone: "slate" | "emerald" | "amber" | "red") => {
-    switch (tone) {
-      case "red":
-        return "bg-rose-500/15 text-rose-600 dark:text-rose-300 border-rose-500/30";
-      case "amber":
-        return "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30";
-      case "emerald":
-        return "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30";
-      default:
-        return "bg-slate-500/10 text-slate-600 dark:text-slate-300 border-slate-500/20";
+  const categoryLabel = isFrozen
+    ? "Frozen"
+    : product?.category === "cold drinks" || product?.category === "cold-drink"
+      ? "Cold Drinks"
+      : "Fresh";
+
+  const commitBatches = (nextList: StockBatch[], nextTrack = true) => {
+    const sorted = [...nextList].sort(compareStockBatchesFefo);
+    setDraftBatches(sorted);
+    if (product && onUpdateBatches) {
+      onUpdateBatches(product, nextTrack ? sorted : [], nextTrack);
     }
   };
 
-  const categoryLabel =
-    product?.category === "frozen"
-      ? "Frozen"
-      : product?.category === "cold drinks" || product?.category === "cold-drink"
-        ? "Cold Drinks"
-        : "Fresh";
+  const handleToggleTrackForNonFrozen = () => {
+    if (!product || isFrozen) return;
+    triggerHaptic("selection");
+    const nextTrack = !trackEnabled;
+    setTrackEnabled(nextTrack);
+    if (nextTrack && draftBatches.length === 0 && totalStock > 0) {
+      const seeded = buildInitialStockBatchesForProduct(
+        {
+          id: product.id,
+          name: product.name,
+          category: product.category,
+          unitMode: "piece",
+          packSize: 1,
+          trackBatches: true,
+        },
+        totalStock,
+        {
+          addedAt: Date.now(),
+          expiresAt: computeDefaultExpiryAt(
+            Date.now(),
+            DEFAULT_FROZEN_EXPIRY_DAYS
+          ),
+          forceTrack: true,
+        }
+      ).stockBatches;
+      commitBatches(seeded, true);
+    } else {
+      commitBatches(draftBatches, nextTrack);
+    }
+  };
+
+  const handleAddedDateChange = (batchId: string, nextAddedStr: string) => {
+    const nextAddedMs = fromDateInputValue(nextAddedStr, Date.now());
+    const updated = draftBatches.map((b) => {
+      if (b.id !== batchId) return b;
+      const prevAddedMs = Number(b.addedAt) || Date.now();
+      const prevExpMs = Number(b.expiresAt) || 0;
+      const prevSpanDays =
+        prevExpMs > 0
+          ? Math.max(1, Math.round((prevExpMs - prevAddedMs) / 86400000))
+          : DEFAULT_FROZEN_EXPIRY_DAYS;
+      return {
+        ...b,
+        addedAt: nextAddedMs,
+        ...(isFrozen || prevExpMs > 0
+          ? {
+              expiresAt: computeDefaultExpiryAt(
+                nextAddedMs,
+                isFrozen ? DEFAULT_FROZEN_EXPIRY_DAYS : prevSpanDays
+              ),
+            }
+          : {}),
+      };
+    });
+    commitBatches(updated, true);
+  };
+
+  const handleExpiryDateChange = (batchId: string, nextExpStr: string) => {
+    const updated = draftBatches.map((b) => {
+      if (b.id !== batchId) return b;
+      if (!nextExpStr) {
+        if (isFrozen) {
+          return {
+            ...b,
+            expiresAt: computeDefaultExpiryAt(
+              b.addedAt || Date.now(),
+              DEFAULT_FROZEN_EXPIRY_DAYS
+            ),
+          };
+        }
+        const copy = { ...b };
+        delete copy.expiresAt;
+        return copy;
+      }
+      const nextExpMs = fromDateInputValue(
+        nextExpStr,
+        computeDefaultExpiryAt(
+          b.addedAt || Date.now(),
+          DEFAULT_FROZEN_EXPIRY_DAYS
+        )
+      );
+      return {
+        ...b,
+        expiresAt: nextExpMs,
+      };
+    });
+    commitBatches(updated, true);
+  };
+
+  const handleQuickSetDays = (batchId: string, days: number) => {
+    triggerHaptic("light");
+    const updated = draftBatches.map((b) => {
+      if (b.id !== batchId) return b;
+      const baseMs = Number(b.addedAt) || Date.now();
+      return {
+        ...b,
+        expiresAt: computeDefaultExpiryAt(baseMs, days),
+      };
+    });
+    commitBatches(updated, true);
+  };
 
   return createPortal(
     <AnimatePresence>
@@ -130,11 +272,13 @@ export function BatchDetailsSheet({
           exit={{ opacity: 0 }}
           transition={{ duration: perf ? 0.08 : 0.18 }}
           onClick={onClose}
-          className="fixed inset-0 z-[10050] bg-slate-950/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          className="fixed inset-0 z-[10050] bg-slate-950/65 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
         >
           <motion.div
             key="batch-sheet-panel"
-            initial={perf ? { opacity: 0 } : { y: 48, opacity: 0, scale: 0.98 }}
+            initial={
+              perf ? { opacity: 0 } : { y: 48, opacity: 0, scale: 0.98 }
+            }
             animate={{ y: 0, opacity: 1, scale: 1 }}
             exit={perf ? { opacity: 0 } : { y: 40, opacity: 0, scale: 0.98 }}
             transition={springTx}
@@ -150,7 +294,7 @@ export function BatchDetailsSheet({
               }
             }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-lg max-h-[88vh] flex flex-col rounded-t-[28px] sm:rounded-[28px] bg-white/95 dark:bg-slate-900/95 backdrop-blur-2xl border border-slate-200/80 dark:border-white/10 shadow-2xl overflow-hidden"
+            className="w-full sm:max-w-lg max-h-[88vh] flex flex-col rounded-t-[28px] sm:rounded-[28px] bg-white/95 dark:bg-[#101522]/98 backdrop-blur-2xl border border-slate-200/80 dark:border-white/10 shadow-2xl overflow-hidden"
           >
             {/* Mobile Drag Handle */}
             <div
@@ -160,9 +304,9 @@ export function BatchDetailsSheet({
               <div className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-slate-700" />
             </div>
 
-            {/* Header */}
-            <div className="px-5 pt-3 pb-4 border-b border-slate-200/70 dark:border-white/10 flex items-center gap-3.5">
-              <div className="w-12 h-12 rounded-2xl overflow-hidden bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-white/10 shrink-0">
+            {/* Product Header */}
+            <div className="px-5 pt-3 pb-3.5 border-b border-slate-200/70 dark:border-white/10 flex items-center gap-3.5">
+              <div className="w-11 h-11 rounded-2xl overflow-hidden bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-white/10 shrink-0">
                 {getImageUrl(product.image) ? (
                   <img
                     src={getImageUrl(product.image)!}
@@ -187,18 +331,37 @@ export function BatchDetailsSheet({
                     {categoryLabel}
                   </span>
                 </div>
-                <div className="mt-1 flex items-center gap-2 flex-wrap text-xs text-slate-500 dark:text-slate-400">
-                  <span className="inline-flex items-center gap-1 font-medium text-slate-700 dark:text-slate-200">
-                    <Layers className="w-3.5 h-3.5 text-indigo-500" />
-                    FIFO Lot Ledger
+                <div className="mt-0.5 flex items-center gap-2 flex-wrap text-xs text-slate-500 dark:text-slate-400">
+                  <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
+                    {totalStock} in stock
                   </span>
-                  {unitMode === "packet" && (
-                    <span className="px-2 py-0.5 rounded-md bg-violet-500/12 text-violet-700 dark:text-violet-300 font-semibold text-[11px] border border-violet-500/20">
-                      1 pkt = {packSize} pcs
-                    </span>
-                  )}
+                  <span>
+                    · {draftBatches.length}{" "}
+                    {draftBatches.length === 1 ? "batch" : "batches"}
+                  </span>
                 </div>
               </div>
+
+              {!isFrozen && (
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={trackEnabled}
+                  onClick={handleToggleTrackForNonFrozen}
+                  title="Enable batch tracking"
+                  className={`relative inline-flex items-center w-10 h-5 rounded-full p-0.5 transition-colors cursor-pointer shrink-0 ${
+                    trackEnabled
+                      ? "bg-indigo-600"
+                      : "bg-slate-300 dark:bg-slate-700"
+                  }`}
+                >
+                  <span
+                    className={`w-4 h-4 rounded-full bg-white shadow-sm transform transition-transform ${
+                      trackEnabled ? "translate-x-5" : "translate-x-0"
+                    }`}
+                  />
+                </button>
+              )}
 
               <button
                 type="button"
@@ -206,371 +369,381 @@ export function BatchDetailsSheet({
                   triggerHaptic("light");
                   onClose();
                 }}
-                className="w-9 h-9 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 transition-colors"
-                aria-label="Close batch ledger"
+                className="w-9 h-9 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 transition-colors cursor-pointer"
+                aria-label="Close batches sheet"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            {/* KPI Summary Row */}
-            <div className="px-5 py-3 grid grid-cols-3 gap-2.5 bg-slate-50/80 dark:bg-slate-950/40 border-b border-slate-200/70 dark:border-white/10">
-              <div className="rounded-2xl p-2.5 bg-white dark:bg-slate-900/90 border border-slate-200/80 dark:border-white/10">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  In Stock
-                </div>
-                <div className="mt-0.5 text-sm font-bold text-slate-900 dark:text-white truncate">
-                  {unitSummary.primary}
-                </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                  {unitMode === "packet" ? unitSummary.secondary : `${product.stock} total`}
-                </div>
-              </div>
+            {/* Part-by-Part Stock Breakdown List (Top to Bottom) */}
+            <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3">
+              {/* Top Stock Split Bar */}
+              {draftBatches.length > 0 && totalStock > 0 && (
+                <div className="rounded-2xl p-3.5 bg-slate-50/90 dark:bg-slate-900/70 border border-slate-200/80 dark:border-white/10">
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <div className="flex items-center gap-1.5">
+                      <Layers className="w-3.5 h-3.5 text-indigo-500" />
+                      <span className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                        Stock Breakdown by Batch
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-mono font-bold text-indigo-600 dark:text-indigo-300">
+                      {totalStock} total in stock
+                    </span>
+                  </div>
 
-              <div className="rounded-2xl p-2.5 bg-white dark:bg-slate-900/90 border border-slate-200/80 dark:border-white/10">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  Active Lots
-                </div>
-                <div className="mt-0.5 text-sm font-bold text-indigo-600 dark:text-indigo-300">
-                  {activeBatches.length} {activeBatches.length === 1 ? "Lot" : "Lots"}
-                </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                  {activeBatches[0] ? `Next: ${activeBatches[0].lotNumber}` : "Empty stock"}
-                </div>
-              </div>
+                  {/* Proportional Multi-Segment Bar */}
+                  <div className="h-2.5 w-full rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden flex gap-0.5 p-0.5">
+                    {draftBatches.map((b, idx) => {
+                      const rem = Math.max(0, Number(b.remainingQty) || 0);
+                      const pct =
+                        totalStock > 0
+                          ? Math.max(6, Math.round((rem / totalStock) * 100))
+                          : 0;
+                      const addedMs = Number(b.addedAt) || Date.now();
+                      const expMs =
+                        Number(b.expiresAt) > 0
+                          ? Number(b.expiresAt)
+                          : isFrozen
+                            ? computeDefaultExpiryAt(
+                                addedMs,
+                                DEFAULT_FROZEN_EXPIRY_DAYS
+                              )
+                            : 0;
+                      const st = getExpiryStatus(expMs);
+                      const barColor =
+                        st.hasExpiry && st.tone === "red"
+                          ? "bg-rose-500"
+                          : st.hasExpiry && st.tone === "amber"
+                            ? "bg-amber-500"
+                            : idx === 0
+                              ? "bg-indigo-500"
+                              : idx % 2 === 1
+                                ? "bg-cyan-500"
+                                : "bg-emerald-500";
+                      return (
+                        <div
+                          key={b.id || idx}
+                          style={{ width: `${pct}%` }}
+                          className={`h-full rounded-full transition-all ${barColor}`}
+                          title={`Batch ${idx + 1}: ${rem} in stock`}
+                        />
+                      );
+                    })}
+                  </div>
 
-              <div className="rounded-2xl p-2.5 bg-white dark:bg-slate-900/90 border border-slate-200/80 dark:border-white/10">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  Soonest Expiry
+                  {/* Mini Legend of Parts */}
+                  <div className="mt-2 flex items-center gap-2 flex-wrap">
+                    {draftBatches.map((b, idx) => {
+                      const rem = Math.max(0, Number(b.remainingQty) || 0);
+                      return (
+                        <span
+                          key={b.id || idx}
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300 bg-white/80 dark:bg-slate-800/80 px-2 py-0.5 rounded-lg border border-slate-200/70 dark:border-white/10"
+                        >
+                          <span className="font-extrabold text-indigo-600 dark:text-indigo-400">
+                            #{idx + 1}:
+                          </span>
+                          <span className="font-mono font-bold">{rem}</span>
+                          <span className="text-slate-400 text-[10px]">
+                            ({formatBatchDateShort(b.addedAt || Date.now())})
+                          </span>
+                        </span>
+                      );
+                    })}
+                  </div>
                 </div>
-                <div
-                  className={`mt-0.5 text-sm font-bold truncate ${
-                    soonestExpiry?.tone === "red"
-                      ? "text-rose-600 dark:text-rose-400"
-                      : soonestExpiry?.tone === "amber"
-                        ? "text-amber-600 dark:text-amber-300"
-                        : soonestExpiry?.tone === "emerald"
-                          ? "text-emerald-600 dark:text-emerald-400"
-                          : "text-slate-600 dark:text-slate-300"
-                  }`}
-                >
-                  {soonestExpiry ? soonestExpiry.label : "No expiry"}
-                </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                  {soonestExpiry?.hasExpiry && soonestExpiry.shortDate
-                    ? soonestExpiry.shortDate
-                    : String(product?.category || "").toLowerCase().trim() === "frozen"
-                      ? "10-day std"
-                      : "Optional date"}
-                </div>
-              </div>
-            </div>
+              )}
 
-            {/* Batch List Body */}
-            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3">
-              {activeBatches.length === 0 ? (
+              {/* Vertical List of Batches (Part by Part, Top to Bottom) */}
+              {!isFrozen && !trackEnabled ? (
+                <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-5 text-center">
+                  <Layers className="w-7 h-7 mx-auto text-slate-400 mb-2" />
+                  <p className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                    Batch tracking is turned off for this item
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                    Turn on the switch in the header to track stock batches and
+                    expiry dates part by part.
+                  </p>
+                </div>
+              ) : draftBatches.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-6 text-center">
-                  <Package className="w-8 h-8 mx-auto text-slate-400 mb-2" />
-                  <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
-                    No active stock batches yet
+                  <Package className="w-7 h-7 mx-auto text-slate-400 mb-2" />
+                  <p className="text-sm font-bold text-slate-700 dark:text-slate-200">
+                    Out of stock — no active batches
                   </p>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                    {String(product?.category || "").toLowerCase().trim() === "frozen"
-                      ? "Add stock with a Lot Number, Added Date & standard 10-Day Frozen Expiry."
-                      : "Add stock with a Lot Number, Added Date & custom Expiry Date."}
+                    Each time you add stock, a new batch will appear here with
+                    its added date and expiry date.
                   </p>
                 </div>
               ) : (
-                activeBatches.map((batch, idx) => {
-                  const initial = Math.max(1, Number(batch.initialQty) || batch.remainingQty || 1);
-                  const rem = Math.max(0, Number(batch.remainingQty) || 0);
-                  const pct = Math.min(100, Math.max(4, Math.round((rem / initial) * 100)));
-                  const batchUnitInfo = formatStockWithUnits(
-                    rem,
-                    unitMode,
-                    normalizePackSize("packet", batch.packSize || packSize)
-                  );
-                  const expStatus = getExpiryStatus(batch.expiresAt);
-                  const isNextOut = idx === 0;
+                <div className="space-y-2.5">
+                  {draftBatches.map((batch, idx) => {
+                    const rem = Math.max(0, Number(batch.remainingQty) || 0);
+                    const init = Math.max(
+                      rem,
+                      Number(batch.initialQty) || rem
+                    );
+                    const soldFromBatch = Math.max(0, init - rem);
+                    const remainPct =
+                      init > 0 ? Math.min(100, Math.round((rem / init) * 100)) : 100;
+                    const addedMs = Number(batch.addedAt) || Date.now();
+                    const addedInputVal = toDateInputValue(addedMs);
+                    const relativeAdded = formatRelativeAddedDay(addedMs);
 
-                  return (
-                    <div
-                      key={batch.id || `${batch.lotNumber}_${idx}`}
-                      className={`relative rounded-2xl p-3.5 border transition-all ${
-                        isNextOut
-                          ? "bg-gradient-to-br from-indigo-500/[0.07] via-white to-violet-500/[0.06] dark:from-indigo-500/15 dark:via-slate-900 dark:to-violet-500/10 border-indigo-400/50 dark:border-indigo-400/40 shadow-sm"
-                          : "bg-white dark:bg-slate-800/50 border-slate-200/80 dark:border-white/10"
-                      }`}
-                    >
-                      {/* Top row: Lot + FIFO tag + Expiry status */}
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="px-2.5 py-1 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-mono text-xs font-bold tracking-wide shadow-sm">
-                            {batch.lotNumber}
-                          </span>
-                          {isNextOut && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-bold uppercase tracking-wider">
-                              <Sparkles className="w-2.5 h-2.5" />
-                              Selling Next
-                            </span>
-                          )}
-                        </div>
+                    const resolvedExpMs =
+                      Number(batch.expiresAt) > 0
+                        ? Number(batch.expiresAt)
+                        : isFrozen
+                          ? computeDefaultExpiryAt(
+                              addedMs,
+                              DEFAULT_FROZEN_EXPIRY_DAYS
+                            )
+                          : 0;
+                    const expInputVal =
+                      resolvedExpMs > 0 ? toDateInputValue(resolvedExpMs) : "";
+                    const expStatus = getExpiryStatus(resolvedExpMs);
+                    const isEditingThis = editingBatchId === batch.id;
 
-                        {batch.expiresAt ? (
-                          <span
-                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${badgeColors(
-                              expStatus.tone
-                            )}`}
-                          >
-                            {expStatus.tone === "red" || expStatus.tone === "amber" ? (
-                              <AlertTriangle className="w-3 h-3" />
-                            ) : (
-                              <CheckCircle2 className="w-3 h-3" />
-                            )}
-                            {expStatus.label}
-                          </span>
-                        ) : (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-slate-500/10 text-slate-500 dark:text-slate-400 border border-slate-500/15">
-                            No Expiry Set
-                          </span>
-                        )}
-                      </div>
+                    const statusBadgeCls =
+                      expStatus.hasExpiry && expStatus.tone === "red"
+                        ? "bg-rose-500/15 text-rose-600 dark:text-rose-300 border-rose-500/30"
+                        : expStatus.hasExpiry && expStatus.tone === "amber"
+                          ? "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30"
+                          : "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25";
 
-                      {/* Middle row: Quantities & dates */}
-                      <div className="mt-2.5 flex items-baseline justify-between gap-3">
-                        <div>
-                          <span className="text-base font-bold text-slate-900 dark:text-white">
-                            {batchUnitInfo.primary}
-                          </span>
-                          {unitMode === "packet" && (
-                            <span className="ml-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
-                              ({rem} / {initial} pcs)
-                            </span>
-                          )}
-                          {unitMode !== "packet" && (
-                            <span className="ml-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
-                              / {initial} initial
-                            </span>
-                          )}
-                        </div>
-                        <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                          {pct}% left
-                        </span>
-                      </div>
-
-                      {/* Progress Bar */}
-                      <div className="mt-2 h-2 w-full rounded-full bg-slate-200/80 dark:bg-slate-700/70 overflow-hidden">
-                        <motion.div
-                          initial={{ width: 0 }}
-                          animate={{ width: `${pct}%` }}
-                          transition={{ duration: perf ? 0.1 : 0.45, ease: "easeOut" }}
-                          className={`h-full rounded-full ${
-                            expStatus.tone === "red"
-                              ? "bg-gradient-to-r from-rose-500 to-red-500"
-                              : expStatus.tone === "amber"
-                                ? "bg-gradient-to-r from-amber-500 to-orange-500"
-                                : "bg-gradient-to-r from-indigo-500 via-violet-500 to-emerald-500"
-                          }`}
-                        />
-                      </div>
-
-                      {/* Bottom Dates + Inline Expiry Editor */}
-                      <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 flex-wrap">
-                        <span className="inline-flex items-center gap-1">
-                          <Calendar className="w-3 h-3 text-slate-400" />
-                          Added {formatBatchDateShort(batch.addedAt)} ·{" "}
-                          {formatBatchAgeLabel(batch.addedAt)}
-                        </span>
-                        <div className="flex items-center gap-2">
-                          {batch.expiresAt && (
-                            <span className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-300">
-                              <Clock className="w-3 h-3 text-slate-400" />
-                              Expires {expStatus.shortDate || formatBatchDateShort(batch.expiresAt)}
-                            </span>
-                          )}
-                          {onUpdateBatches && editingBatchId !== batch.id && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                triggerHaptic("selection");
-                                setEditingBatchId(batch.id);
-                                setDraftLotNumber(batch.lotNumber);
-                                const hasExp = Boolean(batch.expiresAt && batch.expiresAt > 0);
-                                setDraftUseExpiry(hasExp);
-                                setDraftExpiryDate(
-                                  toDateInputValue(
-                                    hasExp
-                                      ? batch.expiresAt!
-                                      : computeDefaultExpiryAt(
-                                          batch.addedAt || Date.now(),
-                                          DEFAULT_FROZEN_EXPIRY_DAYS
-                                        )
-                                  )
-                                );
-                              }}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 font-semibold text-[10px] border border-indigo-500/20 hover:bg-indigo-500/20 transition-colors cursor-pointer"
-                            >
-                              <Edit2 className="w-2.5 h-2.5" />
-                              {batch.expiresAt ? "Edit Date" : "Set Expiry"}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      {onUpdateBatches && editingBatchId === batch.id && (
-                        <div className="mt-2.5 pt-2.5 border-t border-slate-200/70 dark:border-white/10 space-y-2">
-                          <div className="grid grid-cols-2 gap-2">
-                            <div>
-                              <label className="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-0.5">
-                                Lot Number
-                              </label>
-                              <input
-                                type="text"
-                                value={draftLotNumber}
-                                onChange={(e) => setDraftLotNumber(e.target.value.toUpperCase())}
-                                className="glass-input w-full py-1 px-2 text-xs font-mono font-bold"
-                              />
+                    return (
+                      <div
+                        key={batch.id || `batch_${idx}`}
+                        className={`rounded-2xl border transition-all overflow-hidden ${
+                          expStatus.hasExpiry && expStatus.tone === "red"
+                            ? "bg-rose-500/[0.04] dark:bg-rose-500/[0.06] border-rose-500/30"
+                            : expStatus.hasExpiry && expStatus.tone === "amber"
+                              ? "bg-amber-500/[0.04] dark:bg-amber-500/[0.06] border-amber-500/30"
+                              : "bg-slate-50/90 dark:bg-[#151b2b]/95 border-slate-200/80 dark:border-white/10"
+                        }`}
+                      >
+                        <div className="p-3.5 space-y-3">
+                          {/* Row 1: Batch Number + Selling First + Stock Quantity & Expiry Pill */}
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-xl bg-indigo-600 text-white text-xs font-extrabold tracking-tight shadow-xs">
+                                Batch {idx + 1}
+                              </span>
+                              {idx === 0 && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/25 text-[10px] font-bold uppercase tracking-wider">
+                                  <Sparkles className="w-2.5 h-2.5" />
+                                  Selling First
+                                </span>
+                              )}
                             </div>
-                            <div>
-                              <div className="flex items-center justify-between mb-0.5">
-                                <label className="text-[9px] font-bold uppercase tracking-wider text-slate-400">
-                                  Expiry Date
-                                </label>
-                                <button
-                                  type="button"
-                                  onClick={() => setDraftUseExpiry((v) => !v)}
-                                  className="text-[9px] font-bold text-indigo-500 cursor-pointer"
+
+                            <div className="flex items-center gap-1.5">
+                              <span className="px-2.5 py-1 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-white/10 font-mono text-xs font-extrabold text-slate-900 dark:text-white">
+                                {rem} in stock
+                              </span>
+                              {expStatus.hasExpiry && (
+                                <span
+                                  className={`px-2.5 py-1 rounded-xl text-xs font-extrabold border ${statusBadgeCls}`}
                                 >
-                                  {draftUseExpiry ? "Clear" : "Enable"}
-                                </button>
-                              </div>
-                              {draftUseExpiry ? (
-                                <input
-                                  type="date"
-                                  value={draftExpiryDate}
-                                  onChange={(e) => setDraftExpiryDate(e.target.value)}
-                                  className="glass-input w-full py-1 px-2 text-xs font-semibold [color-scheme:light] dark:[color-scheme:dark]"
-                                />
-                              ) : (
-                                <div className="py-1 px-2 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] text-slate-500 text-center">
-                                  No expiry date
-                                </div>
+                                  {expStatus.label}
+                                </span>
                               )}
                             </div>
                           </div>
 
-                          <div className="flex items-center justify-between gap-1.5 flex-wrap">
-                            <div className="flex items-center gap-1">
-                              {[3, 7, 10, 30].map((d) => (
-                                <button
-                                  key={d}
-                                  type="button"
-                                  onClick={() => {
-                                    triggerHaptic("light");
-                                    setDraftUseExpiry(true);
-                                    setDraftExpiryDate(
-                                      toDateInputValue(
-                                        computeDefaultExpiryAt(batch.addedAt || Date.now(), d)
-                                      )
-                                    );
-                                  }}
-                                  className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 hover:bg-indigo-500/15 text-[10px] font-bold text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 cursor-pointer"
-                                >
-                                  +{d}d
-                                </button>
-                              ))}
+                          {/* Row 2: Side-by-Side Added Date vs Expiry Date Timeline Boxes */}
+                          <div className="grid grid-cols-[1fr_auto_1fr] items-stretch gap-2">
+                            {/* Left Box: When Added & How Many Added */}
+                            <div className="rounded-xl p-2.5 bg-white/90 dark:bg-slate-900/85 border border-slate-200/70 dark:border-white/[0.07] flex flex-col justify-between">
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                                  Added On
+                                </span>
+                                <span className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 font-mono">
+                                  +{init} added
+                                </span>
+                              </div>
+                              <p className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white mt-1 leading-tight">
+                                {formatBatchDate(addedMs)}
+                              </p>
+                              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5">
+                                {relativeAdded}
+                                {soldFromBatch > 0
+                                  ? ` · ${soldFromBatch} sold`
+                                  : ""}
+                              </p>
                             </div>
 
-                            <div className="flex items-center gap-1.5 ml-auto">
-                              <button
-                                type="button"
-                                onClick={() => setEditingBatchId(null)}
-                                className="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                            {/* Center Arrow */}
+                            <div className="flex items-center justify-center text-slate-400 dark:text-slate-600 px-0.5">
+                              <ArrowRight className="w-4 h-4" />
+                            </div>
+
+                            {/* Right Box: When Expiring */}
+                            <div
+                              className={`rounded-xl p-2.5 border flex flex-col justify-between ${
+                                expStatus.hasExpiry && expStatus.tone === "red"
+                                  ? "bg-rose-500/10 border-rose-500/25"
+                                  : expStatus.hasExpiry &&
+                                      expStatus.tone === "amber"
+                                    ? "bg-amber-500/10 border-amber-500/25"
+                                    : "bg-white/90 dark:bg-slate-900/85 border-slate-200/70 dark:border-white/[0.07]"
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                                  Expires On
+                                </span>
+                                <Clock className="w-3 h-3 text-slate-400" />
+                              </div>
+                              <p className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white mt-1 leading-tight">
+                                {resolvedExpMs > 0
+                                  ? formatBatchDate(resolvedExpMs)
+                                  : "No expiry set"}
+                              </p>
+                              <p
+                                className={`text-[11px] font-bold mt-0.5 ${
+                                  expStatus.hasExpiry &&
+                                  expStatus.tone === "red"
+                                    ? "text-rose-600 dark:text-rose-300"
+                                    : expStatus.hasExpiry &&
+                                        expStatus.tone === "amber"
+                                      ? "text-amber-700 dark:text-amber-300"
+                                      : "text-emerald-600 dark:text-emerald-400"
+                                }`}
                               >
-                                Cancel
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  triggerHaptic("success");
-                                  const nextBatches = activeBatches.map((item) => {
-                                    if (item.id !== batch.id) return { ...item };
-                                    const copy: StockBatch = {
-                                      ...item,
-                                      lotNumber: draftLotNumber.trim() || item.lotNumber,
-                                    };
-                                    if (draftUseExpiry && draftExpiryDate) {
-                                      copy.expiresAt = fromDateInputValue(
-                                        draftExpiryDate,
-                                        computeDefaultExpiryAt(
-                                          item.addedAt || Date.now(),
-                                          DEFAULT_FROZEN_EXPIRY_DAYS
-                                        )
-                                      );
-                                    } else {
-                                      delete copy.expiresAt;
-                                    }
-                                    return copy;
-                                  });
-                                  onUpdateBatches(product, nextBatches);
-                                  setEditingBatchId(null);
-                                }}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-bold shadow-sm hover:bg-indigo-500 cursor-pointer"
-                              >
-                                <Check className="w-3 h-3" />
-                                Save
-                              </button>
+                                {expStatus.hasExpiry
+                                  ? expStatus.daysLeft < 0
+                                    ? `Expired ${Math.abs(expStatus.daysLeft)}d ago`
+                                    : expStatus.daysLeft === 0
+                                      ? "Expires today"
+                                      : `${expStatus.daysLeft} days remaining`
+                                  : "Custom shelf life"}
+                              </p>
                             </div>
                           </div>
+
+                          {/* Row 3: Batch Remaining Progress + Edit Dates Toggle */}
+                          <div className="flex items-center justify-between gap-3 pt-0.5">
+                            <div className="flex-1 flex items-center gap-2 min-w-0">
+                              <div className="flex-1 h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                                <div
+                                  style={{ width: `${remainPct}%` }}
+                                  className="h-full rounded-full bg-indigo-500 transition-all"
+                                />
+                              </div>
+                              <span className="text-[11px] font-mono font-semibold text-slate-500 dark:text-slate-400 shrink-0">
+                                {rem} of {init} left
+                              </span>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                triggerHaptic("light");
+                                setEditingBatchId(
+                                  isEditingThis ? null : batch.id
+                                );
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold text-indigo-600 dark:text-indigo-300 hover:bg-indigo-500/10 border border-indigo-500/20 transition-colors cursor-pointer shrink-0"
+                            >
+                              <Calendar className="w-3 h-3" />
+                              <span>
+                                {isEditingThis ? "Hide dates" : "Change dates"}
+                              </span>
+                              {isEditingThis ? (
+                                <ChevronUp className="w-3 h-3" />
+                              ) : (
+                                <ChevronDown className="w-3 h-3" />
+                              )}
+                            </button>
+                          </div>
+
+                          {/* Collapsible Date Editor for this specific Batch */}
+                          {isEditingThis && (
+                            <div className="pt-2.5 border-t border-slate-200/70 dark:border-white/10 space-y-2.5">
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                <div>
+                                  <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">
+                                    Added Date
+                                  </label>
+                                  <input
+                                    type="date"
+                                    value={addedInputVal}
+                                    onChange={(e) =>
+                                      handleAddedDateChange(
+                                        batch.id,
+                                        e.target.value
+                                      )
+                                    }
+                                    className="glass-input w-full py-2 px-3 text-xs font-bold [color-scheme:light] dark:[color-scheme:dark]"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">
+                                    Expiry Date
+                                  </label>
+                                  <input
+                                    type="date"
+                                    value={expInputVal}
+                                    onChange={(e) =>
+                                      handleExpiryDateChange(
+                                        batch.id,
+                                        e.target.value
+                                      )
+                                    }
+                                    className="glass-input w-full py-2 px-3 text-xs font-bold [color-scheme:light] dark:[color-scheme:dark]"
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="text-[11px] font-semibold text-slate-400 mr-0.5">
+                                  Quick expiry:
+                                </span>
+                                {(isFrozen
+                                  ? [10, 7, 15, 30]
+                                  : [3, 5, 7, 10, 30]
+                                ).map((days) => {
+                                  const targetIso = toDateInputValue(
+                                    computeDefaultExpiryAt(addedMs, days)
+                                  );
+                                  const isSelected = expInputVal === targetIso;
+                                  return (
+                                    <button
+                                      key={days}
+                                      type="button"
+                                      onClick={() =>
+                                        handleQuickSetDays(batch.id, days)
+                                      }
+                                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                                        isSelected
+                                          ? "bg-indigo-600 text-white border-indigo-500"
+                                          : "bg-white dark:bg-slate-800/90 hover:bg-indigo-500/15 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700"
+                                      }`}
+                                    >
+                                      +{days}d
+                                      {days === 10 && isFrozen ? " Std" : ""}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
                         </div>
-                      )}
-
-                      {batch.note && (
-                        <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 italic">
-                          Note: {batch.note}
-                        </p>
-                      )}
-                    </div>
-                  );
-                })
-              )}
-
-              {/* Depleted / Historical Lots */}
-              {depletedBatches.length > 0 && (
-                <div className="pt-2">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 mb-2">
-                    Sold Out Lots ({depletedBatches.length})
-                  </div>
-                  <div className="space-y-1.5">
-                    {depletedBatches.slice(0, 5).map((b, i) => (
-                      <div
-                        key={b.id || `depleted_${i}`}
-                        className="px-3 py-2 rounded-xl bg-slate-100/70 dark:bg-slate-800/35 border border-slate-200/50 dark:border-white/5 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400"
-                      >
-                        <span className="font-mono font-semibold">{b.lotNumber}</span>
-                        <span>Added {formatBatchDateShort(b.addedAt)}</span>
-                        <span className="px-2 py-0.5 rounded-full bg-slate-200/70 dark:bg-slate-700/70 text-[10px] font-semibold">
-                          0 left
-                        </span>
                       </div>
-                    ))}
-                  </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
 
             {/* Footer CTA */}
-            <div className="px-5 py-3.5 border-t border-slate-200/70 dark:border-white/10 bg-white/90 dark:bg-slate-900/90 flex items-center gap-2.5 pb-[max(0.875rem,env(safe-area-inset-bottom))]">
-              <button
-                type="button"
-                onClick={() => {
-                  triggerHaptic("light");
-                  onClose();
-                }}
-                className="px-4 py-2.5 rounded-2xl border border-slate-200 dark:border-white/10 text-sm font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-              >
-                Close
-              </button>
+            <div className="px-4 py-3.5 border-t border-slate-200/70 dark:border-white/10 bg-white/90 dark:bg-slate-900/90 flex items-center gap-2.5 pb-[max(0.875rem,env(safe-area-inset-bottom))]">
               {onAddBatch && (
                 <button
                   type="button"
@@ -579,12 +752,24 @@ export function BatchDetailsSheet({
                     onClose();
                     onAddBatch(product);
                   }}
-                  className="flex-1 py-2.5 px-4 rounded-2xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white font-semibold text-sm shadow-lg shadow-indigo-500/25 flex items-center justify-center gap-2 transition-all active:scale-[0.98]"
+                  className="px-3.5 py-2.5 rounded-2xl border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-slate-800/80 hover:bg-slate-200/80 dark:hover:bg-slate-700/80 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                 >
-                  <Plus className="w-4 h-4" />
-                  Add New Batch / Stock
+                  <Plus className="w-3.5 h-3.5" />
+                  Add Stock Batch
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic("success");
+                  commitBatches(draftBatches, isFrozen ? true : trackEnabled);
+                  onClose();
+                }}
+                className="flex-1 py-2.5 px-4 rounded-2xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white font-bold text-xs sm:text-sm shadow-lg shadow-indigo-500/25 flex items-center justify-center gap-1.5 transition-all active:scale-[0.98] cursor-pointer"
+              >
+                <Check className="w-4 h-4" />
+                Done
+              </button>
             </div>
           </motion.div>
         </motion.div>

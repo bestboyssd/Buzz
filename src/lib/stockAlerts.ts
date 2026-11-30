@@ -1,5 +1,5 @@
 import { auth } from './firebase';
-import { getDeviceId, buildCanonicalStockKey } from './utils';
+import { getDeviceId, buildCanonicalStockKey, showLocalNotification } from './utils';
 import { publishCloudflareEvents } from './cloudflareEvents';
 
 export type StockAlertSeverity = 'out_of_stock' | 'critical_low' | 'low_stock';
@@ -179,7 +179,7 @@ export async function publishStockTransitionAlerts(
 
   if (entries.length === 0) return;
 
-  await publishCloudflareEvents(
+  const published = await publishCloudflareEvents(
     entries.map((entry) => {
       const { title, body } = formatStockAlertNotification(entry);
       return {
@@ -200,4 +200,13 @@ export async function publishStockTransitionAlerts(
       };
     })
   );
+
+  // If offline or edge hub temporarily unreachable, still show the alert locally right away
+  if (!published) {
+    for (const entry of entries) {
+      const { title, body } = formatStockAlertNotification(entry);
+      const canonicalKey = buildCanonicalStockKey(entry.type, entry.productId, entry.stock);
+      showLocalNotification(title, body, '/pwa-192x192.png', canonicalKey).catch(() => {});
+    }
+  }
 }

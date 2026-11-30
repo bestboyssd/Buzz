@@ -173,7 +173,7 @@ function hydrateProductRow(row: any): Product {
 function computeProductSignature(p: Product): string {
   const imgLen = typeof p.image === "string" ? p.image.length : p.image ? 1 : 0;
   const batchSig = Array.isArray(p.stockBatches)
-    ? p.stockBatches.map((b) => `${b.id}:${b.lotNumber}:${b.remainingQty}:${b.expiresAt || 0}`).join(",")
+    ? p.stockBatches.map((b) => `${b.id}:${b.remainingQty}:${b.expiresAt || 0}`).join(",")
     : "";
   return `${p.id}|${p.name || ""}|${Number(p.price) || 0}|${Number(p.stock) || 0}|${p.category || ""}|${Number(p.soldCount) || 0}|${p.unitMode || "piece"}|${Number(p.packSize) || 1}|${p.trackBatches ? 1 : 0}|${batchSig}|${Number(p.updatedAt || p.createdAt) || 0}|${imgLen}`;
 }

@@ -7,6 +7,7 @@ import React, { useEffect, useState, useRef } from "react";
 import { BrowserRouter, Routes, Route, useLocation, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion, MotionConfig } from "motion/react";
 import { BottomNav } from "./components/BottomNav";
+import { InAppNotificationBanner } from "./components/InAppNotificationBanner";
 import { Home } from "./pages/Home";
 import { Products } from "./pages/Products";
 import { History } from "./pages/History";
@@ -914,7 +915,12 @@ function AppContent() {
       if (Capacitor.isNativePlatform()) return;
       if (!("serviceWorker" in navigator)) return;
       try {
-        const reg = await navigator.serviceWorker.getRegistration();
+        const reg =
+          (await navigator.serviceWorker.getRegistration()) ||
+          (await Promise.race([
+            navigator.serviceWorker.ready,
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
+          ]));
         const targetSW = reg?.active || reg?.waiting || navigator.serviceWorker.controller;
         if (!targetSW) return;
 
@@ -939,6 +945,7 @@ function AppContent() {
     if (!Capacitor.isNativePlatform() && "serviceWorker" in navigator) {
       navigator.serviceWorker.ready
         .then((reg: any) => {
+          syncContextToServiceWorker();
           if (reg && reg.periodicSync && typeof reg.periodicSync.register === "function") {
             reg.periodicSync
               .register("buzz-pos-bg-notifications", { minInterval: 60 * 1000 })
@@ -951,10 +958,36 @@ function AppContent() {
     const handleVisChange = () => {
       syncContextToServiceWorker();
     };
+    const handleNotifSettingChanged = (e: Event) => {
+      const enabled = (e as CustomEvent<{ enabled?: boolean }>)?.detail?.enabled;
+      const isEnabled =
+        enabled !== undefined ? Boolean(enabled) : localStorage.getItem(storageKey) !== "false";
+      try {
+        const nativeExporter = (window as any).AndroidExporter;
+        if (nativeExporter && typeof nativeExporter.setNotificationsEnabled === "function") {
+          nativeExporter.setNotificationsEnabled(isEnabled);
+        }
+      } catch {}
+      syncContextToServiceWorker();
+      if (isEnabled && user?.uid) {
+        pullCloudflareEvents(user.uid, Boolean(isAdmin || isRealAdmin), {
+          isRealAdmin: Boolean(isRealAdmin),
+          email: user.email || "",
+        }).catch(() => {});
+      }
+    };
     document.addEventListener("visibilitychange", handleVisChange);
+    window.addEventListener("notificationsSettingChanged", handleNotifSettingChanged);
+    if (!Capacitor.isNativePlatform() && "serviceWorker" in navigator) {
+      navigator.serviceWorker.addEventListener("controllerchange", syncContextToServiceWorker);
+    }
 
     return () => {
       document.removeEventListener("visibilitychange", handleVisChange);
+      window.removeEventListener("notificationsSettingChanged", handleNotifSettingChanged);
+      if (!Capacitor.isNativePlatform() && "serviceWorker" in navigator) {
+        navigator.serviceWorker.removeEventListener("controllerchange", syncContextToServiceWorker);
+      }
     };
   }, [user?.uid, user?.email, isAdmin, isRealAdmin]);
 
@@ -1035,9 +1068,12 @@ function AppContent() {
     window.addEventListener("keepScreenOnChanged", updateWakeLock);
     document.addEventListener("visibilitychange", handleVisibilityChange);
 
-    // Request notification permission initially
+    // Request notification permission initially (and on first user interaction for installed PWAs,
+    // since modern browsers block Notification.requestPermission() outside a user gesture).
     const requestPermissions = async () => {
       try {
+        const enabled = localStorage.getItem(getStorageKey("notifications")) !== "false";
+        if (!enabled) return;
         if (Capacitor.isNativePlatform()) {
           const { display } = await LocalNotifications.checkPermissions();
           if (display !== "granted") {
@@ -1047,7 +1083,7 @@ function AppContent() {
           "Notification" in window &&
           Notification.permission === "default"
         ) {
-          await Notification.requestPermission();
+          await Notification.requestPermission().catch(() => {});
         }
       } catch (e) {
         console.warn("Initial notification permission request failed:", e);
@@ -1055,12 +1091,25 @@ function AppContent() {
     };
     requestPermissions();
 
+    const handleFirstGesturePermission = () => {
+      if (
+        !Capacitor.isNativePlatform() &&
+        "Notification" in window &&
+        Notification.permission === "default" &&
+        localStorage.getItem(getStorageKey("notifications")) !== "false"
+      ) {
+        Notification.requestPermission().catch(() => {});
+      }
+    };
+    window.addEventListener("pointerdown", handleFirstGesturePermission, { once: true });
+
     return () => {
       KeepAwake.allowSleep().catch(() => {});
       if (wakeLockSentinel) {
         wakeLockSentinel.release().catch(() => {});
       }
       window.removeEventListener("keepScreenOnChanged", updateWakeLock);
+      window.removeEventListener("pointerdown", handleFirstGesturePermission);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, [user]);
@@ -1115,41 +1164,31 @@ function AppContent() {
         }
       } catch {}
 
-      let firstSeenModified = false;
-      const overdueList: Product[] = [];
+      let hasTriggeringOverdueProduct = false;
+      const allUnsetList: Product[] = [];
 
       for (const p of catalogList) {
         if (!p || !p.id) continue;
         const effectiveCost = getEffectiveProductCost(p);
         if (effectiveCost > 0) {
-          if (firstSeenMap[p.id]) {
-            delete firstSeenMap[p.id];
-            firstSeenModified = true;
-          }
           continue;
         }
 
-        let createdTime = Number(p.createdAt) || 0;
-        if (createdTime <= 0) {
-          if (firstSeenMap[p.id] && firstSeenMap[p.id] > 0) {
-            createdTime = firstSeenMap[p.id];
-          } else {
-            createdTime = now;
-            firstSeenMap[p.id] = createdTime;
-            firstSeenModified = true;
-          }
-        }
+        allUnsetList.push(p);
 
-        if (now - createdTime >= ONE_DAY_MS) {
-          overdueList.push(p);
+        const batchAddedAt =
+          Array.isArray(p.stockBatches) && p.stockBatches.length > 0
+            ? Number(p.stockBatches[0]?.addedAt) || 0
+            : 0;
+        const explicitCreatedTime = Number(p.createdAt) || batchAddedAt || 0;
+
+        // Pre-existing catalog products without a createdAt timestamp are older than 24h.
+        if (explicitCreatedTime <= 0 || now - explicitCreatedTime >= ONE_DAY_MS) {
+          hasTriggeringOverdueProduct = true;
         }
       }
 
-      if (firstSeenModified) {
-        try {
-          localStorage.setItem(firstSeenStorageKey, JSON.stringify(firstSeenMap));
-        } catch {}
-      }
+      const overdueList: Product[] = hasTriggeringOverdueProduct ? allUnsetList : [];
 
       setOverdueUnsetBuyCostProducts((prev) => {
         if (
@@ -1318,6 +1357,7 @@ function AppContent() {
       reducedMotion={effectivePerformanceMode ? "always" : "never"}
       transition={effectivePerformanceMode ? { duration: 0, type: "tween" } : undefined}
     >
+      <InAppNotificationBanner performanceMode={effectivePerformanceMode} />
       {!loading && !user ? (
         <div className="flex-1 overflow-y-auto relative z-10 w-full min-h-0">
           <Login />
@@ -1635,8 +1675,8 @@ function AppContent() {
                 These products were added over 24 hours ago without a buy cost. Once you set their buy price, all previous and future bills with these items will automatically calculate profit.
               </p>
 
-              <div className="rounded-2xl bg-amber-500/5 dark:bg-amber-500/10 border border-amber-500/20 p-3 space-y-1.5 mb-4 max-h-40 overflow-y-auto overscroll-contain">
-                {overdueUnsetBuyCostProducts.slice(0, 6).map((item) => (
+              <div className="rounded-2xl bg-amber-500/5 dark:bg-amber-500/10 border border-amber-500/20 p-3 space-y-1.5 mb-4 max-h-48 overflow-y-auto overscroll-contain">
+                {overdueUnsetBuyCostProducts.map((item) => (
                   <div
                     key={item.id}
                     className="flex items-center justify-between gap-2 text-xs border-t border-amber-500/15 pt-1.5 first:border-t-0 first:pt-0"
@@ -1649,11 +1689,6 @@ function AppContent() {
                     </span>
                   </div>
                 ))}
-                {overdueUnsetBuyCostProducts.length > 6 && (
-                  <div className="text-[11px] font-bold text-amber-600 dark:text-amber-400 pt-1 text-center">
-                    +{overdueUnsetBuyCostProducts.length - 6} more products
-                  </div>
-                )}
               </div>
 
               <div className="grid grid-cols-2 gap-2.5">

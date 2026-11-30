@@ -19,7 +19,11 @@ import { useNavigate } from "react-router-dom";
 import { triggerHaptic } from "../lib/haptics";
 import { useAuth } from "../lib/AuthContext";
 import { updateStatusBarTheme } from "../lib/capacitor";
-import { isPerformanceModeEnabled, applyPerformanceMode } from "../lib/utils";
+import {
+  isPerformanceModeEnabled,
+  applyPerformanceMode,
+  showLocalNotification,
+} from "../lib/utils";
 
 import { Capacitor } from "@capacitor/core";
 import { LocalNotifications } from "@capacitor/local-notifications";
@@ -249,39 +253,34 @@ export function Settings() {
     if (checked) {
       setNotifications(true);
       localStorage.setItem(getStorageKey("notifications"), "true");
+      localStorage.setItem("notifications", "true");
+      window.dispatchEvent(
+        new CustomEvent("notificationsSettingChanged", { detail: { enabled: true } })
+      );
       updateSettingInFirestore("notifications", true);
       try {
         if (Capacitor.isNativePlatform()) {
-          const { display } = await LocalNotifications.requestPermissions();
-          if (display === "granted") {
-            await LocalNotifications.schedule({
-              notifications: [
-                {
-                  title: "Notifications enabled!",
-                  body: "You will receive useful alerts.",
-                  id: 1,
-                  schedule: { at: new Date(Date.now() + 1000) },
-                },
-              ],
-            });
-          }
-        } else if ("Notification" in window) {
-          Notification.requestPermission()
-            .then((permission) => {
-              if (permission === "granted") {
-                new Notification("Notifications enabled!", {
-                  body: "You will receive useful alerts.",
-                });
-              }
-            })
-            .catch((e) => console.warn("Notification permission error:", e));
+          await LocalNotifications.requestPermissions().catch(() => {});
+        } else if ("Notification" in window && Notification.permission === "default") {
+          await Notification.requestPermission().catch(() => {});
         }
+        await showLocalNotification(
+          "Notifications enabled!",
+          "You will receive real-time stock, expiry, and store alerts.",
+          "/pwa-192x192.png",
+          `notif_enabled_${Date.now()}`,
+          { force: true }
+        );
       } catch (e) {
         console.warn("Notification permission error:", e);
       }
     } else {
       setNotifications(false);
       localStorage.setItem(getStorageKey("notifications"), "false");
+      localStorage.setItem("notifications", "false");
+      window.dispatchEvent(
+        new CustomEvent("notificationsSettingChanged", { detail: { enabled: false } })
+      );
       updateSettingInFirestore("notifications", false);
     }
   };

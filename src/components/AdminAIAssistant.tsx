@@ -50,6 +50,11 @@ import {
   consumeProductCostBatchesForSale,
   restoreProductCostBatchesFromDeletedSale,
 } from "../lib/firestoreHooks";
+import {
+  buildInitialStockBatchesForProduct,
+  isFrozenCategory,
+  reconcileStockBatchesOnManualEdit,
+} from "../lib/batchUtils";
 import { useGlobalProducts, purgeStockAlertsForDeletedProducts } from "../lib/ProductsContext";
 import { useGlobalBills } from "../lib/BillsContext";
 import { db } from "../lib/firebase";
@@ -2897,10 +2902,26 @@ export function AdminAIAssistant({
             );
           }
         }
+        const shouldTrackStockBatches = Boolean(
+          matchedProd &&
+            (isFrozenCategory(matchedProd.category) ||
+              matchedProd.trackBatches ||
+              (Array.isArray(matchedProd.stockBatches) && matchedProd.stockBatches.length > 0))
+        );
+        const nextStockBatches =
+          shouldTrackStockBatches && matchedProd && prevStock !== undefined && newStockVal !== prevStock
+            ? reconcileStockBatchesOnManualEdit(matchedProd, prevStock, newStockVal)
+            : undefined;
         const stockUpdatePayload = {
           stock: newStockVal,
           ...(matchedProd?.name ? { name: matchedProd.name } : {}),
           ...(Array.isArray(nextCostBatches) ? { costBatches: nextCostBatches } : {}),
+          ...(shouldTrackStockBatches
+            ? {
+                trackBatches: true,
+                ...(Array.isArray(nextStockBatches) ? { stockBatches: nextStockBatches } : {}),
+              }
+            : {}),
         };
 
         updateProductOptimistic(targetId, stockUpdatePayload);
@@ -3062,15 +3083,27 @@ export function AdminAIAssistant({
           const newDocRef = doc(collection(db, "products"));
           const cleanItemName = String(item.name).trim();
           const itemImage = item.image || action.image;
+          const resolvedCategory = normalizeProductCategory(
+            item.category || action.category,
+            cleanItemName
+          );
+          const cleanStockVal = Math.min(10000, Math.max(0, Number(item.stock) || 0));
+          const nowTs = Date.now();
+          const initBatchState = buildInitialStockBatchesForProduct(
+            { name: cleanItemName, category: resolvedCategory },
+            cleanStockVal,
+            { addedAt: nowTs }
+          );
           const newProdPayload: Record<string, any> = {
             name: cleanItemName,
             price: Math.min(10000, Math.max(0, Number(item.price) || 0)),
-            stock: Math.min(10000, Math.max(0, Number(item.stock) || 0)),
-            category: normalizeProductCategory(
-              item.category || action.category,
-              cleanItemName
-            ),
-            createdAt: Date.now(),
+            stock: cleanStockVal,
+            category: resolvedCategory,
+            ...(initBatchState.trackBatches ? { trackBatches: true } : {}),
+            ...(initBatchState.stockBatches.length > 0
+              ? { stockBatches: initBatchState.stockBatches }
+              : {}),
+            createdAt: nowTs,
             soldCount: 0,
             ...(itemImage ? { image: itemImage } : {}),
           };

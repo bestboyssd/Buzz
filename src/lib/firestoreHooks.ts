@@ -6,7 +6,9 @@ import { sqliteSaveBill, sqliteSaveProduct, sqliteDeleteProduct, sqliteDeleteBil
 import { publishStockTransitionAlerts, StockTransitionInput } from './stockAlerts';
 import { publishCloudflareEvent, publishAtomicCheckoutToEdge } from './cloudflareEvents';
 import {
+    buildInitialStockBatchesForProduct,
     consumeStockBatchesForSale,
+    isFrozenCategory,
     restoreStockBatchesFromSale,
     reconcileStockBatchesOnManualEdit,
     normalizeStockBatches,
@@ -651,12 +653,28 @@ export const addProduct = async (product: Omit<Product, 'id'>, existingId?: stri
     const cleanStock = Math.min(10000, Math.max(0, Number(product.stock) || 0));
     const unitMode = normalizeUnitMode(product.unitMode, product.packSize);
     const packSize = unitMode === 'packet' ? normalizePackSize('packet', product.packSize) : 1;
+    const isFrozen = isFrozenCategory(product.category);
     const trackBatches =
+        isFrozen ||
         Boolean(product.trackBatches) ||
         (Array.isArray(product.stockBatches) && product.stockBatches.length > 0);
-    const cleanStockBatches = trackBatches
+    const createdAtMs = Number(product.createdAt) || Date.now();
+    let cleanStockBatches = trackBatches
         ? normalizeStockBatches(product.stockBatches, cleanStock)
         : undefined;
+    if (trackBatches && cleanStock > 0 && (!cleanStockBatches || cleanStockBatches.length === 0)) {
+        cleanStockBatches = buildInitialStockBatchesForProduct(
+            {
+                name: cleanName,
+                category: product.category,
+                unitMode,
+                packSize,
+                trackBatches: true,
+            },
+            cleanStock,
+            { addedAt: createdAtMs, forceTrack: true }
+        ).stockBatches;
+    }
     const normalizedProduct: Omit<Product, 'id'> = {
         ...product,
         name: cleanName,
@@ -668,7 +686,7 @@ export const addProduct = async (product: Omit<Product, 'id'>, existingId?: stri
         ...(cleanStockBatches && cleanStockBatches.length > 0 ? { stockBatches: cleanStockBatches } : {}),
         stock: cleanStock,
         soldCount: Math.max(0, Number(product.soldCount) || 0),
-        createdAt: Number(product.createdAt) || Date.now(),
+        createdAt: createdAtMs,
         updatedAt: Date.now(),
     };
     if (resolvedCostPrice !== undefined) {
@@ -723,6 +741,9 @@ export const updateProduct = async (
         }
     } else if (sanitizedData.packSize !== undefined) {
         sanitizedData.packSize = normalizePackSize('packet', sanitizedData.packSize);
+    }
+    if (isFrozenCategory(sanitizedData.category)) {
+        sanitizedData.trackBatches = true;
     }
     if (Array.isArray(sanitizedData.stockBatches)) {
         sanitizedData.stockBatches = normalizeStockBatches(
@@ -1085,6 +1106,7 @@ export const checkoutNewBill = async (
                         consumedUnitCostByProdId.set(productId, unitCostPrice);
 
                         const hasStockBatches =
+                            isFrozenCategory(data?.category) ||
                             Boolean(data?.trackBatches) ||
                             (Array.isArray(data?.stockBatches) && data.stockBatches.length > 0);
                         const batchConsume = hasStockBatches
@@ -1299,6 +1321,7 @@ export const checkoutNewBill = async (
             offlineConsumedUnitCosts.set(productId, unitCostPrice);
             offlineUpdatedBatches.set(productId, updatedCostBatches);
             if (
+                isFrozenCategory(cachedProd.category) ||
                 Boolean(cachedProd.trackBatches) ||
                 (Array.isArray(cachedProd.stockBatches) && cachedProd.stockBatches.length > 0)
             ) {
@@ -1334,6 +1357,7 @@ export const checkoutNewBill = async (
                     offlineConsumedUnitCosts.set(productId, unitCostPrice);
                     offlineUpdatedBatches.set(productId, updatedCostBatches);
                     if (
+                        isFrozenCategory(data?.category) ||
                         Boolean(data?.trackBatches) ||
                         (Array.isArray(data?.stockBatches) && data.stockBatches.length > 0)
                     ) {
@@ -2098,6 +2122,7 @@ export const deleteBillAndRestoreStock = async (billId: string, items: BillItem[
                                 itemCostPrice
                             );
                             const hasStockBatches =
+                                isFrozenCategory(currentData?.category) ||
                                 Boolean(currentData?.trackBatches) ||
                                 (Array.isArray(currentData?.stockBatches) && currentData.stockBatches.length > 0) ||
                                 (Array.isArray(batchesUsed) && batchesUsed.length > 0);
@@ -2542,6 +2567,7 @@ export const updateBill = async (
                     );
                 }
                 const hasStockBatches =
+                    isFrozenCategory(currentData?.category) ||
                     Boolean(currentData?.trackBatches) ||
                     (Array.isArray(currentData?.stockBatches) && currentData.stockBatches.length > 0);
                 let nextStockBatches = hasStockBatches
