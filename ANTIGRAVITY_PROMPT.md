@@ -1,5 +1,7 @@
 # Antigravity Deployment & APK Build Prompt (`Buzz v1.3.8`)
 
+> **✅ STATUS: COMPLETED & VERIFIED (`2026-11-29`)** — Cloudflare `buzz-ai` v1.3.8 (with `GEMINI_API_KEY`, `BuzzNotificationHub` Durable Object, `BUZZ_EVENTS_KV`, and both crons) is deployed and verified live (`/api/health`, `/api/events/stats`, `/api/events/ws`, `/api/events/run-daily-reminders`, `/api/gemini/chat`, `/api/gemini/tts`, `/api/releases/latest`), and `Buzz-v1.3.8.apk` is published on GitHub Releases (`v1.3.8`).
+
 Copy and paste the entire prompt inside the block below directly to Antigravity after pulling/uploading this source code:
 
 ---
