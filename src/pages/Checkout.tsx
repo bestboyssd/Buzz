@@ -12,6 +12,13 @@ import { BadgeCheck, ShoppingCart, Minus, Plus, Trash2, ArrowLeft, PauseCircle, 
 import { ProfileMenu } from '../components/ProfileMenu';
 import { ProductImagePlaceholder } from '../components/ProductImagePlaceholder';
 import { getImageUrl } from '../lib/imageUtils';
+import {
+  formatStockWithUnits,
+  getExpiryStatus,
+  normalizePackSize,
+  normalizeUnitMode,
+  previewStockBatchesForSale,
+} from '../lib/batchUtils';
 
 export function Checkout() {
   const { cart, removeFromCart, addToCart, setQuantity, setPrice, totalAmount, clearCart, editingBill, reservedByOthers, setCheckoutInProgress } = useCart();
@@ -367,6 +374,7 @@ export function Checkout() {
       redirectTimerRef.current = window.setTimeout(() => {
         redirectTimerRef.current = null;
         checkoutCompletedRef.current = false;
+        isSubmittingOrSuccessRef.current = false;
         clearCart();
         setCheckoutInProgress(false);
         setIsSuccess(false);
@@ -690,7 +698,79 @@ export function Checkout() {
                                 }}
                                 className="w-14 sm:w-16 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono tabular-nums text-xs font-bold text-indigo-600 dark:text-indigo-400 placeholder:text-indigo-300 dark:placeholder:text-indigo-500/40 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 rounded-lg px-2 py-1 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none transition-all"
                               />
+                              {normalizeUnitMode(liveProd?.unitMode || item.product.unitMode, liveProd?.packSize ?? item.product.packSize) === 'packet' && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const pSize = normalizePackSize(
+                                      'packet',
+                                      liveProd?.packSize ?? item.product.packSize
+                                    );
+                                    const nextQty = Math.min(maxAvailable, item.quantity + pSize);
+                                    if (nextQty > item.quantity) {
+                                      triggerHaptic('selection');
+                                      setQuantity(item.product.id!, nextQty);
+                                    } else {
+                                      triggerHaptic('warning');
+                                    }
+                                  }}
+                                  className="ml-1 px-1.5 py-0.5 rounded-md bg-violet-500/12 text-violet-700 dark:text-violet-300 border border-violet-500/20 text-[10px] font-bold hover:bg-violet-500/20 active:scale-95 transition-all cursor-pointer shrink-0"
+                                >
+                                  +1 pkt
+                                </button>
+                              )}
                             </div>
+
+                            {(() => {
+                              const refProd = liveProd || item.product;
+                              const uMode = normalizeUnitMode(refProd.unitMode, refProd.packSize);
+                              const pSize =
+                                uMode === 'packet' ? normalizePackSize('packet', refProd.packSize) : 1;
+                              const unitSummary =
+                                uMode === 'packet'
+                                  ? formatStockWithUnits(item.quantity, uMode, pSize)
+                                  : null;
+                              const qtyLabel = unitSummary
+                                ? `${unitSummary.primary} · ${unitSummary.totalPieces} pcs`
+                                : '';
+                              const fifoPreview =
+                                refProd.trackBatches ||
+                                (Array.isArray(refProd.stockBatches) &&
+                                  refProd.stockBatches.length > 0)
+                                  ? previewStockBatchesForSale(refProd, item.quantity)
+                                  : [];
+                              const primaryLot = fifoPreview[0];
+                              const exp = primaryLot?.expiresAt
+                                ? getExpiryStatus(primaryLot.expiresAt)
+                                : null;
+
+                              if (!qtyLabel && fifoPreview.length === 0) return null;
+
+                              return (
+                                <div className="mt-1 flex items-center gap-1.5 flex-wrap text-[10px]">
+                                  {qtyLabel && (
+                                    <span className="px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-semibold font-mono">
+                                      {qtyLabel}
+                                    </span>
+                                  )}
+                                  {primaryLot && (
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded-md font-semibold border ${
+                                        exp?.hasExpiry && exp.tone === 'red'
+                                          ? 'bg-rose-500/10 text-rose-600 dark:text-rose-300 border-rose-500/25'
+                                          : exp?.hasExpiry && exp.tone === 'amber'
+                                            ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/25'
+                                            : 'bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/20'
+                                      }`}
+                                    >
+                                      Lot {primaryLot.lotNumber}
+                                      {fifoPreview.length > 1 ? ` +${fifoPreview.length - 1}` : ''}
+                                      {exp?.hasExpiry ? ` · ${exp.compactLabel}` : ''}
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })()}
                           </div>
                         </div>
 

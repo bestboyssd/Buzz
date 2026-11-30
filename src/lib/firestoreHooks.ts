@@ -6,6 +6,17 @@ import { sqliteSaveBill, sqliteSaveProduct, sqliteDeleteProduct, sqliteDeleteBil
 import { publishStockTransitionAlerts, StockTransitionInput } from './stockAlerts';
 import { publishCloudflareEvent, publishAtomicCheckoutToEdge } from './cloudflareEvents';
 import {
+    consumeStockBatchesForSale,
+    restoreStockBatchesFromSale,
+    reconcileStockBatchesOnManualEdit,
+    normalizeStockBatches,
+    normalizeUnitMode,
+    normalizePackSize,
+    type StockBatch,
+    type ProductUnitMode,
+    type BatchUsageSlice,
+} from './batchUtils';
+import {
     markProductDeletedLocal,
     unmarkProductsDeletedLocal,
     getDeletedProductIds,
@@ -34,6 +45,10 @@ export interface Product {
     costBatches?: CostBatch[];
     stock: number;
     category?: 'fresh' | 'frozen' | 'cold-drink' | string;
+    unitMode?: ProductUnitMode;
+    packSize?: number;
+    trackBatches?: boolean;
+    stockBatches?: StockBatch[];
     image?: string;
     createdAt: number;
     soldCount?: number;
@@ -46,6 +61,7 @@ export interface BillItem {
     price: number;
     costPrice?: number;
     quantity: number;
+    batchesUsed?: BatchUsageSlice[];
 }
 
 export const normalizeCostBatches = (
@@ -632,12 +648,25 @@ export const addProduct = async (product: Omit<Product, 'id'>, existingId?: stri
         product.costPrice !== undefined && product.costPrice !== null && !isNaN(Number(product.costPrice)) && Number(product.costPrice) >= 0
             ? Math.min(10000, Math.max(0, Number(product.costPrice)))
             : undefined;
-    const normalizedProduct = {
+    const cleanStock = Math.min(10000, Math.max(0, Number(product.stock) || 0));
+    const unitMode = normalizeUnitMode(product.unitMode, product.packSize);
+    const packSize = unitMode === 'packet' ? normalizePackSize('packet', product.packSize) : 1;
+    const trackBatches =
+        Boolean(product.trackBatches) ||
+        (Array.isArray(product.stockBatches) && product.stockBatches.length > 0);
+    const cleanStockBatches = trackBatches
+        ? normalizeStockBatches(product.stockBatches, cleanStock)
+        : undefined;
+    const normalizedProduct: Omit<Product, 'id'> = {
         ...product,
         name: cleanName,
         price: Math.min(10000, Math.max(0, Number(product.price) || 0)),
         ...(resolvedCostPrice !== undefined ? { costPrice: resolvedCostPrice } : {}),
-        stock: Math.min(10000, Math.max(0, Number(product.stock) || 0)),
+        unitMode,
+        packSize,
+        ...(trackBatches ? { trackBatches: true } : {}),
+        ...(cleanStockBatches && cleanStockBatches.length > 0 ? { stockBatches: cleanStockBatches } : {}),
+        stock: cleanStock,
         soldCount: Math.max(0, Number(product.soldCount) || 0),
         createdAt: Number(product.createdAt) || Date.now(),
         updatedAt: Date.now(),
@@ -684,6 +713,25 @@ export const updateProduct = async (
     }
     if (sanitizedData.price !== undefined) {
         sanitizedData.price = Math.min(10000, Math.max(0, Number(sanitizedData.price) || 0));
+    }
+    if (sanitizedData.unitMode !== undefined) {
+        sanitizedData.unitMode = normalizeUnitMode(sanitizedData.unitMode, sanitizedData.packSize);
+        if (sanitizedData.unitMode === 'packet') {
+            sanitizedData.packSize = normalizePackSize('packet', sanitizedData.packSize);
+        } else if (sanitizedData.packSize === undefined) {
+            sanitizedData.packSize = 1;
+        }
+    } else if (sanitizedData.packSize !== undefined) {
+        sanitizedData.packSize = normalizePackSize('packet', sanitizedData.packSize);
+    }
+    if (Array.isArray(sanitizedData.stockBatches)) {
+        sanitizedData.stockBatches = normalizeStockBatches(
+            sanitizedData.stockBatches,
+            sanitizedData.stock
+        );
+        if (sanitizedData.stockBatches.length > 0 && sanitizedData.trackBatches === undefined) {
+            sanitizedData.trackBatches = true;
+        }
     }
     if (Array.isArray(sanitizedData.costBatches)) {
         sanitizedData.costBatches = normalizeCostBatches(
@@ -1018,8 +1066,9 @@ export const checkoutNewBill = async (
                         }
                     }
 
-                    // All items have sufficient stock; deduct atomically, consume FIFO costBatches, and record bill
+                    // All items have sufficient stock; deduct atomically, consume FIFO costBatches & stockBatches, and record bill
                     const consumedUnitCostByProdId = new Map<string, number>();
+                    const consumedStockBatchesByProdId = new Map<string, BatchUsageSlice[]>();
                     for (const [productId, req] of aggregated.entries()) {
                         const snap = productSnaps.get(productId);
                         const data = snap.data();
@@ -1035,10 +1084,38 @@ export const checkoutNewBill = async (
                         );
                         consumedUnitCostByProdId.set(productId, unitCostPrice);
 
+                        const hasStockBatches =
+                            Boolean(data?.trackBatches) ||
+                            (Array.isArray(data?.stockBatches) && data.stockBatches.length > 0);
+                        const batchConsume = hasStockBatches
+                            ? consumeStockBatchesForSale(
+                                  {
+                                      id: productId,
+                                      stock: currentStock,
+                                      trackBatches: data?.trackBatches,
+                                      stockBatches: data?.stockBatches,
+                                      unitMode: data?.unitMode,
+                                      packSize: data?.packSize,
+                                      category: data?.category,
+                                  },
+                                  req.quantity
+                              )
+                            : { updatedStockBatches: undefined, batchesUsed: [] };
+
+                        if (batchConsume.batchesUsed.length > 0) {
+                            consumedStockBatchesByProdId.set(productId, batchConsume.batchesUsed);
+                        }
+
                         tx.update(productRef, {
                             stock: nextStock,
                             soldCount: nextSold,
                             costBatches: updatedCostBatches,
+                            ...(hasStockBatches
+                                ? {
+                                      trackBatches: true,
+                                      stockBatches: batchConsume.updatedStockBatches || [],
+                                  }
+                                : {}),
                             updatedAt: now,
                         });
 
@@ -1058,6 +1135,12 @@ export const checkoutNewBill = async (
                                 ? { costPrice: Number(data.costPrice) }
                                 : {}),
                             costBatches: updatedCostBatches,
+                            ...(hasStockBatches
+                                ? {
+                                      trackBatches: true,
+                                      stockBatches: batchConsume.updatedStockBatches || [],
+                                  }
+                                : {}),
                             stock: nextStock,
                             soldCount: nextSold,
                             createdAt: Number(data?.createdAt) || now,
@@ -1065,23 +1148,29 @@ export const checkoutNewBill = async (
                         });
                     }
 
-                    // Ensure every bill item records its exact FIFO unit buy cost (or omits costPrice if unset)
+                    // Ensure every bill item records its exact FIFO unit buy cost & FIFO lot batches consumed
                     const enrichedItems = billItems.map((it) => {
                         const fifoUnitCost = consumedUnitCostByProdId.get(it.productId);
+                        const usedBatches = consumedStockBatchesByProdId.get(it.productId);
+                        const cleaned: BillItem = { ...it };
                         if (fifoUnitCost !== undefined) {
-                            const cleaned = { ...it };
                             if (fifoUnitCost > 0) {
                                 cleaned.costPrice = fifoUnitCost;
                             } else {
                                 delete cleaned.costPrice;
                             }
-                            return cleaned;
+                        } else if (
+                            it.costPrice !== undefined &&
+                            !isNaN(Number(it.costPrice)) &&
+                            Number(it.costPrice) > 0
+                        ) {
+                            cleaned.costPrice = Number(it.costPrice);
+                        } else {
+                            delete cleaned.costPrice;
                         }
-                        if (it.costPrice !== undefined && !isNaN(Number(it.costPrice)) && Number(it.costPrice) > 0) {
-                            return { ...it, costPrice: Number(it.costPrice) };
+                        if (usedBatches && usedBatches.length > 0) {
+                            cleaned.batchesUsed = usedBatches;
                         }
-                        const cleaned = { ...it };
-                        delete cleaned.costPrice;
                         return cleaned;
                     });
                     billData.items = enrichedItems;
@@ -1133,6 +1222,7 @@ export const checkoutNewBill = async (
                         exactStock: p.stock,
                         exactSoldCount: p.soldCount,
                         exactCostBatches: p.costBatches,
+                        ...(Array.isArray(p.stockBatches) ? { exactStockBatches: p.stockBatches } : {}),
                     })),
                 })
             );
@@ -1186,6 +1276,8 @@ export const checkoutNewBill = async (
 
     const offlineConsumedUnitCosts = new Map<string, number>();
     const offlineUpdatedBatches = new Map<string, CostBatch[]>();
+    const offlineConsumedStockBatches = new Map<string, BatchUsageSlice[]>();
+    const offlineUpdatedStockBatches = new Map<string, StockBatch[]>();
 
     for (const [productId, req] of aggregated.entries()) {
         const cachedProd = localProdMap.get(productId);
@@ -1206,6 +1298,16 @@ export const checkoutNewBill = async (
             );
             offlineConsumedUnitCosts.set(productId, unitCostPrice);
             offlineUpdatedBatches.set(productId, updatedCostBatches);
+            if (
+                Boolean(cachedProd.trackBatches) ||
+                (Array.isArray(cachedProd.stockBatches) && cachedProd.stockBatches.length > 0)
+            ) {
+                const consumedStock = consumeStockBatchesForSale(cachedProd, req.quantity);
+                if (consumedStock.batchesUsed.length > 0) {
+                    offlineConsumedStockBatches.set(productId, consumedStock.batchesUsed);
+                }
+                offlineUpdatedStockBatches.set(productId, consumedStock.updatedStockBatches);
+            }
         } else {
             try {
                 const productRef = doc(db, 'products', productId);
@@ -1231,6 +1333,19 @@ export const checkoutNewBill = async (
                     );
                     offlineConsumedUnitCosts.set(productId, unitCostPrice);
                     offlineUpdatedBatches.set(productId, updatedCostBatches);
+                    if (
+                        Boolean(data?.trackBatches) ||
+                        (Array.isArray(data?.stockBatches) && data.stockBatches.length > 0)
+                    ) {
+                        const consumedStock = consumeStockBatchesForSale(
+                            { ...data, id: productId, stock: currentStock },
+                            req.quantity
+                        );
+                        if (consumedStock.batchesUsed.length > 0) {
+                            offlineConsumedStockBatches.set(productId, consumedStock.batchesUsed);
+                        }
+                        offlineUpdatedStockBatches.set(productId, consumedStock.updatedStockBatches);
+                    }
                 }
             } catch (err: any) {
                 if (err?.isInsufficientStock) throw err;
@@ -1240,16 +1355,19 @@ export const checkoutNewBill = async (
 
     const enrichedOfflineItems = billItems.map((it) => {
         const fifoCost = offlineConsumedUnitCosts.get(it.productId);
+        const usedBatches = offlineConsumedStockBatches.get(it.productId);
+        const cleaned: BillItem = { ...it };
         if (fifoCost !== undefined) {
-            const cleaned = { ...it };
             if (fifoCost > 0) {
                 cleaned.costPrice = fifoCost;
             } else {
                 delete cleaned.costPrice;
             }
-            return cleaned;
         }
-        return it;
+        if (usedBatches && usedBatches.length > 0) {
+            cleaned.batchesUsed = usedBatches;
+        }
+        return cleaned;
     });
 
     const offlineBill: Bill = {
@@ -1276,6 +1394,9 @@ export const checkoutNewBill = async (
                 soldDelta: req.quantity,
                 ...(offlineUpdatedBatches.has(req.productId)
                     ? { exactCostBatches: offlineUpdatedBatches.get(req.productId) }
+                    : {}),
+                ...(offlineUpdatedStockBatches.has(req.productId)
+                    ? { exactStockBatches: offlineUpdatedStockBatches.get(req.productId) }
                     : {}),
             })),
         })
@@ -1381,6 +1502,7 @@ export const syncOfflinePendingBills = async (): Promise<void> => {
 
                         const now = Date.now();
                         const consumedUnitCostByProdId = new Map<string, number>();
+                        const consumedStockBatchesByProdId = new Map<string, BatchUsageSlice[]>();
                         for (const [productId, req] of aggregated.entries()) {
                             const snap = productSnaps.get(productId);
                             const data = snap.data();
@@ -1396,10 +1518,38 @@ export const syncOfflinePendingBills = async (): Promise<void> => {
                             );
                             consumedUnitCostByProdId.set(productId, unitCostPrice);
 
+                            const hasStockBatches =
+                                Boolean(data?.trackBatches) ||
+                                (Array.isArray(data?.stockBatches) && data.stockBatches.length > 0);
+                            const batchConsume = hasStockBatches
+                                ? consumeStockBatchesForSale(
+                                      {
+                                          id: productId,
+                                          stock: currentStock,
+                                          trackBatches: data?.trackBatches,
+                                          stockBatches: data?.stockBatches,
+                                          unitMode: data?.unitMode,
+                                          packSize: data?.packSize,
+                                          category: data?.category,
+                                      },
+                                      req.quantity
+                                  )
+                                : { updatedStockBatches: undefined, batchesUsed: [] };
+
+                            if (batchConsume.batchesUsed.length > 0) {
+                                consumedStockBatchesByProdId.set(productId, batchConsume.batchesUsed);
+                            }
+
                             tx.update(productRef, {
                                 stock: nextStock,
                                 soldCount: nextSold,
                                 costBatches: updatedCostBatches,
+                                ...(hasStockBatches
+                                    ? {
+                                          trackBatches: true,
+                                          stockBatches: batchConsume.updatedStockBatches || [],
+                                      }
+                                    : {}),
                                 updatedAt: now,
                             });
 
@@ -1419,6 +1569,12 @@ export const syncOfflinePendingBills = async (): Promise<void> => {
                                     ? { costPrice: Number(data.costPrice) }
                                     : {}),
                                 costBatches: updatedCostBatches,
+                                ...(hasStockBatches
+                                    ? {
+                                          trackBatches: true,
+                                          stockBatches: batchConsume.updatedStockBatches || [],
+                                      }
+                                    : {}),
                                 stock: nextStock,
                                 soldCount: nextSold,
                                 createdAt: Number(data?.createdAt) || now,
@@ -1428,16 +1584,19 @@ export const syncOfflinePendingBills = async (): Promise<void> => {
 
                         const syncedItems = billItems.map((it) => {
                             const fifoCost = consumedUnitCostByProdId.get(it.productId);
+                            const usedBatches = consumedStockBatchesByProdId.get(it.productId);
+                            const cleaned: BillItem = { ...it };
                             if (fifoCost !== undefined) {
-                                const cleaned = { ...it };
                                 if (fifoCost > 0) {
                                     cleaned.costPrice = fifoCost;
                                 } else {
                                     delete cleaned.costPrice;
                                 }
-                                return cleaned;
                             }
-                            return it;
+                            if (usedBatches && usedBatches.length > 0) {
+                                cleaned.batchesUsed = usedBatches;
+                            }
+                            return cleaned;
                         });
                         syncedItemsForBill = syncedItems;
 
@@ -1793,7 +1952,14 @@ export const deleteBillAndRestoreStock = async (billId: string, items: BillItem[
         if (items && Array.isArray(items) && items.length > 0) {
             const aggregated = new Map<
                 string,
-                { productId: string; name: string; price: number; quantity: number; costPrice?: number }
+                {
+                    productId: string;
+                    name: string;
+                    price: number;
+                    quantity: number;
+                    costPrice?: number;
+                    batchesUsed?: BatchUsageSlice[];
+                }
             >();
             for (const item of items) {
                 if (!item || !item.productId) continue;
@@ -1804,6 +1970,7 @@ export const deleteBillAndRestoreStock = async (billId: string, items: BillItem[
                     item.costPrice !== undefined && !isNaN(Number(item.costPrice)) && Number(item.costPrice) > 0
                         ? Number(item.costPrice)
                         : undefined;
+                const usedBatches = Array.isArray(item.batchesUsed) ? item.batchesUsed : [];
                 const n = item.name || 'Restored Product';
                 if (aggregated.has(pid)) {
                     const existing = aggregated.get(pid)!;
@@ -1811,8 +1978,18 @@ export const deleteBillAndRestoreStock = async (billId: string, items: BillItem[
                     if (existing.costPrice === undefined && cp !== undefined) {
                         existing.costPrice = cp;
                     }
+                    if (usedBatches.length > 0) {
+                        existing.batchesUsed = [...(existing.batchesUsed || []), ...usedBatches];
+                    }
                 } else {
-                    aggregated.set(pid, { productId: pid, name: n, price: p, quantity: q, costPrice: cp });
+                    aggregated.set(pid, {
+                        productId: pid,
+                        name: n,
+                        price: p,
+                        quantity: q,
+                        costPrice: cp,
+                        ...(usedBatches.length > 0 ? { batchesUsed: usedBatches } : {}),
+                    });
                 }
             }
 
@@ -1832,7 +2009,7 @@ export const deleteBillAndRestoreStock = async (billId: string, items: BillItem[
 
             const deletedIds = getDeletedProductIds();
             const deletedNames = getDeletedProductNames();
-            for (const { productId, name, price, quantity, costPrice: itemCostPrice } of aggregated.values()) {
+            for (const { productId, name, price, quantity, costPrice: itemCostPrice, batchesUsed } of aggregated.values()) {
                 if (deletedIds.has(productId) || (name && deletedNames.has(String(name).toLowerCase().trim()))) continue;
                 const productRef = doc(db, 'products', productId);
                 try {
@@ -1861,11 +2038,25 @@ export const deleteBillAndRestoreStock = async (billId: string, items: BillItem[
                                         quantity,
                                         itemCostPrice
                                     );
+                                    const hasStockBatches =
+                                        Boolean(currentData?.trackBatches) ||
+                                        (Array.isArray(currentData?.stockBatches) && currentData.stockBatches.length > 0) ||
+                                        (Array.isArray(batchesUsed) && batchesUsed.length > 0);
+                                    const restoredStockBatches = hasStockBatches
+                                        ? restoreStockBatchesFromSale(
+                                              { ...currentData, id: productId, stock: currentStock },
+                                              quantity,
+                                              batchesUsed
+                                          )
+                                        : undefined;
                                     const updatedProduct: Product = {
                                         ...currentData,
                                         name: currentData.name || name,
                                         price: Number(currentData.price ?? price),
                                         costBatches: restoredBatches,
+                                        ...(restoredStockBatches
+                                            ? { trackBatches: true, stockBatches: restoredStockBatches }
+                                            : {}),
                                         stock: currentStock + quantity,
                                         soldCount: Math.max(0, currentSoldCount - quantity),
                                         updatedAt: Date.now(),
@@ -1906,11 +2097,25 @@ export const deleteBillAndRestoreStock = async (billId: string, items: BillItem[
                                 quantity,
                                 itemCostPrice
                             );
+                            const hasStockBatches =
+                                Boolean(currentData?.trackBatches) ||
+                                (Array.isArray(currentData?.stockBatches) && currentData.stockBatches.length > 0) ||
+                                (Array.isArray(batchesUsed) && batchesUsed.length > 0);
+                            const restoredStockBatches = hasStockBatches
+                                ? restoreStockBatchesFromSale(
+                                      { ...currentData, id: productId, stock: currentStock },
+                                      quantity,
+                                      batchesUsed
+                                  )
+                                : undefined;
                             const updatedProduct: Product = {
                                 ...currentData,
                                 name: currentData.name || name,
                                 price: Number(currentData.price ?? price),
                                 costBatches: restoredBatches,
+                                ...(restoredStockBatches
+                                    ? { trackBatches: true, stockBatches: restoredStockBatches }
+                                    : {}),
                                 stock: currentStock + quantity,
                                 soldCount: Math.max(0, currentSoldCount - quantity),
                                 updatedAt: Date.now(),
@@ -1932,6 +2137,9 @@ export const deleteBillAndRestoreStock = async (billId: string, items: BillItem[
                                         exactStock: restoredProduct.stock,
                                         exactSoldCount: restoredProduct.soldCount,
                                         exactCostBatches: restoredBatchesForSave,
+                                        ...(Array.isArray(restoredProduct.stockBatches)
+                                            ? { exactStockBatches: restoredProduct.stockBatches }
+                                            : {}),
                                     },
                                 ],
                             })
@@ -2333,11 +2541,31 @@ export const updateBill = async (
                         diffs.oldCostPrice
                     );
                 }
+                const hasStockBatches =
+                    Boolean(currentData?.trackBatches) ||
+                    (Array.isArray(currentData?.stockBatches) && currentData.stockBatches.length > 0);
+                let nextStockBatches = hasStockBatches
+                    ? normalizeStockBatches(currentData?.stockBatches, currentStock)
+                    : undefined;
+                if (hasStockBatches) {
+                    if (diffs.stockDiff < 0) {
+                        nextStockBatches = consumeStockBatchesForSale(
+                            { ...currentData, id: productId, stock: currentStock },
+                            Math.abs(diffs.stockDiff)
+                        ).updatedStockBatches;
+                    } else if (diffs.stockDiff > 0) {
+                        nextStockBatches = restoreStockBatchesFromSale(
+                            { ...currentData, id: productId, stock: currentStock },
+                            diffs.stockDiff
+                        );
+                    }
+                }
                 const updatedProduct: Product = {
                     ...currentData,
                     name: currentData?.name || diffs.name,
                     price: Number(currentData?.price ?? diffs.price) || 0,
                     costBatches: nextBatches,
+                    ...(nextStockBatches ? { trackBatches: true, stockBatches: nextStockBatches } : {}),
                     stock: Math.max(0, currentStock + diffs.stockDiff),
                     soldCount: Math.max(0, currentSold + diffs.soldCountDiff),
                     createdAt: Number(currentData?.createdAt) || now,
@@ -2346,6 +2574,19 @@ export const updateBill = async (
                 saveLocalCostBatchesEntry(productId, updatedProduct.name, nextBatches);
                 setDoc(productRef, updatedProduct).catch(() => {});
                 sqliteSaveProduct({ ...updatedProduct, id: productId }).catch(() => {});
+                window.dispatchEvent(
+                    new CustomEvent('offlineStockAdjust', {
+                        detail: [
+                            {
+                                productId,
+                                exactStock: updatedProduct.stock,
+                                exactSoldCount: updatedProduct.soldCount,
+                                exactCostBatches: nextBatches,
+                                ...(nextStockBatches ? { exactStockBatches: nextStockBatches } : {}),
+                            },
+                        ],
+                    })
+                );
             }
         } catch (prodErr) {
             console.warn(`Could not adjust stock for product ${productId} during bill edit:`, prodErr);

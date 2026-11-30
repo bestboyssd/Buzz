@@ -91,6 +91,9 @@ export function OtherCosts() {
             try {
                 localStorage.setItem('local_other_costs_fallback', JSON.stringify(list));
             } catch {}
+            import('../lib/cloudflareEvents').then(({ scheduleStoreSnapshotSyncToEdge }) => {
+                scheduleStoreSnapshotSyncToEdge({ otherCosts: list });
+            }).catch(() => {});
             setLoading(false);
         }, (error) => {
             handleFirestoreError(error, OperationType.LIST, 'other_costs');

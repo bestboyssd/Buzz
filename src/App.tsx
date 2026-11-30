@@ -40,6 +40,7 @@ import {
   pullCloudflareEvents,
   startCloudflareEventStream,
   getUnifiedEventCursor,
+  shouldDisplayInAppBroadcast,
 } from "./lib/cloudflareEvents";
 import { triggerHaptic } from "./lib/haptics";
 import {
@@ -72,6 +73,7 @@ import {
   isPerformanceModeEnabled,
   markNativeAlertHandled,
   syncNativeNotificationContext,
+  wasNativeAlertHandled,
 } from "./lib/utils";
 
 const formatDateToDMY = (timestamp: number | string | Date) => {
@@ -525,6 +527,11 @@ function AppContent() {
       10
     );
 
+    const deviceId = getDeviceId();
+    const userIsAdmin = Boolean(isRealAdmin || isAdmin);
+    const getLatestDismissedTs = () =>
+      parseInt(localStorage.getItem(getDismissedBroadcastKey(currentUid)) || "0", 10);
+
     const broadcastDocRef = doc(db, "settings", "admin_broadcast_notification");
     const unsubBroadcast = onSnapshot(
       broadcastDocRef,
@@ -535,62 +542,90 @@ function AppContent() {
         }
         const data = docSnap.data();
         const ts = Number(data?.timestamp) || 0;
-        if (!ts || ts <= Date.now() - 86400000) {
+        const dismissedTs = getLatestDismissedTs();
+        if (
+          !shouldDisplayInAppBroadcast(data, {
+            uid: currentUid,
+            deviceId,
+            isAdmin,
+            isRealAdmin,
+            dismissedTs,
+          })
+        ) {
           setBroadcastNotification(null);
-          return;
-        }
-        // Do not notify the admin who sent it
-        if (data?.senderUid === currentUid) {
-          setBroadcastNotification(null);
-          return;
-        }
-        // Check audience targeting
-        const target = data?.targetAudience || "all";
-        const userIsAdmin = Boolean(isRealAdmin || isAdmin);
-        if (target === "admins" && !userIsAdmin) {
-          setBroadcastNotification(null);
-          return;
-        }
-        if (target === "users" && userIsAdmin) {
-          setBroadcastNotification(null);
-          return;
-        }
-        // Check if already acknowledged
-        if (Array.isArray(data?.acknowledgedBy) && data.acknowledgedBy.includes(currentUid)) {
-          setBroadcastNotification(null);
-          markNativeAlertHandled("broadcast", `admin_broadcast_${ts}`, ts);
-          return;
-        }
-        const dismissedTs = parseInt(
-          localStorage.getItem(getDismissedBroadcastKey(currentUid)) || "0",
-          10
-        );
-        if (ts <= dismissedTs) {
-          setBroadcastNotification(null);
-          markNativeAlertHandled("broadcast", `admin_broadcast_${ts}`, ts);
+          const ackDevices = Array.isArray(data?.acknowledgedDevices) ? data.acknowledgedDevices : [];
+          const ackUids = Array.isArray(data?.acknowledgedBy) ? data.acknowledgedBy : [];
+          const isLegacyAck = !data?.senderDeviceId && ackUids.includes(currentUid);
+          if (ts > 0 && (ts <= dismissedTs || (deviceId && ackDevices.includes(deviceId)) || isLegacyAck)) {
+            markNativeAlertHandled("broadcast", `admin_broadcast_${ts}`, ts);
+          }
           return;
         }
 
-        // Keep in-app announcement modal synced; OS push notification comes solely from Cloudflare Server Hub
+        // Keep in-app announcement modal synced; if Cloudflare WebSocket slept past it, trigger catch-up pull too
         setBroadcastNotification(data);
+        if (!wasNativeAlertHandled("broadcast", `admin_broadcast_${ts}`, ts)) {
+          pullCloudflareEvents(currentUid, userIsAdmin, {
+            isRealAdmin: Boolean(isRealAdmin),
+            email: user?.email || "",
+          }).catch(() => {});
+        }
       },
       (err) => {
         console.warn("Broadcast notification listener error bypassed", err);
       }
     );
 
-    return () => unsubBroadcast();
-  }, [user?.uid, isAdmin, isRealAdmin]);
+    const handleCloudflareBroadcast = (event: Event) => {
+      const ev = (event as CustomEvent)?.detail;
+      if (!ev) return;
+      const ts = Number(ev.timestamp || ev.cursor) || 0;
+      const normalizedModal = {
+        id: ev.id || `broadcast_${ts}`,
+        title: String(ev.title || "Admin Announcement").replace(/^🔔\s*/, "").trim() || "Admin Announcement",
+        message: String(ev.body || ""),
+        targetAudience: ev.targetAudience || "all",
+        senderUid: ev.sourceUid || "",
+        senderDeviceId: ev.sourceDeviceId || "",
+        senderName: ev.sourceName || "Admin",
+        senderEmail: ev.sourceEmail || "",
+        timestamp: ts,
+      };
+      if (
+        !shouldDisplayInAppBroadcast(normalizedModal, {
+          uid: currentUid,
+          deviceId,
+          isAdmin,
+          isRealAdmin,
+          dismissedTs: getLatestDismissedTs(),
+        })
+      ) {
+        return;
+      }
+      setBroadcastNotification((prev: any) => {
+        if (prev && Number(prev.timestamp || 0) >= ts) return prev;
+        return normalizedModal;
+      });
+    };
+
+    window.addEventListener("buzzBroadcastEvent", handleCloudflareBroadcast);
+    return () => {
+      unsubBroadcast();
+      window.removeEventListener("buzzBroadcastEvent", handleCloudflareBroadcast);
+    };
+  }, [user?.uid, user?.email, isAdmin, isRealAdmin]);
 
   const handleDismissBroadcastNotification = (notifObj: any) => {
     const ts = Number(notifObj?.timestamp) || Date.now();
+    const deviceId = getDeviceId();
     setDismissedBroadcastTime(ts);
     setBroadcastNotification(null);
+    markNativeAlertHandled("broadcast", `admin_broadcast_${ts}`, ts);
     if (user?.uid) {
       localStorage.setItem(getDismissedBroadcastKey(user.uid), ts.toString());
       setDoc(
         doc(db, "settings", "admin_broadcast_notification"),
-        { acknowledgedBy: arrayUnion(user.uid) },
+        { acknowledgedDevices: arrayUnion(deviceId) },
         { merge: true }
       ).catch(() => {});
     }
@@ -822,7 +857,7 @@ function AppContent() {
   // Authoritative 24/7 Cloudflare Durable Object Notification Hub:
   // Real-time WebSocket push (<30ms) + instant offline-to-online reconnect catch-up (SINGLE delivery channel)
   useEffect(() => {
-    if (!user?.uid) return;
+    if (loading || !user?.uid) return;
     const userIsAdmin = Boolean(isAdmin || isRealAdmin);
     const clientOptions = {
       isRealAdmin: Boolean(isRealAdmin),
@@ -846,7 +881,7 @@ function AppContent() {
       window.removeEventListener("appResumed", handleEdgeCatchUp);
       document.removeEventListener("visibilitychange", handleEdgeCatchUp);
     };
-  }, [user?.uid, user?.email, isAdmin, isRealAdmin]);
+  }, [loading, user?.uid, user?.email, isAdmin, isRealAdmin]);
 
   // Web/PWA Service Worker Context Sync (for background pull from Cloudflare Server Hub only)
   useEffect(() => {

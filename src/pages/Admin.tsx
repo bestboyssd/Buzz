@@ -944,6 +944,27 @@ export function Admin() {
         stock: product.stock,
         name: product.name,
       });
+      if (nextCostPrice > 0) {
+        publishCloudflareEvent({
+          id: `buy_cost_set_${product.id}_${Date.now()}`,
+          kind: "buy_cost_set",
+          severity: "normal",
+          title: `💰 Buy Price Updated: ${product.name}`,
+          body: fifoMeta.hasLockedLegacyStock
+            ? `New buy price ₹${formatPrice(parsed)}/unit saved (${fifoMeta.lockedLegacyUnits} current units stay at ₹${formatPrice(fifoMeta.activeUnitCost)} first).`
+            : `Buy price set to ₹${formatPrice(parsed)}/unit (Selling MRP: ₹${formatPrice(product.price)}).`,
+          canonicalKey: `buy_cost_set_${product.id}_${Date.now()}`,
+          targetAudience: "admins",
+          realAdminsOnly: true,
+          excludeOriginator: true,
+          productId: product.id,
+          productName: product.name,
+          sourceUid: user?.uid || "",
+          sourceEmail: user?.email || "",
+          sourceDeviceId: getDeviceId(),
+          timestamp: Date.now(),
+        }).catch(() => {});
+      }
       if (user) {
         const logDesc = fifoMeta.hasLockedLegacyStock
           ? `Updated buy price for "${product.name}" to ₹${formatPrice(parsed)}/unit (FIFO: ${fifoMeta.lockedLegacyUnits} current stock units locked at ₹${formatPrice(fifoMeta.activeUnitCost)}/unit first, then ₹${formatPrice(fifoMeta.nextUnitCost)}/unit after)`
@@ -1060,21 +1081,33 @@ export function Admin() {
           : broadcastTarget === "users"
           ? "Normal Users"
           : "All Accounts";
+      const senderDeviceId = getDeviceId();
+      const senderName = user.displayName || "Admin";
       const payload = {
         id: `broadcast_${ts}`,
         title: broadcastTitle.trim() || "Admin Announcement",
         message: trimmedMessage,
         targetAudience: broadcastTarget,
         senderUid: user.uid,
-        senderName: user.displayName || "Admin",
+        senderDeviceId,
+        senderName,
         senderEmail: user.email || "",
         timestamp: ts,
-        acknowledgedBy: [user.uid],
+        acknowledgedBy: [],
+        acknowledgedDevices: [],
       };
 
-      await setDoc(doc(db, "settings", "admin_broadcast_notification"), payload);
+      // Dispatch Cloudflare Hub push and Firestore doc write in parallel so slow/offline Firestore
+      // never stalls real-time WebSocket/background push delivery across devices.
+      const firestoreWritePromise = Promise.race([
+        setDoc(doc(db, "settings", "admin_broadcast_notification"), payload).then(() => true),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 4500)),
+      ]).catch((err) => {
+        console.warn("Firestore broadcast write failed/deferred:", err);
+        return false;
+      });
 
-      publishCloudflareEvent({
+      const cloudflareWritePromise = publishCloudflareEvent({
         id: payload.id,
         kind: "broadcast",
         severity: "normal",
@@ -1088,24 +1121,41 @@ export function Admin() {
         excludeOriginator: true,
         sourceUid: user.uid,
         sourceEmail: user.email || "",
-        sourceDeviceId: getDeviceId(),
+        sourceName: senderName,
+        sourceDeviceId: senderDeviceId,
         timestamp: ts,
-      }).catch(() => {});
+      }).catch(() => false);
+
+      const [firestoreOk, cfOk] = await Promise.all([
+        firestoreWritePromise,
+        cloudflareWritePromise,
+      ]);
+
+      const isOfflineNow = typeof navigator !== "undefined" && !navigator.onLine;
+      if (!cfOk && !firestoreOk) {
+        throw new Error(
+          isOfflineNow
+            ? "You appear to be offline. Queued to broadcast automatically when internet reconnects."
+            : "Broadcast delivery timed out. Please check your connection and try again."
+        );
+      }
 
       logActivity(
         "admin_broadcast",
         `Sent broadcast notification to ${targetLabel}: "${payload.title} — ${trimmedMessage}"`,
         user.uid,
-        user.displayName || "Admin",
+        senderName,
         user.email || ""
       ).catch(() => {});
 
       setShowBroadcastModal(false);
       setBroadcastTitle("");
       setBroadcastMessage("");
-      setActionSuccessTitle("Notification Sent");
+      setActionSuccessTitle(cfOk ? "Notification Sent" : "Queued for Delivery");
       setActionSuccessMessage(
-        `Your notification "${payload.title}" was broadcast in real time to ${targetLabel}.`
+        cfOk
+          ? `Your notification "${payload.title}" was broadcast in real time to ${targetLabel}.`
+          : `Saved offline — "${payload.title}" will broadcast to ${targetLabel} automatically once online.`
       );
     } catch (err: any) {
       console.error("Failed to send broadcast notification:", err);

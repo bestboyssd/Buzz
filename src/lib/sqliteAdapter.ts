@@ -72,6 +72,7 @@ export async function initSQLiteCache(): Promise<void> {
             image TEXT,
             createdAt INTEGER,
             soldCount INTEGER,
+            metaJson TEXT,
             syncedAt INTEGER
           );
           CREATE TABLE IF NOT EXISTS bills (
@@ -92,6 +93,7 @@ export async function initSQLiteCache(): Promise<void> {
         await dbInstance.execute(createSchemaQuery);
         // Safe non-destructive migration for existing Android installs
         const udharCols = [
+          "ALTER TABLE products ADD COLUMN metaJson TEXT;",
           "ALTER TABLE bills ADD COLUMN isUdhar INTEGER DEFAULT 0;",
           "ALTER TABLE bills ADD COLUMN customerName TEXT;",
           "ALTER TABLE bills ADD COLUMN customerPhone TEXT;",
@@ -133,9 +135,47 @@ export async function initSQLiteCache(): Promise<void> {
 
 const savedProductSignatures = new Map<string, string>();
 
+function serializeProductMeta(p: Product): string {
+  try {
+    const payload: Record<string, any> = {};
+    if (p.unitMode) payload.unitMode = p.unitMode;
+    if (p.packSize !== undefined && Number(p.packSize) > 1) payload.packSize = Number(p.packSize);
+    if (p.trackBatches) payload.trackBatches = true;
+    if (Array.isArray(p.stockBatches) && p.stockBatches.length > 0) payload.stockBatches = p.stockBatches;
+    if (p.costPrice !== undefined && !isNaN(Number(p.costPrice))) payload.costPrice = Number(p.costPrice);
+    if (Array.isArray(p.costBatches) && p.costBatches.length > 0) payload.costBatches = p.costBatches;
+    return JSON.stringify(payload);
+  } catch {
+    return "{}";
+  }
+}
+
+function hydrateProductRow(row: any): Product {
+  if (!row || typeof row !== "object") return row;
+  const copy: any = { ...row };
+  if (typeof row.metaJson === "string" && row.metaJson.trim()) {
+    try {
+      const meta = JSON.parse(row.metaJson);
+      if (meta && typeof meta === "object") {
+        if (meta.unitMode !== undefined) copy.unitMode = meta.unitMode;
+        if (meta.packSize !== undefined) copy.packSize = Number(meta.packSize);
+        if (meta.trackBatches !== undefined) copy.trackBatches = Boolean(meta.trackBatches);
+        if (Array.isArray(meta.stockBatches)) copy.stockBatches = meta.stockBatches;
+        if (meta.costPrice !== undefined) copy.costPrice = Number(meta.costPrice);
+        if (Array.isArray(meta.costBatches)) copy.costBatches = meta.costBatches;
+      }
+    } catch {}
+  }
+  delete copy.metaJson;
+  return copy as Product;
+}
+
 function computeProductSignature(p: Product): string {
   const imgLen = typeof p.image === "string" ? p.image.length : p.image ? 1 : 0;
-  return `${p.id}|${p.name || ""}|${Number(p.price) || 0}|${Number(p.stock) || 0}|${p.category || ""}|${Number(p.soldCount) || 0}|${Number(p.updatedAt || p.createdAt) || 0}|${imgLen}`;
+  const batchSig = Array.isArray(p.stockBatches)
+    ? p.stockBatches.map((b) => `${b.id}:${b.lotNumber}:${b.remainingQty}:${b.expiresAt || 0}`).join(",")
+    : "";
+  return `${p.id}|${p.name || ""}|${Number(p.price) || 0}|${Number(p.stock) || 0}|${p.category || ""}|${Number(p.soldCount) || 0}|${p.unitMode || "piece"}|${Number(p.packSize) || 1}|${p.trackBatches ? 1 : 0}|${batchSig}|${Number(p.updatedAt || p.createdAt) || 0}|${imgLen}`;
 }
 
 /**
@@ -245,7 +285,7 @@ export async function sqliteSaveProducts(products: Product[]): Promise<void> {
         if (!p.id) continue;
         const img = typeof p.image === "string" ? p.image : "";
         set.push({
-          statement: `INSERT OR REPLACE INTO products (id, name, price, stock, category, image, createdAt, soldCount, syncedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+          statement: `INSERT OR REPLACE INTO products (id, name, price, stock, category, image, createdAt, soldCount, metaJson, syncedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
           values: [
             p.id,
             p.name || "",
@@ -255,6 +295,7 @@ export async function sqliteSaveProducts(products: Product[]): Promise<void> {
             img,
             Number(p.createdAt) || Date.now(),
             Number(p.soldCount) || 0,
+            serializeProductMeta(p),
             Date.now(),
           ],
         });
@@ -298,7 +339,9 @@ export async function sqliteSaveProduct(product: Product): Promise<void> {
             `SELECT * FROM products WHERE id = ? LIMIT 1;`,
             [product.id]
           );
-          const existingRow = existingRes.values?.[0] as Product | undefined;
+          const existingRow = existingRes.values?.[0]
+            ? hydrateProductRow(existingRes.values[0])
+            : undefined;
           if (existingRow) {
             mergedProduct = { ...existingRow, ...product };
           }
@@ -325,7 +368,7 @@ export async function sqliteSaveProduct(product: Product): Promise<void> {
 
     if (Capacitor.isNativePlatform() && dbInstance) {
       const img = typeof mergedProduct.image === "string" ? mergedProduct.image : "";
-      const query = `INSERT OR REPLACE INTO products (id, name, price, stock, category, image, createdAt, soldCount, syncedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`;
+      const query = `INSERT OR REPLACE INTO products (id, name, price, stock, category, image, createdAt, soldCount, metaJson, syncedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`;
       await dbInstance.run(query, [
         mergedProduct.id,
         mergedProduct.name || "",
@@ -335,6 +378,7 @@ export async function sqliteSaveProduct(product: Product): Promise<void> {
         img,
         Number(mergedProduct.createdAt) || Date.now(),
         Number(mergedProduct.soldCount) || 0,
+        serializeProductMeta(mergedProduct),
         Date.now(),
       ]);
     } else {
@@ -375,7 +419,7 @@ export async function sqliteGetProducts(): Promise<Product[]> {
     if (Capacitor.isNativePlatform() && dbInstance) {
       const res = await dbInstance.query(`SELECT * FROM products ORDER BY soldCount DESC, createdAt DESC;`);
       if (res.values && res.values.length > 0) {
-        return res.values as Product[];
+        return res.values.map(hydrateProductRow);
       }
     } else {
       const items = await webDb.products.toArray();

@@ -4904,21 +4904,31 @@ async function executeFastAudioTranscription(
       ? `\n7. STORE PRODUCT VOCABULARY (prefer these exact spellings if mentioned): ${cleanHints.join(", ")}.`
       : "";
 
-  const transcribePrompt = `Transcribe this spoken audio clip accurately for a retail store voice assistant in West Bengal, India.
-STRICT LANGUAGE & SCRIPT RULES (MANDATORY):
-1. ALLOWED LANGUAGES ONLY: English, Bengali (বাংলা), and Hindi (हिन्दी) — including natural mixed Bengali+English ("Banglish") and Hindi+English ("Hinglish") code-switching (e.g., "ghop ghop এর 10 টা stock add করো", "আজকে sales কত হয়েছে", "आज की sale कितनी हुई").
-2. ALLOWED SCRIPTS ONLY: Latin (English), Bengali (বাংলা), and Devanagari (हिन्दी).
+  const transcribePrompt = `Transcribe this spoken audio clip verbatim for a retail store voice assistant in West Bengal, India.
+STRICT LANGUAGE & NATIVE SCRIPT RULES (MANDATORY):
+1. ALLOWED LANGUAGES ONLY: Bengali (বাংলা), English, and Hindi (हिन्दी).
+2. MANDATORY SCRIPT MATCHING RULE (CRITICAL):
+   - EVERY Bengali word, verb, pronoun, particle, or sentence MUST be written strictly in Bengali script (বাংলা লিপি) — NEVER transliterate or spell Bengali words in English/Latin letters (NEVER output forms like "ajke koto bikri hoyeche", "doi er stock add koro", "amake dekhao" — ALWAYS output "আজকে কত বিক্রি হয়েছে", "দই এর stock add করো", "আমাকে দেখাও").
+   - EVERY Hindi word MUST be written strictly in Devanagari script (हिन्दी / देवनागरी) — NEVER transliterate Hindi into English/Latin letters.
+   - Use English alphabet (Latin letters) ONLY for genuine English words or English product names spoken in English (like "stock", "price", "bill", "add", "delete", "frozen"). If the speaker mixes Bengali and English in one sentence, write the English words in English and ALL Bengali words/suffixes in Bengali script (বাংলা).
 3. ABSOLUTELY FORBIDDEN LANGUAGES & SCRIPTS: NEVER transcribe this audio as Punjabi (Gurmukhi ਪੰਜਾਬੀ or Shahmukhi/Urdu پنجابی), Gujarati, Marathi, Odia, Tamil, Telugu, Kannada, Malayalam, Arabic, or any other language/script.
-4. DISAMBIGUATION RULE: Short or noisy Bengali speech can sometimes sound superficially similar to Punjabi or Urdu — NEVER output Punjabi or Urdu. If speech is ambiguous between Bengali and Punjabi/Urdu/other Indic languages, ALWAYS interpret and transcribe it as Bengali (বাংলা) or Hindi (हिन्दी).
+4. DISAMBIGUATION RULE: Short or noisy Bengali speech can sometimes sound superficially similar to Punjabi or Urdu — NEVER output Punjabi or Urdu. NEVER translate Bengali speech into English — preserve spoken Bengali verbatim in Bengali script (বাংলা).
 5. UNPATCHY / PAUSED SPEECH: The speaker may pause, hesitate, repeat a word, or speak in broken/patchy segments across the recording. Listen to the entire audio clip from start to finish and stitch all spoken fragments together into one smooth, complete, coherent sentence without cutting off after a pause.
 6. Convert spoken numbers (e.g., এক, দুই, পাঁচ, দশ, কুড়ি, পঞ্চাশ, একশো, एक, दो, दस, ten, twenty) into standard ASCII digits (0-9, e.g. 1, 2, 5, 10, 20, 50, 100).${vocabSuffix}
 Output ONLY the final transcription text with no quotes or commentary.`;
 
-  const correctiveRetryPrompt = `CORRECTION REQUIRED: The previous transcription used a forbidden script (such as Punjabi Gurmukhi/Shahmukhi or Urdu).
-This speaker ONLY speaks English, Bengali (বাংলা), or Hindi (हिन्दी) — NEVER Punjabi.
-Re-listen carefully to the entire audio clip and transcribe it STRICTLY using ONLY Bengali script (বাংলা), Hindi Devanagari script (हिन्दी), or English Latin script.
-NEVER output Gurmukhi (ਪੰਜਾਬੀ), Urdu/Arabic, or any other script. Convert spoken numbers to digits (0-9).${vocabSuffix}
+  const correctiveRetryPrompt = `CORRECTION REQUIRED: The previous transcription used a forbidden script or romanized Bengali/Hindi in English letters.
+This speaker ONLY speaks Bengali (বাংলা), English, or Hindi (हिन्दी) — NEVER Punjabi.
+Re-listen carefully to the entire audio clip and write spoken Bengali STRICTLY in Bengali script (বাংলা লিপি), spoken Hindi strictly in Devanagari (हिन्दी), and English alphabet ONLY for genuine English words.
+NEVER transliterate Bengali/Hindi into Latin letters, and NEVER output Gurmukhi (ਪੰਜਾਬੀ), Urdu/Arabic, or any other script. Convert spoken numbers to digits (0-9).${vocabSuffix}
 Output ONLY the final transcription text with no quotes or commentary.`;
+
+  const romanizedIndicRe =
+    /(?:^|[^a-zA-Z])(a?ajke|koto|hoyeche|hoyechhe|hobe|holo|korbo|korchi|korchhi|koro|korte|korun|achhe|ache|thakbe|lagbe|dilam|diye|theke|jonyo|jonno|amake|amar|tomar|apnar|keno|kivabe|kothay|ekta|duto|tinte|panchta|doshta|taka|poisa|bikri|kena|khata|hisab|dekhao|dekhan|bolun|sheta|ebong|kitna|kitne|batao|dikhao|karna|karo|paisa|rupaye)(?:[^a-zA-Z]|$)/i;
+  const needsNativeScriptRetry = (candidate: string) =>
+    Boolean(candidate) &&
+    !/[\u0980-\u09FF\u0900-\u097F]/.test(candidate) &&
+    romanizedIndicRe.test(candidate);
 
   const buildContents = (promptText: string) => [
     {
@@ -4966,6 +4976,9 @@ Output ONLY the final transcription text with no quotes or commentary.`;
     }
     if (hasDisallowedTranscriptScript(text)) {
       throw new Error(`Disallowed script detected from ${model}`);
+    }
+    if (promptText !== correctiveRetryPrompt && needsNativeScriptRetry(text)) {
+      throw new Error(`Romanized indic output detected from ${model}`);
     }
     return text;
   };

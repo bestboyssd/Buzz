@@ -97,28 +97,41 @@ public class BuzzNotificationWorker extends Worker {
             String cleanEmail = userEmail != null ? userEmail.trim().toLowerCase(Locale.US) : "";
             String cleanDeviceId = deviceId != null ? deviceId.trim() : "";
             String prevUid = prefs.getString("current_uid", "");
+            boolean prevAdmin = prefs.getBoolean("is_admin", false);
+            boolean prevRealAdmin = prefs.getBoolean("is_real_admin", false);
             long now = System.currentTimeMillis();
+            boolean signedOut = cleanUid.isEmpty();
+            boolean effectiveAdmin = !signedOut && isAdmin;
+            boolean effectiveRealAdmin = !signedOut && isRealAdmin;
             boolean accountSwitched = !cleanUid.isEmpty() && !cleanUid.equals(prevUid);
+            boolean switchedBetweenAccounts = accountSwitched && !prevUid.isEmpty();
+            boolean roleChanged = (prevAdmin != effectiveAdmin) || (prevRealAdmin != effectiveRealAdmin);
+            long existingCursor = prefs.getLong("last_cf_cursor", 0L);
             SharedPreferences.Editor editor = prefs.edit()
-                    .putBoolean("auth_context_known", true)
+                    .putBoolean("auth_context_known", !signedOut)
                     .putString("current_uid", cleanUid)
-                    .putString("current_email", cleanEmail)
-                    .putBoolean("is_admin", isAdmin)
-                    .putBoolean("is_real_admin", isRealAdmin)
+                    .putString("current_email", signedOut ? "" : cleanEmail)
+                    .putBoolean("is_admin", effectiveAdmin)
+                    .putBoolean("is_real_admin", effectiveRealAdmin)
                     .putString("device_id", cleanDeviceId);
-            if (accountSwitched) {
-                editor.putLong("last_broadcast_ts", Math.max(prefs.getLong("last_broadcast_ts", 0L), now))
-                        .putLong("last_security_ts", Math.max(prefs.getLong("last_security_ts", 0L), now))
+            if (signedOut) {
+                editor.putLong("last_cf_cursor", 0L)
+                        .putBoolean("worker_initialized_v2", false);
+                existingCursor = 0L;
+            } else if (switchedBetweenAccounts || roleChanged) {
+                editor.putLong("last_security_ts", Math.max(prefs.getLong("last_security_ts", 0L), now))
                         .putLong("last_stock_ts", Math.max(prefs.getLong("last_stock_ts", 0L), now))
-                        .putLong("last_conflict_ts", Math.max(prefs.getLong("last_conflict_ts", 0L), now))
-                        .putLong("last_cf_cursor", 0L);
+                        .putLong("last_conflict_ts", Math.max(prefs.getLong("last_conflict_ts", 0L), now));
+                if (switchedBetweenAccounts) {
+                    editor.putLong("last_cf_cursor", 0L);
+                    existingCursor = 0L;
+                }
             }
             editor.apply();
 
             if (!cleanUid.isEmpty()) {
                 boolean initialized = prefs.getBoolean("worker_initialized_v2", false);
-                long cursor = prefs.getLong("last_cf_cursor", 0L);
-                needsCloudflareSeed = accountSwitched || !initialized || cursor <= 0L;
+                needsCloudflareSeed = switchedBetweenAccounts || !initialized || existingCursor <= 0L;
             }
         }
 
@@ -201,7 +214,7 @@ public class BuzzNotificationWorker extends Worker {
 
     private static String normalizeKind(String kind) {
         String safe = kind != null ? kind.trim().toLowerCase(Locale.US) : "";
-        if ("stock_reminder".equals(safe) || "buy_cost_reminder".equals(safe)) {
+        if ("stock_reminder".equals(safe) || "buy_cost_reminder".equals(safe) || "buy_cost_set".equals(safe) || "expiry_reminder".equals(safe)) {
             return "reminder";
         }
         return safe.isEmpty() ? "stock" : safe;
@@ -277,10 +290,7 @@ public class BuzzNotificationWorker extends Worker {
             String safeKey = key != null ? key.trim() : "";
 
             if ("broadcast".equals(safeKind)) {
-                if (!safeKey.isEmpty() && prefs.getStringSet("notified_broadcast_keys", new HashSet<>()).contains(safeKey)) {
-                    return true;
-                }
-                return timestamp > 0L && timestamp <= prefs.getLong("last_broadcast_ts", 0L);
+                return !safeKey.isEmpty() && prefs.getStringSet("notified_broadcast_keys", new HashSet<>()).contains(safeKey);
             } else if ("digest".equals(safeKind)) {
                 return !safeKey.isEmpty() && prefs.getStringSet("notified_digest_keys", new HashSet<>()).contains(safeKey);
             } else if ("reminder".equals(safeKind)) {
@@ -446,9 +456,68 @@ public class BuzzNotificationWorker extends Worker {
         }
     }
 
+    private static boolean doesEventMatchNativeRole(
+            JSONObject ev,
+            String uid,
+            String email,
+            boolean isAdmin,
+            boolean isRealAdmin,
+            String deviceId
+    ) {
+        if (ev == null || uid == null || uid.trim().isEmpty()) return false;
+        String rawKind = ev.optString("kind", "stock").trim().toLowerCase(Locale.US);
+        String targetAudience = ev.optString("targetAudience", "all").trim().toLowerCase(Locale.US);
+        boolean realAdminsOnly = ev.optBoolean("realAdminsOnly", false)
+                || "security".equals(rawKind)
+                || "buy_cost_reminder".equals(rawKind)
+                || "buy_cost_set".equals(rawKind);
+        if (realAdminsOnly && !isRealAdmin) {
+            return false;
+        }
+        if (("digest".equals(rawKind) || "backup".equals(rawKind)) && !isAdmin && !isRealAdmin) {
+            return false;
+        }
+        if ("users".equals(targetAudience) && (isAdmin || isRealAdmin)) {
+            return false;
+        }
+
+        String sourceUid = ev.optString("sourceUid", "").trim();
+        String sourceEmail = ev.optString("sourceEmail", "").trim().toLowerCase(Locale.US);
+        String sourceDeviceId = ev.optString("sourceDeviceId", "").trim();
+        String targetUid = ev.optString("targetUid", "").trim();
+
+        if ("security".equals(rawKind)) {
+            if (!uid.isEmpty() && uid.equals(sourceUid)) return false;
+            if (!email.isEmpty() && email.equals(sourceEmail)) return false;
+            if (!deviceId.isEmpty() && deviceId.equals(sourceDeviceId)) return false;
+            return true;
+        }
+
+        if ("broadcast".equals(rawKind) || ev.optBoolean("excludeOriginator", false)) {
+            if (!deviceId.isEmpty() && !sourceDeviceId.isEmpty()) {
+                if (deviceId.equals(sourceDeviceId)) return false;
+            } else if (!uid.isEmpty() && uid.equals(sourceUid)) {
+                return false;
+            }
+        }
+
+        if ("conflict".equals(rawKind)) {
+            if (isAdmin || isRealAdmin) return true;
+            return !uid.isEmpty() && (uid.equals(targetUid) || uid.equals(sourceUid));
+        }
+
+        if ("admins".equals(targetAudience) && !isAdmin && !isRealAdmin) {
+            return false;
+        }
+        return true;
+    }
+
     private static boolean checkCloudflareEvents(Context context, SharedPreferences prefs, boolean isFirstRun) {
         try {
             String currentUid = prefs.getString("current_uid", "");
+            if (currentUid == null || currentUid.trim().isEmpty()) {
+                return false;
+            }
             String currentEmail = prefs.getString("current_email", "");
             boolean isRealAdmin = prefs.getBoolean("is_real_admin", false);
             boolean isAdmin = isRealAdmin || prefs.getBoolean("is_admin", false);
@@ -488,6 +557,9 @@ public class BuzzNotificationWorker extends Worker {
                     long ts = ev.optLong("timestamp", evCursor > 0L ? evCursor : System.currentTimeMillis());
 
                     if (evId.isEmpty()) continue;
+                    if (!doesEventMatchNativeRole(ev, currentUid, currentEmail, isAdmin, isRealAdmin, deviceId)) {
+                        continue;
+                    }
                     if (wasAlertHandled(context, kind, evId, ts) || wasAlertHandled(context, kind, canonicalKey, ts)) {
                         continue;
                     }

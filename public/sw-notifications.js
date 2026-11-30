@@ -123,6 +123,39 @@ async function checkBackgroundNotifications() {
       if (!ev || !ev.id) continue;
       const evCursor = Number(ev.cursor || 0);
       if (evCursor > maxSeen) maxSeen = evCursor;
+
+      // Client-side defense-in-depth: strictly enforce role/audience boundaries
+      const kind = String(ev.kind || "stock").trim().toLowerCase();
+      const targetAudience = String(ev.targetAudience || "all").trim().toLowerCase();
+      const realAdminsOnly =
+        ev.realAdminsOnly === true ||
+        kind === "security" ||
+        kind === "buy_cost_reminder" ||
+        kind === "buy_cost_set";
+      if (realAdminsOnly && !isRealAdmin) continue;
+      if ((kind === "digest" || kind === "backup" || targetAudience === "admins") && !isAdmin) {
+        if (
+          kind !== "conflict" ||
+          !(uid && (ev.targetUid === uid || ev.sourceUid === uid))
+        ) {
+          continue;
+        }
+      }
+      if (targetAudience === "users" && (isAdmin || isRealAdmin)) continue;
+      if (kind === "security") {
+        if (uid && ev.sourceUid && ev.sourceUid === uid) continue;
+        if (email && ev.sourceEmail && String(ev.sourceEmail).toLowerCase() === email) continue;
+        if (deviceId && ev.sourceDeviceId && ev.sourceDeviceId === deviceId) continue;
+      }
+
+      if (kind === "broadcast" || ev.excludeOriginator === true) {
+        if (deviceId && ev.sourceDeviceId) {
+          if (ev.sourceDeviceId === deviceId) continue;
+        } else if (uid && ev.sourceUid && ev.sourceUid === uid) {
+          continue;
+        }
+      }
+
       const canonicalKey = String(ev.canonicalKey || ev.id).trim();
       if (!canonicalKey || swNotifiedKeys.has(canonicalKey) || swNotifiedKeys.has(String(ev.id))) {
         continue;

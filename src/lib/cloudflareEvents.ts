@@ -17,7 +17,9 @@ export type CloudflareEventKind =
   | "account_governance"
   | "digest"
   | "stock_reminder"
-  | "buy_cost_reminder";
+  | "buy_cost_reminder"
+  | "buy_cost_set"
+  | "expiry_reminder";
 
 export interface CloudflareStoreEventInput {
   id?: string;
@@ -32,6 +34,7 @@ export interface CloudflareStoreEventInput {
   excludeOriginator?: boolean;
   sourceUid?: string;
   sourceEmail?: string;
+  sourceName?: string;
   sourceDeviceId?: string;
   productId?: string;
   productName?: string;
@@ -91,7 +94,13 @@ export function mapEventKindToNativeKind(kind?: string): NativeAlertKind {
   if (k === "security") return "security";
   if (k === "conflict") return "conflict";
   if (k === "digest") return "digest";
-  if (k === "stock_reminder" || k === "buy_cost_reminder" || k === "reminder") {
+  if (
+    k === "stock_reminder" ||
+    k === "buy_cost_reminder" ||
+    k === "buy_cost_set" ||
+    k === "expiry_reminder" ||
+    k === "reminder"
+  ) {
     return "reminder";
   }
   return "stock";
@@ -251,6 +260,90 @@ export async function publishAtomicCheckoutToEdge(payload: {
 }
 
 /**
+ * Publishes lightweight store inventory/bills snapshots (no heavy base64 images) to Cloudflare KV
+ * so scheduled server crons (9 AM stock/buy-cost reminders, 10-day frozen / custom expiry alerts, and 1 AM backup/digest)
+ * work accurately even when Firestore unauthenticated REST rules return 403.
+ */
+let lastStoreSyncSignature = "";
+let storeSyncDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingStoreSyncPayload: { products?: any[]; bills?: any[]; otherCosts?: any[] } = {};
+
+export function scheduleStoreSnapshotSyncToEdge(payload: {
+  products?: any[];
+  bills?: any[];
+  otherCosts?: any[];
+}): void {
+  if (typeof window === "undefined") return;
+  if (Array.isArray(payload.products)) pendingStoreSyncPayload.products = payload.products;
+  if (Array.isArray(payload.bills)) pendingStoreSyncPayload.bills = payload.bills;
+  if (Array.isArray(payload.otherCosts)) pendingStoreSyncPayload.otherCosts = payload.otherCosts;
+
+  if (storeSyncDebounceTimer) {
+    clearTimeout(storeSyncDebounceTimer);
+  }
+  storeSyncDebounceTimer = setTimeout(async () => {
+    storeSyncDebounceTimer = null;
+    if (typeof navigator !== "undefined" && !navigator.onLine) return;
+    const next = pendingStoreSyncPayload;
+    pendingStoreSyncPayload = {};
+    try {
+      const compactProducts = Array.isArray(next.products)
+        ? next.products
+            .filter((p) => p && p.id && p.name)
+            .map((p) => ({
+              id: p.id,
+              name: p.name,
+              price: Number(p.price) || 0,
+              stock: Number(p.stock) || 0,
+              category: p.category || "fresh",
+              ...(p.costPrice !== undefined ? { costPrice: p.costPrice } : {}),
+              ...(Array.isArray(p.costBatches) && p.costBatches.length > 0 ? { costBatches: p.costBatches } : {}),
+              ...(p.unitMode ? { unitMode: p.unitMode } : {}),
+              ...(p.packSize ? { packSize: p.packSize } : {}),
+              ...(p.trackBatches ? { trackBatches: true } : {}),
+              ...(Array.isArray(p.stockBatches) && p.stockBatches.length > 0 ? { stockBatches: p.stockBatches } : {}),
+              createdAt: Number(p.createdAt) || 0,
+              updatedAt: Number(p.updatedAt) || 0,
+            }))
+        : undefined;
+      const compactBills = Array.isArray(next.bills)
+        ? next.bills
+            .filter((b) => b && b.id)
+            .slice(0, 1500)
+            .map((b) => ({
+              id: b.id,
+              total: Number(b.total) || 0,
+              date: Number(b.date) || 0,
+              status: b.status || "completed",
+              isUdhar: Boolean(b.isUdhar),
+            }))
+        : undefined;
+
+      const sig = JSON.stringify({
+        p: compactProducts?.map((x) => `${x.id}:${x.stock}:${x.costPrice || 0}:${x.stockBatches?.length || 0}:${x.updatedAt}`),
+        b: compactBills ? `${compactBills.length}:${compactBills[0]?.id || ""}:${compactBills[0]?.total || 0}` : undefined,
+      });
+      if (sig === lastStoreSyncSignature) return;
+      lastStoreSyncSignature = sig;
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      await fetch(`${CLOUDFLARE_EDGE_AI_URL}/api/store/sync`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...(compactProducts ? { products: compactProducts } : {}),
+          ...(compactBills ? { bills: compactBills } : {}),
+          ...(Array.isArray(next.otherCosts) ? { otherCosts: next.otherCosts } : {}),
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+    } catch {}
+  }, 1500);
+}
+
+/**
  * Mirrors account governance updates (blocks, deletions, photo timestamps) to Cloudflare KV.
  */
 export async function syncCloudflareAuthGovernance(payload: {
@@ -333,15 +426,151 @@ export async function pushEdgeProfilePhoto(payload: {
   } catch {}
 }
 
+export function doesCloudflareEventMatchClient(
+  ev: Partial<CloudflareStoreEvent>,
+  client: {
+    uid?: string;
+    email?: string;
+    isAdmin?: boolean;
+    isRealAdmin?: boolean;
+    deviceId?: string;
+  }
+): boolean {
+  if (!ev) return false;
+  const uid = String(client?.uid || "").trim();
+  const email = String(client?.email || "").trim().toLowerCase();
+  const deviceId = String(client?.deviceId || "").trim();
+  const isRealAdmin = Boolean(client?.isRealAdmin);
+  const isAdmin = isRealAdmin || Boolean(client?.isAdmin);
+
+  const kind = String(ev.kind || "stock").trim().toLowerCase();
+  const audienceRaw = String(ev.targetAudience || "").trim().toLowerCase();
+  const realAdminsOnly =
+    ev.realAdminsOnly === true ||
+    kind === "security" ||
+    kind === "buy_cost_reminder" ||
+    kind === "buy_cost_set";
+  const effectiveAudience =
+    realAdminsOnly || kind === "digest" || kind === "backup"
+      ? "admins"
+      : audienceRaw === "admins" || audienceRaw === "users" || audienceRaw === "all"
+        ? audienceRaw
+        : "all";
+
+  if (realAdminsOnly && !isRealAdmin) return false;
+  if ((kind === "digest" || kind === "backup") && !isAdmin) return false;
+  if (effectiveAudience === "users" && isAdmin) return false;
+
+  if (kind === "security") {
+    if (uid && ev.sourceUid && ev.sourceUid === uid) return false;
+    if (email && ev.sourceEmail && String(ev.sourceEmail).toLowerCase() === email) return false;
+    if (deviceId && ev.sourceDeviceId && ev.sourceDeviceId === deviceId) return false;
+    return isRealAdmin;
+  }
+
+  if (kind === "broadcast" || ev.excludeOriginator === true) {
+    if (deviceId && ev.sourceDeviceId) {
+      if (ev.sourceDeviceId === deviceId) return false;
+    } else if (uid && ev.sourceUid && ev.sourceUid === uid) {
+      return false;
+    }
+  }
+
+  if (kind === "conflict") {
+    if (isAdmin) return true;
+    if (uid && ev.targetUid && ev.targetUid === uid) return true;
+    if (uid && ev.sourceUid && ev.sourceUid === uid) return true;
+    return false;
+  }
+
+  if (effectiveAudience === "admins" && !isAdmin) return false;
+  return true;
+}
+
+export function shouldDisplayInAppBroadcast(
+  data: {
+    timestamp?: number;
+    targetAudience?: string;
+    senderUid?: string;
+    senderDeviceId?: string;
+    acknowledgedBy?: unknown;
+    acknowledgedDevices?: unknown;
+  } | null | undefined,
+  client: {
+    uid?: string;
+    deviceId?: string;
+    isAdmin?: boolean;
+    isRealAdmin?: boolean;
+    dismissedTs?: number;
+    now?: number;
+  }
+): boolean {
+  if (!data) return false;
+  const ts = Number(data.timestamp) || 0;
+  const now = client.now ?? Date.now();
+  if (!ts || ts <= now - 86400000) return false;
+
+  const senderDeviceId = String(data.senderDeviceId || "").trim();
+  const senderUid = String(data.senderUid || "").trim();
+  const clientDeviceId = String(client.deviceId || "").trim();
+  const clientUid = String(client.uid || "").trim();
+
+  if (senderDeviceId && clientDeviceId) {
+    if (senderDeviceId === clientDeviceId) return false;
+  } else if (clientUid && senderUid === clientUid) {
+    return false;
+  }
+
+  const target = String(data.targetAudience || "all").trim().toLowerCase();
+  const userIsAdmin = Boolean(client.isRealAdmin || client.isAdmin);
+  if (target === "admins" && !userIsAdmin) return false;
+  if (target === "users" && userIsAdmin) return false;
+
+  if (
+    clientDeviceId &&
+    Array.isArray(data.acknowledgedDevices) &&
+    data.acknowledgedDevices.includes(clientDeviceId)
+  ) {
+    return false;
+  }
+  // Legacy broadcasts without senderDeviceId still honor uid-level acknowledgedBy
+  if (
+    !senderDeviceId &&
+    clientUid &&
+    Array.isArray(data.acknowledgedBy) &&
+    data.acknowledgedBy.includes(clientUid)
+  ) {
+    return false;
+  }
+  if (ts <= (Number(client.dismissedTs) || 0)) {
+    return false;
+  }
+  return true;
+}
+
 function handleIncomingCloudflareEvent(
   ev: CloudflareStoreEvent,
-  uid: string
+  uid: string,
+  clientRole?: { isAdmin?: boolean; isRealAdmin?: boolean; email?: string }
 ): void {
   if (!ev || !ev.id) return;
   const canonicalKey = String(ev.canonicalKey || ev.id).trim();
   const cursor = Number(ev.cursor || 0);
   if (cursor > 0) {
     advanceUnifiedEventCursor(uid, cursor, canonicalKey);
+  }
+
+  if (
+    clientRole &&
+    !doesCloudflareEventMatchClient(ev, {
+      uid,
+      email: clientRole.email,
+      isAdmin: clientRole.isAdmin,
+      isRealAdmin: clientRole.isRealAdmin,
+      deviceId: getDeviceId(),
+    })
+  ) {
+    return;
   }
 
   if (!isNotificationsEnabledForUser(uid)) return;
@@ -373,6 +602,12 @@ function handleIncomingCloudflareEvent(
   }
   markNativeAlertHandled(nativeKind, ev.id, ts);
   markNativeAlertHandled(nativeKind, canonicalKey, ts);
+
+  if (nativeKind === "broadcast" && typeof window !== "undefined") {
+    try {
+      window.dispatchEvent(new CustomEvent("buzzBroadcastEvent", { detail: ev }));
+    } catch {}
+  }
 
   showLocalNotification(
     ev.title || "Buzz POS Alert",
@@ -432,11 +667,9 @@ export async function pullCloudflareEvents(
     const data = await res.json().catch(() => null);
     if (!data?.ok) return;
 
-    const latestCursor = Math.max(
-      since,
-      Number(data.latestCursor || 0),
-      isFirstSeed ? Number(data.serverTime || Date.now()) : 0
-    );
+    const serverLatest = Number(data.latestCursor || 0);
+    const seedFallback = isFirstSeed ? Number(data.serverTime || 0) : 0;
+    const latestCursor = Math.max(since, serverLatest > 0 ? serverLatest : seedFallback);
     if (latestCursor > 0) {
       advanceUnifiedEventCursor(uid, latestCursor);
     }
@@ -447,8 +680,13 @@ export async function pullCloudflareEvents(
     }
 
     const events: CloudflareStoreEvent[] = Array.isArray(data.events) ? data.events : [];
+    const clientRole = {
+      isAdmin: Boolean(isAdmin || options?.isRealAdmin),
+      isRealAdmin: Boolean(options?.isRealAdmin),
+      email: options?.email || "",
+    };
     for (const ev of events) {
-      handleIncomingCloudflareEvent(ev, uid);
+      handleIncomingCloudflareEvent(ev, uid, clientRole);
     }
   } catch {}
 }
@@ -472,6 +710,7 @@ export function startCloudflareEventStream(
   let wsConnected = false;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let pingTimer: ReturnType<typeof setInterval> | null = null;
+  let pongTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
   let backoffMs = 2000;
   let consecutiveWsFailures = 0;
 
@@ -488,6 +727,10 @@ export function startCloudflareEventStream(
     if (pingTimer) {
       clearInterval(pingTimer);
       pingTimer = null;
+    }
+    if (pongTimeoutTimer) {
+      clearTimeout(pongTimeoutTimer);
+      pongTimeoutTimer = null;
     }
   };
 
@@ -527,19 +770,41 @@ export function startCloudflareEventStream(
         flushPendingCloudflareEvents().catch(() => {});
 
         if (pingTimer) clearInterval(pingTimer);
+        if (pongTimeoutTimer) {
+          clearTimeout(pongTimeoutTimer);
+          pongTimeoutTimer = null;
+        }
         pingTimer = setInterval(() => {
           if (socket.readyState === WebSocket.OPEN) {
             try {
+              if (pongTimeoutTimer) clearTimeout(pongTimeoutTimer);
+              pongTimeoutTimer = setTimeout(() => {
+                // Half-open dead socket detected (no pong within 6s): close & pull immediately
+                wsConnected = false;
+                try {
+                  socket.close();
+                } catch {}
+                pullCloudflareEvents(uid, isAdmin, options).catch(() => {});
+              }, 6000);
               socket.send("ping");
-            } catch {}
+            } catch {
+              wsConnected = false;
+            }
           }
         }, 25000);
       };
 
       socket.onmessage = (msgEvent) => {
         if (closed) return;
+        if (pongTimeoutTimer) {
+          clearTimeout(pongTimeoutTimer);
+          pongTimeoutTimer = null;
+        }
         try {
           const data = JSON.parse(String(msgEvent.data || "{}"));
+          if (data?.type === "pong") {
+            return;
+          }
           if (data?.type === "connected") {
             const latest = Number(data.latestCursor || 0);
             if (latest > 0 && Number(data.missedCount || 0) === 0) {
@@ -548,7 +813,11 @@ export function startCloudflareEventStream(
             return;
           }
           if (data?.type === "event" && data.event) {
-            handleIncomingCloudflareEvent(data.event as CloudflareStoreEvent, uid);
+            handleIncomingCloudflareEvent(data.event as CloudflareStoreEvent, uid, {
+              isAdmin: Boolean(isAdmin || options?.isRealAdmin),
+              isRealAdmin: Boolean(options?.isRealAdmin),
+              email: options?.email || "",
+            });
             return;
           }
         } catch {}
@@ -566,6 +835,10 @@ export function startCloudflareEventStream(
         if (pingTimer) {
           clearInterval(pingTimer);
           pingTimer = null;
+        }
+        if (pongTimeoutTimer) {
+          clearTimeout(pongTimeoutTimer);
+          pongTimeoutTimer = null;
         }
         if (closed) return;
 
@@ -599,6 +872,7 @@ export function startCloudflareEventStream(
   const handleWakeReconnect = () => {
     if (closed) return;
     if (typeof navigator !== "undefined" && !navigator.onLine) return;
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
     pullCloudflareEvents(uid, isAdmin, options).catch(() => {});
     if (!wsConnected && (!ws || ws.readyState === WebSocket.CLOSED)) {
       if (reconnectTimer) {
@@ -612,6 +886,9 @@ export function startCloudflareEventStream(
 
   window.addEventListener("online", handleWakeReconnect);
   window.addEventListener("appResumed", handleWakeReconnect);
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", handleWakeReconnect);
+  }
 
   return () => {
     closed = true;
@@ -620,6 +897,9 @@ export function startCloudflareEventStream(
     clearInterval(fallbackPollId);
     window.removeEventListener("online", handleWakeReconnect);
     window.removeEventListener("appResumed", handleWakeReconnect);
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", handleWakeReconnect);
+    }
     if (ws) {
       try {
         ws.close();

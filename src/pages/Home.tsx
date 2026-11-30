@@ -18,6 +18,13 @@ import { ProductImagePlaceholder } from "../components/ProductImagePlaceholder";
 import { getImageUrl } from "../lib/imageUtils";
 import { Product } from "../lib/firestoreHooks";
 import { normalizeProductCategory } from "../lib/geminiApi";
+import {
+  formatStockWithUnits,
+  getExpiryStatus,
+  normalizePackSize,
+  normalizeStockBatches,
+  normalizeUnitMode,
+} from "../lib/batchUtils";
 
 export function Home() {
   const [search, setSearch] = useState("");
@@ -88,7 +95,11 @@ export function Home() {
           })
         );
       } else if (!disableAdd) {
-        addToCart(product, 10);
+        const quickQty =
+          normalizeUnitMode(product.unitMode, product.packSize) === "packet"
+            ? normalizePackSize("packet", product.packSize)
+            : 10;
+        addToCart(product, quickQty);
       } else {
         triggerHaptic("error");
       }
@@ -547,7 +558,43 @@ export function Home() {
                         />
                       );
                     })()}
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/15 via-transparent to-transparent pointer-events-none" />
+                    <div className="inset-0 bg-gradient-to-t from-black/15 via-transparent to-transparent pointer-events-none absolute" />
+
+                    {/* Frosted Packet / Active Lot / Expiry Pill (non-blocking top-left) */}
+                    {(() => {
+                      const uMode = normalizeUnitMode(product.unitMode, product.packSize);
+                      const pSize = uMode === "packet" ? normalizePackSize("packet", product.packSize) : 1;
+                      const batches =
+                        product.trackBatches ||
+                        (Array.isArray(product.stockBatches) && product.stockBatches.length > 0)
+                          ? normalizeStockBatches(product.stockBatches, catalogStock)
+                          : [];
+                      const activeLot = batches.find((b) => (b.remainingQty ?? 0) > 0);
+                      const exp = activeLot?.expiresAt ? getExpiryStatus(activeLot.expiresAt) : null;
+                      if (!activeLot && uMode !== "packet") return null;
+
+                      let badgeLabel = "";
+                      let toneCls = "bg-slate-900/70 text-white border-white/15";
+                      if (exp && exp.hasExpiry && exp.daysLeft <= 2) {
+                        badgeLabel = exp.daysLeft < 0 ? "Expired" : exp.daysLeft === 0 ? "Exp today" : `${exp.daysLeft}d left`;
+                        toneCls =
+                          exp.tone === "red"
+                            ? "bg-rose-600/90 text-white border-rose-300/40"
+                            : "bg-amber-500/90 text-slate-950 border-amber-200/50";
+                      } else if (activeLot?.lotNumber) {
+                        badgeLabel = activeLot.lotNumber;
+                      } else if (uMode === "packet") {
+                        badgeLabel = `1 pkt=${pSize}`;
+                      }
+
+                      return (
+                        <div
+                          className={`absolute top-2 left-2 z-10 pointer-events-none px-2 py-0.5 rounded-full backdrop-blur-md text-[10px] font-bold tracking-tight border shadow-sm max-w-[68%] truncate ${toneCls}`}
+                        >
+                          {badgeLabel}
+                        </div>
+                      );
+                    })()}
 
                     {/* Interactive Quantity Stepper Overlay when item is in cart */}
                     <AnimatePresence>
@@ -668,23 +715,39 @@ export function Home() {
                     </span>
 
                     {/* Clean Unboxed Stock Status Metadata */}
-                    {isOutOfStock ? (
-                      <span className="text-[11px] font-bold text-red-600 dark:text-red-400 whitespace-nowrap">
-                        Sold out
-                      </span>
-                    ) : isMaxAdded ? (
-                      <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400 whitespace-nowrap">
-                        Max in cart
-                      </span>
-                    ) : remainingStock <= 3 ? (
-                      <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400 font-mono tabular-nums whitespace-nowrap">
-                        {remainingStock} left
-                      </span>
-                    ) : (
-                      <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 font-mono tabular-nums whitespace-nowrap">
-                        {remainingStock} left
-                      </span>
-                    )}
+                    {(() => {
+                      const compactLabel = formatStockWithUnits(
+                        remainingStock,
+                        product.unitMode,
+                        product.packSize
+                      ).compactPos;
+                      if (isOutOfStock) {
+                        return (
+                          <span className="text-[11px] font-bold text-red-600 dark:text-red-400 whitespace-nowrap">
+                            Sold out
+                          </span>
+                        );
+                      }
+                      if (isMaxAdded) {
+                        return (
+                          <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400 whitespace-nowrap">
+                            Max in cart
+                          </span>
+                        );
+                      }
+                      if (remainingStock <= 3) {
+                        return (
+                          <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400 font-mono tabular-nums whitespace-nowrap">
+                            {compactLabel}
+                          </span>
+                        );
+                      }
+                      return (
+                        <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 font-mono tabular-nums whitespace-nowrap">
+                          {compactLabel}
+                        </span>
+                      );
+                    })()}
                   </div>
                 </div>
               </motion.div>

@@ -91,18 +91,16 @@ export function syncNativeNotificationContext(
         if (sig === lastSyncedContextSignature) return;
         lastSyncedContextSignature = sig;
 
-        scheduleNativeBridgeTask(() => {
-            const nativeExporter = (window as any).AndroidExporter;
-            if (nativeExporter && typeof nativeExporter.syncNotificationContext === 'function') {
-                nativeExporter.syncNotificationContext(
-                    cleanUid,
-                    cleanEmail,
-                    cleanAdmin,
-                    cleanRealAdmin,
-                    cleanDevice
-                );
-            }
-        });
+        const nativeExporter = (window as any).AndroidExporter;
+        if (nativeExporter && typeof nativeExporter.syncNotificationContext === 'function') {
+            nativeExporter.syncNotificationContext(
+                cleanUid,
+                cleanEmail,
+                cleanAdmin,
+                cleanRealAdmin,
+                cleanDevice
+            );
+        }
     } catch {}
 }
 
@@ -233,7 +231,7 @@ function inferNativeMetaFromTag(
     if (dedupeTag.startsWith('daily_digest_')) {
         return { kind: 'digest', key: dedupeTag, ts: 0 };
     }
-    if (dedupeTag.startsWith('daily_stock_reminder_') || dedupeTag.startsWith('unset_buy_cost_')) {
+    if (dedupeTag.startsWith('daily_stock_reminder_') || dedupeTag.startsWith('unset_buy_cost_') || dedupeTag.startsWith('buy_cost_set_') || dedupeTag.startsWith('expiry_')) {
         return { kind: 'reminder', key: dedupeTag, ts: 0 };
     }
     if (dedupeTag.startsWith('stock_')) {

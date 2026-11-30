@@ -12,6 +12,10 @@ import {
   AlertTriangle,
   Maximize2,
   Minimize2,
+  Layers,
+  Calendar,
+  Clock,
+  Sparkles,
 } from "lucide-react";
 import {
   formatPrice,
@@ -45,7 +49,25 @@ import { triggerHaptic } from "../lib/haptics";
 import { resizeImage, processProductImageAutoCenter, base64ToBytes, getImageUrl, preloadProductImages } from "../lib/imageUtils";
 import { ProfileMenu } from "../components/ProfileMenu";
 import { ProductImagePlaceholder } from "../components/ProductImagePlaceholder";
+import { BatchDetailsSheet } from "../components/BatchDetailsSheet";
 import { normalizeProductCategory } from "../lib/geminiApi";
+import {
+  DEFAULT_FROZEN_EXPIRY_DAYS,
+  appendStockBatch,
+  computeDefaultExpiryAt,
+  createStockBatch,
+  formatBatchDateShort,
+  formatStockWithUnits,
+  fromDateInputValue,
+  generateDefaultLotNumber,
+  getExpiryStatus,
+  normalizePackSize,
+  normalizeStockBatches,
+  normalizeUnitMode,
+  reconcileStockBatchesOnManualEdit,
+  toDateInputValue,
+  type ProductUnitMode,
+} from "../lib/batchUtils";
 
 const SHEET_BACKDROP_TRANSITION = {
   duration: 0.22,
@@ -115,7 +137,9 @@ export function Products() {
   const [isAdding, setIsAdding] = useState(false);
   const [showAddOptions, setShowAddOptions] = useState(false);
   const [isAddingStock, setIsAddingStock] = useState(false);
+  const [addStockInitialProductId, setAddStockInitialProductId] = useState<string | null>(null);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [viewingBatchesProduct, setViewingBatchesProduct] = useState<Product | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [stockFilter, setStockFilter] = useState<"all" | "low" | "out">("all");
@@ -135,6 +159,7 @@ export function Products() {
       Boolean(confirmDeleteId) ||
       isAdding ||
       Boolean(editingProduct) ||
+      Boolean(viewingBatchesProduct) ||
       isAddingStock ||
       showAddOptions;
 
@@ -143,12 +168,15 @@ export function Products() {
     const closeTopModal = () => {
       if (confirmDeleteId) {
         setConfirmDeleteId(null);
+      } else if (viewingBatchesProduct) {
+        setViewingBatchesProduct(null);
       } else if (isAdding) {
         setIsAdding(false);
       } else if (editingProduct) {
         setEditingProduct(null);
       } else if (isAddingStock) {
         setIsAddingStock(false);
+        setAddStockInitialProductId(null);
       } else if (showAddOptions) {
         setShowAddOptions(false);
       }
@@ -171,7 +199,7 @@ export function Products() {
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("androidBackPress", handleAndroidBack);
     };
-  }, [confirmDeleteId, isAdding, editingProduct, isAddingStock, showAddOptions]);
+  }, [confirmDeleteId, isAdding, editingProduct, viewingBatchesProduct, isAddingStock, showAddOptions]);
 
   const {
     products,
@@ -609,25 +637,117 @@ export function Products() {
                       {product.name}
                     </h3>
 
-                    {/* Dedicated stock & category rows keep all inventory cards identical height */}
-                    <span
-                      className={`text-xs font-mono tabular-nums font-bold leading-tight whitespace-nowrap truncate ${
-                        isOutOfStock
-                          ? "text-red-600 dark:text-red-400"
-                          : isLowStock
-                          ? "text-amber-600 dark:text-amber-400"
-                          : "text-slate-500 dark:text-slate-400"
-                      }`}
-                    >
-                      {isOutOfStock
-                        ? "Out of stock"
-                        : isLowStock
-                        ? `Low stock (${pStock})`
-                        : `${pStock} in stock`}
-                    </span>
-                    <span className="text-xs font-medium text-slate-500 dark:text-slate-400 capitalize leading-tight whitespace-nowrap truncate">
-                      {normalizeProductCategory(product.category, product.name)}
-                    </span>
+                    {(() => {
+                      const uMode = normalizeUnitMode(product.unitMode, product.packSize);
+                      const pSize = uMode === "packet" ? normalizePackSize("packet", product.packSize) : 1;
+                      const unitInfo = formatStockWithUnits(pStock, uMode, pSize);
+                      const unitCombined = unitInfo.isPacket
+                        ? `${unitInfo.primary} · ${unitInfo.totalPieces} pcs`
+                        : unitInfo.primary;
+                      const normalizedBatches =
+                        product.trackBatches ||
+                        (Array.isArray(product.stockBatches) && product.stockBatches.length > 0)
+                          ? normalizeStockBatches(product.stockBatches, pStock)
+                          : [];
+                      const activeLots = normalizedBatches.filter((b) => (b.remainingQty ?? 0) > 0);
+                      const nextLot = activeLots[0];
+                      const nextExpiry = nextLot?.expiresAt ? getExpiryStatus(nextLot.expiresAt) : null;
+
+                      return (
+                        <>
+                          <span
+                            className={`text-xs font-mono tabular-nums font-bold leading-tight whitespace-nowrap truncate ${
+                              isOutOfStock
+                                ? "text-red-600 dark:text-red-400"
+                                : isLowStock
+                                ? "text-amber-600 dark:text-amber-400"
+                                : "text-slate-500 dark:text-slate-400"
+                            }`}
+                          >
+                            {isOutOfStock
+                              ? "Out of stock"
+                              : uMode === "packet"
+                                ? isLowStock
+                                  ? `Low (${unitCombined})`
+                                  : unitCombined
+                                : isLowStock
+                                  ? `Low stock (${pStock})`
+                                  : `${pStock} in stock`}
+                          </span>
+
+                          <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+                            <span className="text-xs font-medium text-slate-500 dark:text-slate-400 capitalize leading-tight">
+                              {normalizeProductCategory(product.category, product.name)}
+                            </span>
+                            {uMode === "packet" && (
+                              <span className="px-1.5 py-0.5 rounded-md bg-violet-500/10 text-violet-700 dark:text-violet-300 text-[10px] font-bold border border-violet-500/20">
+                                1 pkt={pSize}
+                              </span>
+                            )}
+                            {(() => {
+                              const isFrozenItem =
+                                normalizeProductCategory(product.category, product.name) === "frozen";
+                              if (
+                                activeLots.length === 0 &&
+                                normalizedBatches.length === 0 &&
+                                !product.trackBatches &&
+                                !(isFrozenItem && pStock > 0)
+                              ) {
+                                return null;
+                              }
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    triggerHaptic("light");
+                                    if (activeLots.length === 0 && normalizedBatches.length === 0 && isFrozenItem) {
+                                      setEditingProduct(product);
+                                    } else {
+                                      setViewingBatchesProduct(product);
+                                    }
+                                  }}
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border transition-all cursor-pointer active:scale-95 ${
+                                    activeLots.length === 0 && isFrozenItem
+                                      ? "bg-cyan-500/12 text-cyan-700 dark:text-cyan-300 border-cyan-500/30 hover:bg-cyan-500/20"
+                                      : activeLots.length === 0
+                                        ? "bg-slate-500/10 text-slate-600 dark:text-slate-300 border-slate-500/20"
+                                        : nextExpiry?.hasExpiry && nextExpiry.tone === "red"
+                                        ? "bg-rose-500/12 text-rose-600 dark:text-rose-300 border-rose-500/30"
+                                        : nextExpiry?.hasExpiry && nextExpiry.tone === "amber"
+                                          ? "bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/30"
+                                          : "bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/25 hover:bg-indigo-500/20"
+                                  }`}
+                                >
+                                  <Layers size={10} />
+                                  <span>
+                                    {activeLots.length > 0 ? (
+                                      <>
+                                        {activeLots.length} {activeLots.length === 1 ? "lot" : "lots"}
+                                        {nextLot?.lotNumber ? ` · ${nextLot.lotNumber}` : ""}
+                                        {nextExpiry?.hasExpiry
+                                          ? ` · ${
+                                              nextExpiry.daysLeft < 0
+                                                ? "Expired"
+                                                : nextExpiry.daysLeft === 0
+                                                  ? "Exp today"
+                                                  : `${nextExpiry.daysLeft}d`
+                                            }`
+                                          : ""}
+                                      </>
+                                    ) : isFrozenItem ? (
+                                      "10d std · Set lot"
+                                    ) : (
+                                      "View lots"
+                                    )}
+                                  </span>
+                                </button>
+                              );
+                            })()}
+                          </div>
+                        </>
+                      );
+                    })()}
 
                     <span className="font-extrabold text-indigo-600 dark:text-indigo-400 font-mono tabular-nums text-base sm:text-lg leading-tight mt-0.5">
                       ₹{formatPrice(product.price)}
@@ -869,12 +989,43 @@ export function Products() {
           <AnimatePresence>
             {isAddingStock && (
               <AddStockModal
-                key="add-stock-modal"
-                onClose={() => setIsAddingStock(false)}
+                key={`add-stock-modal-${addStockInitialProductId || "all"}`}
+                onClose={() => {
+                  setIsAddingStock(false);
+                  setAddStockInitialProductId(null);
+                }}
                 products={Array.isArray(allProducts) ? allProducts : products}
+                initialProductId={addStockInitialProductId}
               />
             )}
           </AnimatePresence>
+
+          <BatchDetailsSheet
+            isOpen={Boolean(viewingBatchesProduct)}
+            onClose={() => setViewingBatchesProduct(null)}
+            product={
+              viewingBatchesProduct
+                ? (Array.isArray(allProducts) ? allProducts : products).find(
+                    (p) => p.id === viewingBatchesProduct.id
+                  ) || viewingBatchesProduct
+                : null
+            }
+            onAddBatch={(prod) => {
+              setAddStockInitialProductId(prod.id || null);
+              setIsAddingStock(true);
+            }}
+            onUpdateBatches={(prod, nextBatches) => {
+              if (!prod.id) return;
+              const updatePayload: Partial<Product> = {
+                trackBatches: true,
+                stockBatches: nextBatches,
+              };
+              updateProductOptimistic(prod.id, updatePayload);
+              updateProduct(prod.id, updatePayload, Number(prod.stock) || 0).catch((err) =>
+                console.error("Background batch expiry update error:", err)
+              );
+            }}
+          />
         </>,
         document.body
       )}
@@ -893,14 +1044,56 @@ function AddProductModal({
 }) {
   const { user } = useAuth();
   const { addProductOptimistic, updateProductOptimistic } = useGlobalProducts("");
+  const initialUnitMode = normalizeUnitMode(editingProduct?.unitMode, editingProduct?.packSize);
+  const initialPackSize =
+    initialUnitMode === "packet" ? normalizePackSize("packet", editingProduct?.packSize) : 10;
+  const initialStockPcs = editingProduct ? Math.max(0, Number(editingProduct.stock) || 0) : 0;
+  const initialUsePacketInput =
+    initialUnitMode === "packet" &&
+    (!editingProduct || initialStockPcs === 0 || initialStockPcs % initialPackSize === 0);
+
   const [name, setName] = useState(editingProduct?.name || "");
   const [price, setPrice] = useState(editingProduct?.price.toString() || "");
-  const [stock, setStock] = useState(editingProduct?.stock.toString() || "");
-  const [category, setCategory] = useState<string>(
-    editingProduct
-      ? normalizeProductCategory(editingProduct.category, editingProduct.name)
-      : "fresh"
+  const [unitMode, setUnitMode] = useState<ProductUnitMode>(initialUnitMode);
+  const [packSizeInput, setPackSizeInput] = useState(String(initialPackSize));
+  const [stockInputUnit, setStockInputUnit] = useState<"packet" | "piece">(
+    initialUsePacketInput ? "packet" : "piece"
   );
+  const [stock, setStock] = useState(() => {
+    if (!editingProduct) return "";
+    if (initialUsePacketInput) {
+      return String(Math.floor(initialStockPcs / initialPackSize));
+    }
+    return String(initialStockPcs);
+  });
+  const initialCategory = editingProduct
+    ? normalizeProductCategory(editingProduct.category, editingProduct.name)
+    : "fresh";
+  const initialHasExistingBatches =
+    Array.isArray(editingProduct?.stockBatches) && editingProduct!.stockBatches!.length > 0;
+  const [category, setCategory] = useState<string>(initialCategory);
+  const [trackBatches, setTrackBatches] = useState<boolean>(
+    () =>
+      initialCategory === "frozen" ||
+      Boolean(editingProduct?.trackBatches) ||
+      initialHasExistingBatches
+  );
+  const [draftBatches, setDraftBatches] = useState(() =>
+    initialHasExistingBatches
+      ? normalizeStockBatches(editingProduct!.stockBatches, Math.max(0, Number(editingProduct?.stock) || 0))
+      : []
+  );
+  const [lotNumber, setLotNumber] = useState<string>(() =>
+    generateDefaultLotNumber(editingProduct?.name, Date.now(), editingProduct?.stockBatches)
+  );
+  const [addedDate, setAddedDate] = useState<string>(() => toDateInputValue(Date.now()));
+  const [useExpiry, setUseExpiry] = useState<boolean>(() =>
+    initialCategory === "frozen" ? true : true
+  );
+  const [expiryDate, setExpiryDate] = useState<string>(() =>
+    toDateInputValue(computeDefaultExpiryAt(Date.now(), DEFAULT_FROZEN_EXPIRY_DAYS))
+  );
+  const [customExpiryTouched, setCustomExpiryTouched] = useState<boolean>(false);
   const [image, setImage] = useState<string | undefined>(
     editingProduct ? getImageUrl(editingProduct.image) : undefined
   );
@@ -1011,19 +1204,33 @@ function AddProductModal({
       return;
     }
 
-    const parsedStock = parseInt(stock, 10);
-    if (isNaN(parsedStock) || parsedStock < 0) {
+    const effectivePackSize =
+      unitMode === "packet" ? normalizePackSize("packet", Number(packSizeInput) || 10) : 1;
+    if (unitMode === "packet" && (effectivePackSize < 2 || effectivePackSize > MAX_PRODUCT_STOCK)) {
+      triggerHaptic("error");
+      setProductShake(true);
+      setTimeout(() => setProductShake(false), 500);
+      setFormError("Pieces per packet must be between 2 and 10,000.");
+      return;
+    }
+
+    const rawStockNum = parseInt(stock, 10);
+    if (isNaN(rawStockNum) || rawStockNum < 0) {
       triggerHaptic("error");
       setProductShake(true);
       setTimeout(() => setProductShake(false), 500);
       setFormError("Stock cannot be negative.");
       return;
     }
+    const parsedStock =
+      unitMode === "packet" && stockInputUnit === "packet"
+        ? rawStockNum * effectivePackSize
+        : rawStockNum;
     if (parsedStock > MAX_PRODUCT_STOCK) {
       triggerHaptic("error");
       setProductShake(true);
       setTimeout(() => setProductShake(false), 500);
-      setFormError(`Cannot stock more than ${MAX_PRODUCT_STOCK.toLocaleString("en-IN")} units per product.`);
+      setFormError(`Cannot stock more than ${MAX_PRODUCT_STOCK.toLocaleString("en-IN")} pieces per product.`);
       return;
     }
 
@@ -1082,11 +1289,71 @@ function AddProductModal({
       nextCostBatches = normalizeCostBatches(nextCostBatches, parsedStock);
     }
 
+    let nextStockBatches = editingProduct?.stockBatches;
+    if (trackBatches) {
+      const existingBatches =
+        draftBatches.length > 0
+          ? draftBatches
+          : Array.isArray(editingProduct?.stockBatches)
+            ? editingProduct!.stockBatches!
+            : [];
+      if (editingProduct && existingBatches.length > 0) {
+        if (prevStock !== undefined && parsedStock !== prevStock) {
+          nextStockBatches = reconcileStockBatchesOnManualEdit(
+            {
+              ...editingProduct,
+              category: category || editingProduct.category,
+              packSize: effectivePackSize,
+              unitMode,
+              trackBatches: true,
+              stockBatches: existingBatches,
+            },
+            prevStock,
+            parsedStock
+          );
+        } else {
+          nextStockBatches = normalizeStockBatches(existingBatches, parsedStock);
+        }
+      } else if (parsedStock > 0) {
+        const addedAtMs = fromDateInputValue(addedDate) || Date.now();
+        const isFrozenCat = (category || "").toLowerCase().trim() === "frozen";
+        const shouldSetExp = isFrozenCat || useExpiry;
+        const expiresAtMs = shouldSetExp
+          ? fromDateInputValue(expiryDate) ||
+            computeDefaultExpiryAt(addedAtMs, DEFAULT_FROZEN_EXPIRY_DAYS)
+          : undefined;
+        nextStockBatches = [
+          createStockBatch({
+            productName: name.trim() || editingProduct?.name,
+            qtyPieces: parsedStock,
+            packSize: effectivePackSize,
+            packetCount:
+              effectivePackSize > 1
+                ? Math.round((parsedStock / effectivePackSize) * 100) / 100
+                : undefined,
+            lotNumber:
+              lotNumber.trim() ||
+              generateDefaultLotNumber(name.trim() || editingProduct?.name, addedAtMs),
+            addedAt: addedAtMs,
+            ...(expiresAtMs !== undefined ? { expiresAt: expiresAtMs } : {}),
+          }),
+        ];
+      } else {
+        nextStockBatches = [];
+      }
+    }
+
     const productPayload: Omit<Product, "id"> = {
       name: name.trim(),
       price: parsedPrice,
       stock: parsedStock,
       category: category || "fresh",
+      unitMode,
+      packSize: effectivePackSize,
+      ...(trackBatches ? { trackBatches: true } : { trackBatches: false }),
+      ...(trackBatches && Array.isArray(nextStockBatches)
+        ? { stockBatches: nextStockBatches }
+        : {}),
       createdAt: editingProduct ? (Number(editingProduct.createdAt) || Date.now()) : Date.now(),
       soldCount: editingProduct ? (Number(editingProduct.soldCount) || 0) : 0,
       ...(editingProduct && editingProduct.costPrice !== undefined
@@ -1244,72 +1511,75 @@ function AddProductModal({
           )}
         </AnimatePresence>
 
-        <div className="space-y-2 text-slate-800 dark:text-slate-200 flex-1 px-1 flex flex-col justify-between">
-          <div>
+        <div className="space-y-2 text-slate-800 dark:text-slate-200 flex-1 min-h-0 flex flex-col justify-between">
+          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain custom-scrollbar pr-0.5 pb-2">
             <motion.div
               variants={perfMode ? undefined : SHEET_ITEM_VARIANTS}
-              className="flex justify-center mb-3 relative"
+              className="flex justify-center mb-3.5"
             >
-              <motion.label
-                whileHover={perfMode ? undefined : { scale: 1.03, y: -1 }}
-                whileTap={perfMode ? undefined : { scale: 0.96 }}
-                transition={perfMode ? { duration: 0 } : { type: "spring", stiffness: 420, damping: 25 }}
-                onClick={handlePickProductPhoto}
-                className={`w-24 h-24 rounded-[1.25rem] border-2 border-dashed ${
-                  image
-                    ? "border-transparent shadow-md"
-                    : "border-indigo-200 dark:border-indigo-500/30"
-                } bg-indigo-50/50 dark:bg-indigo-500/10 flex flex-col items-center justify-center text-slate-400 cursor-pointer overflow-hidden relative hover:bg-indigo-50 dark:hover:bg-indigo-500/20 transition-colors transform-gpu`}
-              >
-                {image ? (
-                  <img
-                    src={image}
-                    alt="Preview"
-                    className="w-full h-full object-cover"
+              <div className="relative w-24 h-24">
+                <motion.label
+                  whileHover={perfMode ? undefined : { scale: 1.03, y: -1 }}
+                  whileTap={perfMode ? undefined : { scale: 0.96 }}
+                  transition={perfMode ? { duration: 0 } : { type: "spring", stiffness: 420, damping: 25 }}
+                  onClick={handlePickProductPhoto}
+                  className={`w-24 h-24 rounded-[1.35rem] border-2 border-dashed ${
+                    image
+                      ? "border-transparent shadow-md"
+                      : "border-indigo-200 dark:border-indigo-500/30"
+                  } bg-indigo-50/50 dark:bg-indigo-500/10 flex flex-col items-center justify-center text-slate-400 cursor-pointer overflow-hidden relative hover:bg-indigo-50 dark:hover:bg-indigo-500/20 transition-colors transform-gpu`}
+                >
+                  {image ? (
+                    <img
+                      src={image}
+                      alt="Preview"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <>
+                      {isProcessingImage ? (
+                        <span className="animate-spin border-2 border-slate-300 border-t-indigo-600 w-5 h-5 rounded-full"></span>
+                      ) : (
+                        <>
+                          <ImageIcon size={24} className="mb-1 text-indigo-400" />
+                          <span className="text-[9px] font-bold uppercase tracking-widest text-indigo-600">
+                            Add Photo
+                          </span>
+                        </>
+                      )}
+                    </>
+                  )}
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={handleImage}
+                    disabled={isProcessingImage}
                   />
-                ) : (
-                  <>
-                    {isProcessingImage ? (
-                      <span className="animate-spin border-2 border-slate-300 border-t-indigo-600 w-5 h-5 rounded-full"></span>
-                    ) : (
-                      <>
-                        <ImageIcon size={24} className="mb-1 text-indigo-400" />
-                        <span className="text-[9px] font-bold uppercase tracking-widest text-indigo-600">
-                          Add Photo
-                        </span>
-                      </>
-                    )}
-                  </>
-                )}
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={handleImage}
-                  disabled={isProcessingImage}
-                />
-              </motion.label>
-              <AnimatePresence>
-                {image && (
-                  <motion.button
-                    key="remove-product-photo"
-                    type="button"
-                    initial={perfMode ? false : { scale: 0, opacity: 0 }}
-                    animate={{ scale: 1, opacity: 1 }}
-                    exit={perfMode ? undefined : { scale: 0, opacity: 0 }}
-                    whileHover={perfMode ? undefined : { scale: 1.12 }}
-                    whileTap={perfMode ? undefined : { scale: 0.9 }}
-                    onClick={() => {
-                      setImage(undefined);
-                      setIsImageChanged(true);
-                    }}
-                    className="absolute bg-white dark:bg-slate-800 text-red-500 border border-red-100 dark:border-red-500/30 rounded-full p-1 translate-x-10 -translate-y-2 shadow-md hover:bg-red-50 transition-colors cursor-pointer"
-                  >
-                    <X size={12} />
-                  </motion.button>
-                )}
-              </AnimatePresence>
+                </motion.label>
+                <AnimatePresence>
+                  {image && (
+                    <motion.button
+                      key="remove-product-photo"
+                      type="button"
+                      initial={perfMode ? false : { scale: 0, opacity: 0 }}
+                      animate={{ scale: 1, opacity: 1 }}
+                      exit={perfMode ? undefined : { scale: 0, opacity: 0 }}
+                      whileHover={perfMode ? undefined : { scale: 1.1 }}
+                      whileTap={perfMode ? undefined : { scale: 0.9 }}
+                      onClick={() => {
+                        setImage(undefined);
+                        setIsImageChanged(true);
+                      }}
+                      className="absolute -top-2 -right-2 w-6 h-6 flex items-center justify-center bg-white dark:bg-slate-800 text-rose-500 border border-rose-200 dark:border-rose-500/40 rounded-full shadow-md hover:bg-rose-50 transition-colors cursor-pointer z-10"
+                      aria-label="Remove product photo"
+                    >
+                      <X size={12} strokeWidth={2.5} />
+                    </motion.button>
+                  )}
+                </AnimatePresence>
+              </div>
             </motion.div>
 
             <motion.div variants={perfMode ? undefined : SHEET_ITEM_VARIANTS} className="mb-2">
@@ -1331,7 +1601,7 @@ function AddProductModal({
             >
               <div>
                 <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1 pl-1">
-                  Price (₹)
+                  Price / Piece (₹)
                 </label>
                 <input
                   type="number"
@@ -1359,9 +1629,33 @@ function AddProductModal({
                 />
               </div>
               <div>
-                <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1 pl-1">
-                  Stock (Max {MAX_PRODUCT_STOCK.toLocaleString("en-IN")})
-                </label>
+                <div className="flex items-center justify-between mb-1 pl-1 pr-0.5">
+                  <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-widest">
+                    {unitMode === "packet" && stockInputUnit === "packet"
+                      ? "Stock (Packets)"
+                      : `Stock (Max ${MAX_PRODUCT_STOCK.toLocaleString("en-IN")})`}
+                  </label>
+                  {unitMode === "packet" && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic("selection");
+                        const pSize = normalizePackSize("packet", Number(packSizeInput) || 10);
+                        const cur = parseInt(stock || "0", 10) || 0;
+                        if (stockInputUnit === "packet") {
+                          setStock(cur > 0 ? String(cur * pSize) : stock);
+                          setStockInputUnit("piece");
+                        } else {
+                          setStock(cur > 0 ? String(Math.floor(cur / pSize)) : stock);
+                          setStockInputUnit("packet");
+                        }
+                      }}
+                      className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                    >
+                      {stockInputUnit === "packet" ? "Use pcs" : "Use pkt"}
+                    </button>
+                  )}
+                </div>
                 <input
                   type="number"
                   min="0"
@@ -1374,22 +1668,119 @@ function AddProductModal({
                       return;
                     }
                     const num = parseInt(raw, 10);
-                    if (!isNaN(num) && num > MAX_PRODUCT_STOCK) {
+                    const mult =
+                      unitMode === "packet" && stockInputUnit === "packet"
+                        ? normalizePackSize("packet", Number(packSizeInput) || 10)
+                        : 1;
+                    if (!isNaN(num) && num * mult > MAX_PRODUCT_STOCK) {
                       triggerHaptic("warning");
-                      setStock(String(MAX_PRODUCT_STOCK));
-                      setFormError(`Maximum stock is ${MAX_PRODUCT_STOCK.toLocaleString("en-IN")} units.`);
+                      setStock(String(Math.floor(MAX_PRODUCT_STOCK / mult)));
+                      setFormError(`Maximum stock is ${MAX_PRODUCT_STOCK.toLocaleString("en-IN")} pieces.`);
                     } else {
                       setStock(raw);
                     }
                   }}
                   className="glass-input w-full font-mono text-base py-2"
-                  placeholder="0"
+                  placeholder={unitMode === "packet" && stockInputUnit === "packet" ? "10" : "0"}
                 />
               </div>
             </motion.div>
 
-            <motion.div variants={perfMode ? undefined : SHEET_ITEM_VARIANTS} className="mb-4">
-              <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-2 pl-1">
+            {/* Sleek Material-3 Stock Unit Selector (matches Category pill styling) */}
+            <motion.div
+              variants={perfMode ? undefined : SHEET_ITEM_VARIANTS}
+              className="mb-3.5"
+            >
+              <div className="flex items-center justify-between gap-2 mb-1.5 pl-1 pr-0.5">
+                <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-widest">
+                  Stock & Packaging Unit
+                </label>
+                {unitMode === "packet" && (
+                  <span className="text-[11px] font-bold text-indigo-600 dark:text-indigo-300 font-mono">
+                    {(() => {
+                      const pSize = normalizePackSize("packet", Number(packSizeInput) || 10);
+                      const rawNum = Math.max(0, parseInt(stock || "0", 10) || 0);
+                      const totalPcs = stockInputUnit === "packet" ? rawNum * pSize : rawNum;
+                      const unitP = parseFloat(price || "0") || 0;
+                      return `= ${totalPcs} pcs${unitP > 0 ? ` · ₹${formatPrice(unitP * pSize)}/pkt` : ""}`;
+                    })()}
+                  </span>
+                )}
+              </div>
+
+              <div className="relative grid grid-cols-2 p-1 bg-[#ece6f0]/90 dark:bg-[#161922]/95 border border-slate-200/80 dark:border-white/[0.07] rounded-full select-none">
+                <motion.div
+                  initial={false}
+                  animate={{ x: unitMode === "piece" ? "0%" : "100%" }}
+                  transition={
+                    perfMode
+                      ? { duration: 0 }
+                      : { type: "spring", stiffness: 400, damping: 30, mass: 0.65 }
+                  }
+                  style={{ width: "calc((100% - 8px) / 2)" }}
+                  className="absolute top-1 bottom-1 left-1 bg-[#e0e7ff] dark:bg-indigo-500/25 rounded-full border border-indigo-200/70 dark:border-indigo-400/30 shadow-2xs pointer-events-none transform-gpu will-change-transform"
+                />
+                {(["piece", "packet"] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic("selection");
+                      setUnitMode(mode);
+                      if (mode === "packet") {
+                        setStockInputUnit("packet");
+                      }
+                    }}
+                    className={`relative py-2 px-3 rounded-full text-xs sm:text-sm font-bold z-10 transition-colors cursor-pointer ${
+                      unitMode === mode
+                        ? "text-indigo-950 dark:text-indigo-100"
+                        : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200"
+                    }`}
+                  >
+                    {mode === "piece" ? "Pieces (pcs)" : "Packets (pkt)"}
+                  </button>
+                ))}
+              </div>
+
+              {unitMode === "packet" && (
+                <div className="mt-2 flex items-center gap-2 flex-wrap px-3 py-2 rounded-2xl bg-indigo-50/70 dark:bg-indigo-500/[0.08] border border-indigo-200/60 dark:border-indigo-400/20">
+                  <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                    1 pkt =
+                  </span>
+                  <input
+                    type="number"
+                    min="2"
+                    max={MAX_PRODUCT_STOCK}
+                    value={packSizeInput}
+                    onChange={(e) => setPackSizeInput(e.target.value)}
+                    className="w-14 glass-input py-1 px-1.5 text-center font-mono text-xs font-bold"
+                  />
+                  <span className="text-xs text-slate-500 dark:text-slate-400">pcs</span>
+                  <div className="ml-auto flex items-center gap-1">
+                    {[6, 10, 12, 20].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic("light");
+                          setPackSizeInput(String(preset));
+                        }}
+                        className={`px-2 py-0.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                          Number(packSizeInput) === preset
+                            ? "bg-indigo-600 border-indigo-600 text-white"
+                            : "bg-white/80 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </motion.div>
+
+            <motion.div variants={perfMode ? undefined : SHEET_ITEM_VARIANTS} className="mb-3.5">
+              <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1.5 pl-1">
                 Category
               </label>
               <div className="relative grid grid-cols-3 p-1 bg-[#ece6f0]/90 dark:bg-[#161922]/95 border border-slate-200/80 dark:border-white/[0.07] rounded-full select-none">
@@ -1424,6 +1815,18 @@ function AddProductModal({
                     onClick={() => {
                       triggerHaptic("selection");
                       setCategory(cat);
+                      if (cat === "frozen") {
+                        setTrackBatches(true);
+                        setUseExpiry(true);
+                        if (!customExpiryTouched) {
+                          const baseMs = fromDateInputValue(addedDate) || Date.now();
+                          setExpiryDate(
+                            toDateInputValue(
+                              computeDefaultExpiryAt(baseMs, DEFAULT_FROZEN_EXPIRY_DAYS)
+                            )
+                          );
+                        }
+                      }
                     }}
                     className={`min-w-0 relative py-2.5 px-2 text-xs sm:text-sm font-bold z-10 transition-colors duration-200 outline-none rounded-full whitespace-nowrap cursor-pointer ${
                       category === cat
@@ -1437,6 +1840,310 @@ function AddProductModal({
                   </button>
                 ))}
               </div>
+            </motion.div>
+
+            {/* Batch, Lot Number & Expiry Date (10d Frozen Standard / Custom Date for Other Categories) */}
+            <motion.div
+              variants={perfMode ? undefined : SHEET_ITEM_VARIANTS}
+              className={`mb-3 rounded-2xl p-3.5 border transition-colors ${
+                category === "frozen"
+                  ? "bg-gradient-to-br from-cyan-500/[0.06] via-slate-50/90 to-indigo-500/[0.06] dark:from-cyan-500/10 dark:via-slate-900/70 dark:to-indigo-500/10 border-cyan-500/25"
+                  : "bg-slate-50/90 dark:bg-slate-900/65 border-slate-200/80 dark:border-white/10"
+              }`}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <div
+                    className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${
+                      category === "frozen"
+                        ? "bg-cyan-500/15 text-cyan-600 dark:text-cyan-300"
+                        : "bg-indigo-500/12 text-indigo-600 dark:text-indigo-300"
+                    }`}
+                  >
+                    <Layers size={15} />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <p className="text-xs font-bold text-slate-800 dark:text-slate-100 leading-tight">
+                        {category === "frozen"
+                          ? "Batch, Lot & 10-Day Expiry"
+                          : "Batch, Lot & Expiry Date"}
+                      </p>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[9px] font-extrabold uppercase tracking-wider border ${
+                          category === "frozen"
+                            ? "bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-500/30"
+                            : "bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 border-indigo-500/20"
+                        }`}
+                      >
+                        {category === "frozen" ? "10d Standard" : "Custom Date"}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
+                      {category === "frozen"
+                        ? "Frozen stock automatically carries a 10-day shelf life with expiry alerts."
+                        : "Track lot date & choose any expiry date from the calendar."}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={trackBatches}
+                  onClick={() => {
+                    triggerHaptic("selection");
+                    setTrackBatches((prev) => !prev);
+                  }}
+                  className={`relative inline-flex items-center w-11 h-6 rounded-full p-0.5 transition-colors cursor-pointer shrink-0 mt-0.5 ${
+                    trackBatches ? "bg-indigo-600" : "bg-slate-300 dark:bg-slate-700"
+                  }`}
+                >
+                  <span
+                    className={`w-5 h-5 rounded-full bg-white shadow-sm transform transition-transform ${
+                      trackBatches ? "translate-x-5" : "translate-x-0"
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {trackBatches && (
+                <div className="mt-3 pt-3 border-t border-slate-200/70 dark:border-white/10 space-y-2.5">
+                  {editingProduct && draftBatches.length > 0 ? (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                        <span>
+                          <strong className="text-indigo-600 dark:text-indigo-300">
+                            {draftBatches.length}
+                          </strong>{" "}
+                          active FIFO {draftBatches.length === 1 ? "lot" : "lots"} · edit expiry dates below
+                        </span>
+                      </div>
+                      <div className="space-y-1.5">
+                        {draftBatches.map((batchItem) => {
+                          const expInfo = getExpiryStatus(batchItem.expiresAt);
+                          return (
+                            <div
+                              key={batchItem.id}
+                              className="p-2.5 rounded-xl bg-white/80 dark:bg-slate-950/60 border border-slate-200/80 dark:border-white/10 space-y-1.5"
+                            >
+                              <div className="flex items-center justify-between gap-2 text-xs">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="px-2 py-0.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-mono text-[10px] font-bold">
+                                    {batchItem.lotNumber}
+                                  </span>
+                                  <span className="text-slate-600 dark:text-slate-300 font-semibold truncate">
+                                    {batchItem.remainingQty} pcs
+                                  </span>
+                                </div>
+                                <span
+                                  className={`text-[10px] font-bold ${
+                                    expInfo.hasExpiry
+                                      ? expInfo.tone === "red"
+                                        ? "text-rose-500"
+                                        : expInfo.tone === "amber"
+                                          ? "text-amber-500"
+                                          : "text-emerald-600 dark:text-emerald-400"
+                                      : "text-slate-400"
+                                  }`}
+                                >
+                                  {expInfo.hasExpiry ? expInfo.label : "No expiry"}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="date"
+                                  value={batchItem.expiresAt ? toDateInputValue(batchItem.expiresAt) : ""}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setDraftBatches((prev) =>
+                                      prev.map((b) => {
+                                        if (b.id !== batchItem.id) return b;
+                                        if (!val) {
+                                          const copy = { ...b };
+                                          delete copy.expiresAt;
+                                          return copy;
+                                        }
+                                        return {
+                                          ...b,
+                                          expiresAt: fromDateInputValue(
+                                            val,
+                                            computeDefaultExpiryAt(b.addedAt || Date.now(), DEFAULT_FROZEN_EXPIRY_DAYS)
+                                          ),
+                                        };
+                                      })
+                                    );
+                                  }}
+                                  className="glass-input flex-1 py-1 px-2 text-xs font-semibold [color-scheme:light] dark:[color-scheme:dark]"
+                                />
+                                {category === "frozen" && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      triggerHaptic("light");
+                                      setDraftBatches((prev) =>
+                                        prev.map((b) =>
+                                          b.id === batchItem.id
+                                            ? {
+                                                ...b,
+                                                expiresAt: computeDefaultExpiryAt(
+                                                  b.addedAt || Date.now(),
+                                                  DEFAULT_FROZEN_EXPIRY_DAYS
+                                                ),
+                                              }
+                                            : b
+                                        )
+                                      );
+                                    }}
+                                    className="px-2 py-1 rounded-lg bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 text-[10px] font-bold border border-cyan-500/25 cursor-pointer shrink-0"
+                                  >
+                                    10d Std
+                                  </button>
+                                )}
+                                {category !== "frozen" && batchItem.expiresAt && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      triggerHaptic("light");
+                                      setDraftBatches((prev) =>
+                                        prev.map((b) => {
+                                          if (b.id !== batchItem.id) return b;
+                                          const copy = { ...b };
+                                          delete copy.expiresAt;
+                                          return copy;
+                                        })
+                                      );
+                                    }}
+                                    className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-500 text-[10px] font-bold border border-slate-200 dark:border-slate-700 cursor-pointer shrink-0"
+                                  >
+                                    Clear
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1 pl-0.5">
+                            Lot Number
+                          </label>
+                          <input
+                            type="text"
+                            value={lotNumber}
+                            onChange={(e) => setLotNumber(e.target.value.toUpperCase())}
+                            placeholder="LOT-3011-01"
+                            className="glass-input w-full py-1.5 px-2.5 font-mono text-xs font-bold"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1 pl-0.5">
+                            Added Date
+                          </label>
+                          <input
+                            type="date"
+                            value={addedDate}
+                            onChange={(e) => {
+                              const nextAdded = e.target.value;
+                              setAddedDate(nextAdded);
+                              if (!customExpiryTouched) {
+                                const baseMs = fromDateInputValue(nextAdded) || Date.now();
+                                setExpiryDate(
+                                  toDateInputValue(
+                                    computeDefaultExpiryAt(baseMs, DEFAULT_FROZEN_EXPIRY_DAYS)
+                                  )
+                                );
+                              }
+                            }}
+                            className="glass-input w-full py-1.5 px-2.5 text-xs font-semibold [color-scheme:light] dark:[color-scheme:dark]"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="rounded-xl p-2.5 bg-white/75 dark:bg-slate-950/60 border border-slate-200/70 dark:border-white/10 space-y-2">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div className="flex items-center gap-1.5">
+                            <Calendar size={13} className="text-indigo-500" />
+                            <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                              {category === "frozen" ? "Standard Expiry Date" : "Select Expiry Date"}
+                            </span>
+                          </div>
+                          {category !== "frozen" && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                triggerHaptic("light");
+                                setUseExpiry((prev) => !prev);
+                              }}
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold border cursor-pointer transition-colors ${
+                                useExpiry
+                                  ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
+                                  : "bg-slate-200/70 dark:bg-slate-800 text-slate-500 border-slate-300/60 dark:border-slate-700"
+                              }`}
+                            >
+                              {useExpiry ? "Date Enabled" : "No Expiry"}
+                            </button>
+                          )}
+                        </div>
+
+                        {(category === "frozen" || useExpiry) && (
+                          <div className="space-y-2">
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="date"
+                                value={expiryDate}
+                                onChange={(e) => {
+                                  setCustomExpiryTouched(true);
+                                  setExpiryDate(e.target.value);
+                                }}
+                                className="glass-input flex-1 py-1.5 px-2.5 text-xs font-bold [color-scheme:light] dark:[color-scheme:dark]"
+                              />
+                              <span className="px-2 py-1.5 rounded-xl bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-[11px] font-bold border border-indigo-500/20 whitespace-nowrap">
+                                {(() => {
+                                  const st = getExpiryStatus(fromDateInputValue(expiryDate));
+                                  return st.hasExpiry ? st.label : `${DEFAULT_FROZEN_EXPIRY_DAYS}d`;
+                                })()}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-[10px] font-semibold text-slate-400 mr-0.5">
+                                Quick set:
+                              </span>
+                              {(category === "frozen" ? [10, 7, 15, 30] : [3, 5, 7, 10, 30]).map(
+                                (days) => (
+                                  <button
+                                    key={days}
+                                    type="button"
+                                    onClick={() => {
+                                      triggerHaptic("light");
+                                      setCustomExpiryTouched(days !== DEFAULT_FROZEN_EXPIRY_DAYS);
+                                      const baseMs = fromDateInputValue(addedDate) || Date.now();
+                                      setExpiryDate(
+                                        toDateInputValue(computeDefaultExpiryAt(baseMs, days))
+                                      );
+                                    }}
+                                    className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer ${
+                                      days === DEFAULT_FROZEN_EXPIRY_DAYS && category === "frozen"
+                                        ? "bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-500/30"
+                                        : "bg-slate-100 dark:bg-slate-800 hover:bg-indigo-500/15 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700"
+                                    }`}
+                                  >
+                                    +{days}d{days === 10 && category === "frozen" ? " Std" : ""}
+                                  </button>
+                                )
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
             </motion.div>
           </div>
 
@@ -1476,14 +2183,43 @@ function AddProductModal({
 function AddStockModal({
   onClose,
   products,
+  initialProductId = null,
 }: {
   onClose: () => void;
   products: Product[];
+  initialProductId?: string | null;
 }) {
   const { user } = useAuth();
   const { updateProductOptimistic } = useGlobalProducts("");
-  const [selectedProducts, setSelectedProducts] = useState<Product[]>([]);
+  const [selectedProducts, setSelectedProducts] = useState<Product[]>(() => {
+    if (!initialProductId) return [];
+    const found = products.find((p) => p.id === initialProductId);
+    return found ? [found] : [];
+  });
   const [amount, setAmount] = useState("10");
+  const [inputUnit, setInputUnit] = useState<"packet" | "piece">(() => {
+    if (!initialProductId) return "piece";
+    const found = products.find((p) => p.id === initialProductId);
+    return normalizeUnitMode(found?.unitMode) === "packet" ? "packet" : "piece";
+  });
+  const [recordBatch, setRecordBatch] = useState<boolean>(() => {
+    if (!initialProductId) return false;
+    const found = products.find((p) => p.id === initialProductId);
+    return Boolean(
+      found?.trackBatches ||
+        (Array.isArray(found?.stockBatches) && found.stockBatches.length > 0)
+    );
+  });
+  const [lotNumber, setLotNumber] = useState<string>(() => {
+    const found = initialProductId ? products.find((p) => p.id === initialProductId) : undefined;
+    return generateDefaultLotNumber(found?.name, Date.now(), found?.stockBatches);
+  });
+  const [addedDate, setAddedDate] = useState<string>(() => toDateInputValue(Date.now()));
+  const [useExpiry, setUseExpiry] = useState<boolean>(true);
+  const [expiryDate, setExpiryDate] = useState<string>(() =>
+    toDateInputValue(computeDefaultExpiryAt(Date.now(), DEFAULT_FROZEN_EXPIRY_DAYS))
+  );
+  const [customExpiryTouched, setCustomExpiryTouched] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [pullState, setPullState] = useState<"half" | "full">("half");
   const [searchQuery, setSearchQuery] = useState("");
@@ -1491,6 +2227,36 @@ function AddStockModal({
   const [stockError, setStockError] = useState("");
   const perfMode = isPerformanceModeEnabled();
   const stockDragControls = useDragControls();
+
+  React.useEffect(() => {
+    if (selectedProducts.length === 1) {
+      const only = selectedProducts[0];
+      const uMode = normalizeUnitMode(only.unitMode);
+      setInputUnit(uMode === "packet" ? "packet" : "piece");
+      const isFrozenSel = normalizeProductCategory(only.category, only.name) === "frozen";
+      const hasBatches =
+        Boolean(only.trackBatches) ||
+        (Array.isArray(only.stockBatches) && only.stockBatches.length > 0);
+      if (isFrozenSel || hasBatches) {
+        setRecordBatch(true);
+        if (isFrozenSel) setUseExpiry(true);
+      }
+      setLotNumber(generateDefaultLotNumber(only.name, Date.now(), only.stockBatches));
+    } else if (selectedProducts.length > 1) {
+      const anyPacket = selectedProducts.some((p) => normalizeUnitMode(p.unitMode) === "packet");
+      if (!anyPacket) setInputUnit("piece");
+      const anyFrozen = selectedProducts.some(
+        (p) => normalizeProductCategory(p.category, p.name) === "frozen"
+      );
+      const anyTracked = selectedProducts.some(
+        (p) => p.trackBatches || (Array.isArray(p.stockBatches) && p.stockBatches.length > 0)
+      );
+      if (anyFrozen || anyTracked) {
+        setRecordBatch(true);
+        if (anyFrozen) setUseExpiry(true);
+      }
+    }
+  }, [selectedProducts]);
 
   React.useEffect(() => {
     preloadProductImages(products);
@@ -1507,24 +2273,36 @@ function AddStockModal({
     p.name.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
+  const hasPacketSelection = selectedProducts.some(
+    (p) => normalizeUnitMode(p.unitMode) === "packet"
+  );
+
+  const computePiecesToAddForProduct = (product: Product, rawCount: number) => {
+    if (inputUnit === "packet" && normalizeUnitMode(product.unitMode, product.packSize) === "packet") {
+      return rawCount * normalizePackSize("packet", product.packSize);
+    }
+    return rawCount;
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (selectedProducts.length === 0 || !amount || isSubmitting) return;
-    const addedStockCount = parseInt(amount, 10);
-    if (isNaN(addedStockCount) || addedStockCount < 1) {
+    const rawAddedCount = parseInt(amount, 10);
+    if (isNaN(rawAddedCount) || rawAddedCount < 1) {
       triggerHaptic("error");
       setStockError("Stock amount must be at least 1.");
       return;
     }
-    const exceedingProduct = selectedProducts.find(
-      (product) => (Number(product.stock) || 0) + addedStockCount > MAX_PRODUCT_STOCK
-    );
+    const exceedingProduct = selectedProducts.find((product) => {
+      const piecesToAdd = computePiecesToAddForProduct(product, rawAddedCount);
+      return (Number(product.stock) || 0) + piecesToAdd > MAX_PRODUCT_STOCK;
+    });
     if (exceedingProduct) {
       triggerHaptic("error");
       const current = Number(exceedingProduct.stock) || 0;
       const maxCanAdd = Math.max(0, MAX_PRODUCT_STOCK - current);
       setStockError(
-        `Cannot exceed maximum stock of ${MAX_PRODUCT_STOCK.toLocaleString("en-IN")} units for "${exceedingProduct.name}" (current: ${current}, max you can add: ${maxCanAdd}).`
+        `Cannot exceed maximum stock of ${MAX_PRODUCT_STOCK.toLocaleString("en-IN")} pieces for "${exceedingProduct.name}" (current: ${current}, max you can add: ${maxCanAdd} pcs).`
       );
       return;
     }
@@ -1532,20 +2310,75 @@ function AddStockModal({
     setIsSubmitting(true);
     triggerHaptic("medium");
     try {
+      const addedAtMs = fromDateInputValue(addedDate) ?? Date.now();
+      const expiresAtMs = useExpiry
+        ? fromDateInputValue(expiryDate) ??
+          computeDefaultExpiryAt(addedAtMs, DEFAULT_FROZEN_EXPIRY_DAYS)
+        : undefined;
+
       for (const product of selectedProducts) {
         if (!product.id) continue;
         const currentStock = Number(product.stock) || 0;
-        const newStock = Math.min(MAX_PRODUCT_STOCK, currentStock + addedStockCount);
-        updateProductOptimistic(product.id, { stock: newStock });
-        updateProduct(product.id, { stock: newStock }).catch((err) =>
+        const piecesToAdd = computePiecesToAddForProduct(product, rawAddedCount);
+        const newStock = Math.min(MAX_PRODUCT_STOCK, currentStock + piecesToAdd);
+        const isFrozenProd =
+          normalizeProductCategory(product.category, product.name) === "frozen";
+        const shouldTrackBatch =
+          isFrozenProd ||
+          recordBatch ||
+          Boolean(product.trackBatches) ||
+          (Array.isArray(product.stockBatches) && product.stockBatches.length > 0);
+        const prodExpiresAtMs =
+          isFrozenProd || useExpiry
+            ? expiresAtMs || computeDefaultExpiryAt(addedAtMs, DEFAULT_FROZEN_EXPIRY_DAYS)
+            : undefined;
+
+        const lotStr =
+          lotNumber.trim() ||
+          generateDefaultLotNumber(product.name, addedAtMs, product.stockBatches);
+        const prodPackSize =
+          normalizeUnitMode(product.unitMode, product.packSize) === "packet"
+            ? normalizePackSize("packet", product.packSize)
+            : undefined;
+        const nextBatches = shouldTrackBatch
+          ? appendStockBatch(
+              product.stockBatches,
+              createStockBatch({
+                productName: product.name,
+                qtyPieces: piecesToAdd,
+                packSize: prodPackSize,
+                packetCount:
+                  prodPackSize && prodPackSize > 1
+                    ? Math.round((piecesToAdd / prodPackSize) * 100) / 100
+                    : undefined,
+                lotNumber: lotStr,
+                addedAt: addedAtMs,
+                ...(prodExpiresAtMs !== undefined ? { expiresAt: prodExpiresAtMs } : {}),
+                existingBatches: product.stockBatches,
+              })
+            )
+          : undefined;
+
+        const updatePayload: Partial<Product> = {
+          stock: newStock,
+          ...(shouldTrackBatch
+            ? { trackBatches: true, stockBatches: nextBatches }
+            : {}),
+        };
+
+        updateProductOptimistic(product.id, updatePayload);
+        updateProduct(product.id, updatePayload, currentStock).catch((err) =>
           console.error("Background stock update error:", err)
         );
         if (user) {
+          const lotNote = shouldTrackBatch
+            ? ` [Lot ${lotStr}${
+                expiresAtMs ? `, Exp ${formatBatchDateShort(expiresAtMs)}` : ""
+              }]`
+            : "";
           logActivity(
             "stock_modification",
-            `Bulk added ${addedStockCount} units to stock of "${
-              product.name
-            }" (New stock: ${newStock})`,
+            `Bulk added ${piecesToAdd} pcs to stock of "${product.name}" (New stock: ${newStock})${lotNote}`,
             user.uid,
             user.displayName || "Admin",
             user.email || ""
@@ -1566,7 +2399,7 @@ function AddStockModal({
     pullState === "full"
       ? "92vh"
       : selectedProducts.length > 0
-      ? "74vh"
+      ? "82vh"
       : "64vh";
 
   return (
@@ -1941,11 +2774,13 @@ function AddStockModal({
                           <p className="font-bold text-sm text-slate-800 dark:text-slate-200 truncate leading-snug">
                             {p.name}
                           </p>
-                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
-                            Stock:{" "}
-                            <span className="font-mono font-bold text-slate-700 dark:text-slate-300">
-                              {p.stock}
-                            </span>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug truncate">
+                            {(() => {
+                              const uInfo = formatStockWithUnits(p.stock, p.unitMode, p.packSize);
+                              return normalizeUnitMode(p.unitMode, p.packSize) === "packet"
+                                ? `${uInfo.primary} · ${p.stock} pcs`
+                                : `Stock: ${p.stock} pcs`;
+                            })()}
                           </p>
                         </motion.div>
                       </motion.div>
@@ -1968,48 +2803,238 @@ function AddStockModal({
                     damping: 30,
                     mass: 0.72,
                   }}
-                  className="space-y-4 pt-2 shrink-0"
+                  className="space-y-3 pt-2 shrink-0"
                 >
-                  <div className="bg-slate-50/60 dark:bg-slate-900/40 p-4 rounded-2xl border border-slate-100 dark:border-slate-800/50">
-                    <div className="flex justify-between items-center mb-2.5">
-                      <label className="text-xs font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">
-                        Add Quantity to {selectedProducts.length} Item(s)
-                      </label>
-                      <span className="text-[10px] bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400 px-2 py-0.5 rounded-full font-bold">
-                        Selected
-                      </span>
+                  <div className="max-h-[38vh] overflow-y-auto overscroll-contain custom-scrollbar space-y-2.5 pr-0.5">
+                    <div className="bg-slate-50/80 dark:bg-slate-900/50 p-3.5 rounded-2xl border border-slate-200/70 dark:border-slate-800/70">
+                      <div className="flex justify-between items-center gap-2 mb-2 flex-wrap">
+                        <label className="text-xs font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">
+                          Add {inputUnit === "packet" && hasPacketSelection ? "Packets" : "Quantity"} ({selectedProducts.length} selected)
+                        </label>
+                        {hasPacketSelection && (
+                          <div className="inline-flex rounded-xl p-0.5 bg-white dark:bg-slate-950 border border-slate-200/80 dark:border-slate-700">
+                            {(["packet", "piece"] as const).map((u) => (
+                              <button
+                                key={u}
+                                type="button"
+                                onClick={() => {
+                                  triggerHaptic("selection");
+                                  setInputUnit(u);
+                                }}
+                                className={`px-2 py-0.5 rounded-lg text-[10px] font-bold transition-colors cursor-pointer ${
+                                  inputUnit === u
+                                    ? "bg-indigo-600 text-white"
+                                    : "text-slate-500 dark:text-slate-400"
+                                }`}
+                              >
+                                {u === "packet" ? "Packets" : "Pieces"}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                      <input
+                        type="number"
+                        min="1"
+                        max={MAX_PRODUCT_STOCK}
+                        required
+                        value={amount}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          if (raw === "") {
+                            setAmount("");
+                            return;
+                          }
+                          const num = parseInt(raw, 10);
+                          if (!isNaN(num) && num > MAX_PRODUCT_STOCK) {
+                            triggerHaptic("warning");
+                            setAmount(String(MAX_PRODUCT_STOCK));
+                            setStockError(`Maximum stock per product is ${MAX_PRODUCT_STOCK.toLocaleString("en-IN")} units.`);
+                          } else {
+                            setAmount(raw);
+                          }
+                        }}
+                        className="glass-input w-full font-mono text-xl py-2 px-3.5 rounded-xl border border-slate-200 dark:border-slate-800 focus:border-indigo-500"
+                        placeholder="e.g. 10"
+                      />
+                      {hasPacketSelection && inputUnit === "packet" && selectedProducts.length === 1 && (
+                        <p className="mt-1.5 text-[11px] font-semibold text-indigo-600 dark:text-indigo-300 font-mono">
+                          +{parseInt(amount || "0", 10) || 0} pkt = +
+                          {computePiecesToAddForProduct(
+                            selectedProducts[0],
+                            Math.max(0, parseInt(amount || "0", 10) || 0)
+                          )}{" "}
+                          pcs (1 pkt = {normalizePackSize("packet", selectedProducts[0].packSize)} pcs)
+                        </p>
+                      )}
                     </div>
-                    <input
-                      type="number"
-                      min="1"
-                      max={MAX_PRODUCT_STOCK}
-                      required
-                      value={amount}
-                      onChange={(e) => {
-                        const raw = e.target.value;
-                        if (raw === "") {
-                          setAmount("");
-                          return;
-                        }
-                        const num = parseInt(raw, 10);
-                        if (!isNaN(num) && num > MAX_PRODUCT_STOCK) {
-                          triggerHaptic("warning");
-                          setAmount(String(MAX_PRODUCT_STOCK));
-                          setStockError(`Maximum stock per product is ${MAX_PRODUCT_STOCK.toLocaleString("en-IN")} units.`);
-                        } else {
-                          setAmount(raw);
-                        }
-                      }}
-                      className="glass-input w-full font-mono text-xl py-2.5 px-4 rounded-xl border border-slate-200 dark:border-slate-800 focus:border-indigo-500"
-                      placeholder="e.g. 10"
-                    />
+
+                    {/* Optional Batch / Lot / 10-Day Frozen or Custom Expiry Date */}
+                    {(() => {
+                      const hasFrozenSelected = selectedProducts.some(
+                        (p) => normalizeProductCategory(p.category, p.name) === "frozen"
+                      );
+                      return (
+                        <div
+                          className={`p-3 rounded-2xl border ${
+                            hasFrozenSelected
+                              ? "bg-gradient-to-br from-cyan-500/[0.06] via-slate-50/90 to-indigo-500/[0.06] dark:from-cyan-500/10 dark:via-slate-900/60 dark:to-indigo-500/10 border-cyan-500/25"
+                              : "bg-slate-50/80 dark:bg-slate-900/50 border-slate-200/70 dark:border-slate-800/70"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <Layers
+                                size={14}
+                                className={hasFrozenSelected ? "text-cyan-500 shrink-0" : "text-indigo-500 shrink-0"}
+                              />
+                              <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                                <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                                  {hasFrozenSelected
+                                    ? "Lot & 10-Day Frozen Expiry"
+                                    : "Record Lot & Expiry Date"}
+                                </span>
+                                {hasFrozenSelected && (
+                                  <span className="px-1.5 py-0.5 rounded-full bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 text-[9px] font-extrabold uppercase tracking-wider border border-cyan-500/25">
+                                    10d Std
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={recordBatch}
+                              onClick={() => {
+                                triggerHaptic("selection");
+                                setRecordBatch((prev) => !prev);
+                              }}
+                              className={`relative inline-flex items-center w-10 h-5 rounded-full p-0.5 transition-colors cursor-pointer shrink-0 ${
+                                recordBatch ? "bg-indigo-600" : "bg-slate-300 dark:bg-slate-700"
+                              }`}
+                            >
+                              <span
+                                className={`w-4 h-4 rounded-full bg-white shadow-sm transform transition-transform ${
+                                  recordBatch ? "translate-x-5" : "translate-x-0"
+                                }`}
+                              />
+                            </button>
+                          </div>
+
+                          {recordBatch && (
+                            <div className="mt-2.5 pt-2.5 border-t border-slate-200/70 dark:border-white/10 space-y-2">
+                              <div className="grid grid-cols-2 gap-2">
+                                <div>
+                                  <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-0.5">
+                                    Lot No.
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={lotNumber}
+                                    onChange={(e) => setLotNumber(e.target.value.toUpperCase())}
+                                    className="glass-input w-full py-1.5 px-2.5 font-mono text-xs font-bold"
+                                    placeholder="LOT-3011-02"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-0.5">
+                                    Added Date
+                                  </label>
+                                  <input
+                                    type="date"
+                                    value={addedDate}
+                                    onChange={(e) => {
+                                      const nextAdded = e.target.value;
+                                      setAddedDate(nextAdded);
+                                      if (!customExpiryTouched) {
+                                        const baseMs = fromDateInputValue(nextAdded) || Date.now();
+                                        setExpiryDate(
+                                          toDateInputValue(
+                                            computeDefaultExpiryAt(baseMs, DEFAULT_FROZEN_EXPIRY_DAYS)
+                                          )
+                                        );
+                                      }
+                                    }}
+                                    className="glass-input w-full py-1.5 px-2 text-xs font-semibold [color-scheme:light] dark:[color-scheme:dark]"
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="space-y-1.5">
+                                <div className="flex items-center justify-between gap-2 flex-wrap">
+                                  <div className="flex items-center gap-1.5">
+                                    <Calendar size={12} className="text-indigo-500" />
+                                    <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                                      {hasFrozenSelected ? "Frozen Expiry Date" : "Select Expiry Date"}
+                                    </span>
+                                  </div>
+                                  {!hasFrozenSelected && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        triggerHaptic("light");
+                                        setUseExpiry((prev) => !prev);
+                                      }}
+                                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold border cursor-pointer ${
+                                        useExpiry
+                                          ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
+                                          : "bg-slate-200/70 dark:bg-slate-800 text-slate-500 border-slate-300/60"
+                                      }`}
+                                    >
+                                      {useExpiry ? "Date Enabled" : "No Expiry"}
+                                    </button>
+                                  )}
+                                </div>
+
+                                {(hasFrozenSelected || useExpiry) && (
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <input
+                                      type="date"
+                                      value={expiryDate}
+                                      onChange={(e) => {
+                                        setCustomExpiryTouched(true);
+                                        setExpiryDate(e.target.value);
+                                      }}
+                                      className="glass-input flex-1 min-w-[130px] py-1 px-2 text-xs font-semibold [color-scheme:light] dark:[color-scheme:dark]"
+                                    />
+                                    <div className="flex items-center gap-1">
+                                      {(hasFrozenSelected ? [10, 7, 15] : [3, 7, 10, 30]).map((days) => (
+                                        <button
+                                          key={days}
+                                          type="button"
+                                          onClick={() => {
+                                            triggerHaptic("light");
+                                            setCustomExpiryTouched(days !== DEFAULT_FROZEN_EXPIRY_DAYS);
+                                            const baseMs = fromDateInputValue(addedDate) || Date.now();
+                                            setExpiryDate(
+                                              toDateInputValue(computeDefaultExpiryAt(baseMs, days))
+                                            );
+                                          }}
+                                          className={`px-1.5 py-1 rounded-lg text-[10px] font-bold border cursor-pointer ${
+                                            days === 10 && hasFrozenSelected
+                                              ? "bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-500/30"
+                                              : "bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 border-indigo-500/20"
+                                          }`}
+                                        >
+                                          +{days}d
+                                        </button>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                   <motion.button
                     type="submit"
                     disabled={isSubmitting}
                     whileHover={isSubmitting ? undefined : { scale: 1.01, y: -1 }}
                     whileTap={isSubmitting ? undefined : { scale: 0.975 }}
-                    className="w-full py-4 rounded-2xl font-black text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors shadow-lg shadow-indigo-600/30 flex items-center justify-center gap-2 cursor-pointer transform-gpu"
+                    className="w-full py-3.5 rounded-2xl font-black text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors shadow-lg shadow-indigo-600/30 flex items-center justify-center gap-2 cursor-pointer transform-gpu"
                   >
                     {isSubmitting ? (
                       <span className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />

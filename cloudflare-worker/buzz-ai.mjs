@@ -80,6 +80,9 @@ const VALID_ACTION_TYPES = new Set([
 const EVENTS_KV_KEY = "events:ring_v2";
 const DO_STATE_KEY = "hub_state_v2";
 const STOCK_STATE_KV_KEY = "pos:stock_state_v1";
+const STORE_PRODUCTS_KV_KEY = "store:products_snapshot_v1";
+const STORE_BILLS_KV_KEY = "store:bills_snapshot_v1";
+const STORE_COSTS_KV_KEY = "store:costs_snapshot_v1";
 const GOVERNANCE_KV_KEY = "auth:governance_v1";
 const BACKUP_INDEX_KV_KEY = "backups:index_v1";
 const MAX_EVENTS_BUFFER = 300;
@@ -89,6 +92,7 @@ const LONG_DEDUPE_WINDOW_MS = 24 * 60 * 60 * 1000; // 24 hours for broadcasts, s
 
 const FIRESTORE_PROJECT_ID = "tidy-byte-g5xj8";
 const FIRESTORE_DB_ID = "ai-studio-remixbuzzv111-8ceddc6a-4499-4e60-a805-dedb47b5266b";
+const FIRESTORE_API_KEY = "AIzaSyBhbO3om_V-n5RJ471DtuPNAvoUkElIjz4";
 const FIRESTORE_REST_BASE = `https://firestore.googleapis.com/v1/projects/${FIRESTORE_PROJECT_ID}/databases/${FIRESTORE_DB_ID}/documents`;
 
 function jsonResponse(body, status = 200, extraHeaders = {}) {
@@ -162,6 +166,18 @@ export function buildCanonicalKey(kind, item = {}, fallbackId = "") {
     return explicit || `unset_buy_cost_${getIstDateIso(ts)}`;
   }
 
+  if (k === "buy_cost_set") {
+    if (explicit.startsWith("buy_cost_set_")) return explicit;
+    const pid = String(item.productId || item.id || ts).trim();
+    return explicit || `buy_cost_set_${pid}_${ts}`;
+  }
+
+  if (k === "expiry_reminder") {
+    if (explicit.startsWith("expiry_")) return explicit;
+    const pid = String(item.productId || item.id || "batch").trim();
+    return explicit || `expiry_${pid}_${getIstDateIso(ts)}`;
+  }
+
   return explicit || fallbackId;
 }
 
@@ -183,17 +199,18 @@ export function normalizeServerEvent(item, now = Date.now()) {
   let targetAudience = "all";
   if (audienceRaw === "admins" || audienceRaw === "users" || audienceRaw === "all") {
     targetAudience = audienceRaw;
-  } else if (kind === "security" || kind === "digest" || kind === "buy_cost_reminder") {
-    targetAudience = "admins";
   }
 
   const realAdminsOnly =
-    item.realAdminsOnly === true || kind === "security" || kind === "buy_cost_reminder";
+    item.realAdminsOnly === true || kind === "security" || kind === "buy_cost_reminder" || kind === "buy_cost_set";
+  if (realAdminsOnly || kind === "digest" || kind === "backup") {
+    targetAudience = "admins";
+  }
 
   const excludeOriginator =
     typeof item.excludeOriginator === "boolean"
       ? item.excludeOriginator
-      : kind === "security" || kind === "broadcast";
+      : kind === "security" || kind === "broadcast" || kind === "buy_cost_set";
 
   const formattedTitle =
     kind === "broadcast" && title && !title.startsWith("🔔")
@@ -213,6 +230,7 @@ export function normalizeServerEvent(item, now = Date.now()) {
     excludeOriginator,
     sourceUid: String(item.sourceUid || "").trim(),
     sourceEmail: String(item.sourceEmail || "").trim().toLowerCase(),
+    ...(item.sourceName ? { sourceName: String(item.sourceName).trim() } : {}),
     sourceDeviceId: String(item.sourceDeviceId || "").trim(),
     productId: item.productId ? String(item.productId).trim() : undefined,
     productName: item.productName ? String(item.productName).trim() : undefined,
@@ -287,9 +305,10 @@ export function filterEventsForClient(events, client = {}) {
   const email = String(client.email || "").trim().toLowerCase();
   const role = String(client.role || "user").trim().toLowerCase();
   const isRealAdmin =
-    client.isRealAdmin === true ||
-    String(client.isRealAdmin || "").trim().toLowerCase() === "true" ||
-    role === "superadmin";
+    role !== "user" &&
+    (client.isRealAdmin === true ||
+      String(client.isRealAdmin || "").trim().toLowerCase() === "true" ||
+      role === "superadmin");
   const isAdmin = isRealAdmin || role === "admin" || role === "true";
   const deviceId = String(client.deviceId || "").trim();
 
@@ -298,11 +317,20 @@ export function filterEventsForClient(events, client = {}) {
     if (Number(ev.cursor || 0) <= since) return false;
 
     const kind = String(ev.kind || "stock").trim().toLowerCase();
+    const evAudience = String(ev.targetAudience || "all").trim().toLowerCase();
 
     // Strict security & real-admin enforcement
-    if (ev.realAdminsOnly === true || kind === "security" || kind === "buy_cost_reminder") {
+    if (ev.realAdminsOnly === true || kind === "security" || kind === "buy_cost_reminder" || kind === "buy_cost_set") {
       if (!isRealAdmin) return false;
     }
+
+    // Admin-only categories never reach normal users
+    if (kind === "digest" || kind === "backup") {
+      if (!isAdmin) return false;
+    }
+
+    // Normal-user-only alerts never reach admins or real admins
+    if (evAudience === "users" && isAdmin) return false;
 
     // Security events NEVER deliver to the intruder's account or originating device
     if (kind === "security") {
@@ -312,13 +340,14 @@ export function filterEventsForClient(events, client = {}) {
       return true;
     }
 
-    // Broadcast events NEVER deliver back to the sender
-    if (kind === "broadcast") {
-      if (uid && ev.sourceUid && ev.sourceUid === uid) return false;
-      if (deviceId && ev.sourceDeviceId && ev.sourceDeviceId === deviceId) return false;
-    } else if (ev.excludeOriginator === true) {
-      if (deviceId && ev.sourceDeviceId && ev.sourceDeviceId === deviceId) return false;
-      if (!deviceId && uid && ev.sourceUid && ev.sourceUid === uid) return false;
+    // Broadcast & originator-excluded events exclude ONLY the sending physical device so multi-device
+    // installs signed into the same account still receive notifications (falls back to uid only if no deviceId).
+    if (kind === "broadcast" || ev.excludeOriginator === true) {
+      if (deviceId && ev.sourceDeviceId) {
+        if (ev.sourceDeviceId === deviceId) return false;
+      } else if (uid && ev.sourceUid && ev.sourceUid === uid) {
+        return false;
+      }
     }
 
     // Conflict alerts go to admins AND the bill's creator (targetUid)
@@ -330,8 +359,8 @@ export function filterEventsForClient(events, client = {}) {
     }
 
     // Audience checks for all other event kinds
-    if (ev.targetAudience === "admins" && !isAdmin) return false;
-    if (ev.targetAudience === "users" && isAdmin) return false;
+    if (evAudience === "admins" && !isAdmin) return false;
+    if (evAudience === "users" && isAdmin) return false;
     return true;
   });
 }
@@ -598,12 +627,23 @@ export class BuzzNotificationHub {
         ws.send(JSON.stringify({ type: "pong", serverTime: Date.now() }));
       } else if (parsed?.type === "update_context") {
         const prev = ws.deserializeAttachment() || {};
+        const nextUid = String(parsed.uid ?? prev.uid ?? "").trim();
+        const nextRole = nextUid
+          ? String(parsed.role ?? prev.role ?? "user").trim().toLowerCase()
+          : "user";
+        const nextRealAdmin =
+          nextUid && nextRole !== "user"
+            ? typeof parsed.isRealAdmin === "boolean"
+              ? parsed.isRealAdmin
+              : nextRole === "superadmin"
+                ? true
+                : Boolean(prev.isRealAdmin)
+            : false;
         ws.serializeAttachment({
-          uid: String(parsed.uid ?? prev.uid ?? "").trim(),
-          email: String(parsed.email ?? prev.email ?? "").trim().toLowerCase(),
-          role: String(parsed.role ?? prev.role ?? "user").trim().toLowerCase(),
-          isRealAdmin:
-            typeof parsed.isRealAdmin === "boolean" ? parsed.isRealAdmin : Boolean(prev.isRealAdmin),
+          uid: nextUid,
+          email: nextUid ? String(parsed.email ?? prev.email ?? "").trim().toLowerCase() : "",
+          role: nextRole,
+          isRealAdmin: nextRealAdmin,
           deviceId: String(parsed.deviceId ?? prev.deviceId ?? "").trim(),
         });
       }
@@ -1211,8 +1251,8 @@ async function fetchFirestoreCollection(collectionName) {
   let pageToken = "";
   for (let page = 0; page < 25; page++) {
     const queryStr = pageToken
-      ? `?pageSize=300&pageToken=${encodeURIComponent(pageToken)}`
-      : `?pageSize=300`;
+      ? `?pageSize=300&pageToken=${encodeURIComponent(pageToken)}&key=${encodeURIComponent(FIRESTORE_API_KEY)}`
+      : `?pageSize=300&key=${encodeURIComponent(FIRESTORE_API_KEY)}`;
     const res = await fetch(`${FIRESTORE_REST_BASE}/${collectionName}${queryStr}`);
     if (!res.ok) break;
     const data = await res.json().catch(() => ({}));
@@ -1226,6 +1266,174 @@ async function fetchFirestoreCollection(collectionName) {
   return allDocs;
 }
 
+async function fetchFirestoreBuyPricesMap() {
+  try {
+    const res = await fetch(
+      `${FIRESTORE_REST_BASE}/settings/product_buy_prices?key=${encodeURIComponent(FIRESTORE_API_KEY)}`
+    );
+    if (!res.ok) return {};
+    const docObj = await res.json().catch(() => null);
+    const decoded = docObj ? decodeFirestoreDoc(docObj) : null;
+    return decoded?.items && typeof decoded.items === "object" ? decoded.items : {};
+  } catch {
+    return {};
+  }
+}
+
+async function fetchStoreCollectionWithFallback(env, collectionName, kvKey) {
+  const firestoreDocs = await fetchFirestoreCollection(collectionName);
+  if (firestoreDocs.length > 0) {
+    return firestoreDocs;
+  }
+  if (env?.BUZZ_EVENTS_KV && kvKey) {
+    try {
+      const saved = await env.BUZZ_EVENTS_KV.get(kvKey, "json");
+      if (saved && Array.isArray(saved.items)) {
+        return saved.items;
+      }
+    } catch {}
+  }
+  return [];
+}
+
+function getIstDayStartMs(ms = Date.now()) {
+  const istStr = getIstDateIso(ms);
+  return Date.parse(`${istStr}T00:00:00.000+05:30`);
+}
+
+function collectBatchExpiryEvents(products, now = Date.now(), businessDate = getIstDateIso(now)) {
+  const events = [];
+  const todayIstStart = getIstDayStartMs(now);
+  for (const prod of products) {
+    if (!prod || !prod.id || prod.deleted) continue;
+    const batches = Array.isArray(prod.stockBatches) ? prod.stockBatches : [];
+    if (batches.length === 0) continue;
+    for (const b of batches) {
+      if (!b || typeof b !== "object") continue;
+      const rem = Math.max(0, Math.floor(Number(b.remainingQty ?? b.quantity ?? 0) || 0));
+      const exp = Number(b.expiresAt || 0);
+      if (rem <= 0 || exp <= 0) continue;
+      const expIstStart = getIstDayStartMs(exp);
+      const daysLeft = Math.round((expIstStart - todayIstStart) / 86400000);
+      if (daysLeft > 2) continue;
+
+      const lotLabel = String(b.lotNumber || "LOT").trim();
+      const lotKeySafe = lotLabel.replace(/[^a-zA-Z0-9_-]/g, "_");
+      const packSize = Math.max(1, Math.floor(Number(prod.packSize || b.packSize || 1)));
+      const unitDesc =
+        prod.unitMode === "packet" && packSize > 1
+          ? `${rem} pcs (${Math.floor(rem / packSize)} pkt${rem % packSize > 0 ? ` + ${rem % packSize} pcs` : ""})`
+          : `${rem} pcs`;
+
+      let title = "⏰ Batch Expiring Soon";
+      let body = `"${prod.name || "Product"}" · Lot ${lotLabel} (${unitDesc}) expires in ${daysLeft} days (${getIstDateIso(exp)}).`;
+      let severity = "normal";
+      if (daysLeft < 0) {
+        const ago = Math.abs(daysLeft);
+        title = "🚨 Stock Batch Expired";
+        body = `"${prod.name || "Product"}" · Lot ${lotLabel} (${unitDesc}) expired ${ago === 1 ? "yesterday" : `${ago} days ago`}! Remove from sale.`;
+        severity = "high";
+      } else if (daysLeft === 0) {
+        title = "⏰ Batch Expires Today";
+        body = `"${prod.name || "Product"}" · Lot ${lotLabel} (${unitDesc}) expires today (${getIstDateIso(exp)})!`;
+        severity = "high";
+      } else if (daysLeft === 1) {
+        title = "⚠️ Batch Expires Tomorrow";
+        body = `"${prod.name || "Product"}" · Lot ${lotLabel} (${unitDesc}) expires tomorrow (${getIstDateIso(exp)}).`;
+        severity = "high";
+      }
+
+      const stage = daysLeft <= 0 ? "due" : "soon";
+      const canonicalKey = `expiry_${prod.id}_${lotKeySafe}_${stage}_${businessDate}`;
+      events.push({
+        id: `${canonicalKey}_${now}`,
+        kind: "expiry_reminder",
+        severity,
+        title,
+        body,
+        canonicalKey,
+        productId: String(prod.id),
+        productName: String(prod.name || ""),
+        stock: rem,
+        targetAudience: "all",
+        excludeOriginator: false,
+        sourceUid: "cloudflare_cron",
+        sourceDeviceId: "cloudflare_cron",
+        timestamp: now,
+      });
+    }
+  }
+  return events;
+}
+
+async function handleStoreSync(request, env) {
+  const body = await request.json().catch(() => null);
+  if (!body || typeof body !== "object") {
+    return jsonResponse({ error: "Invalid JSON body" }, 400);
+  }
+  const now = Date.now();
+  const businessDate = getIstDateIso(now);
+  let syncedProducts = [];
+  let expiryPublished = 0;
+
+  if (env?.BUZZ_EVENTS_KV) {
+    if (Array.isArray(body.products)) {
+      const compactProducts = body.products
+        .filter((p) => p && p.id && p.name)
+        .slice(0, 1500)
+        .map((p) => {
+          const { image: _omitImg, ...rest } = p;
+          return rest;
+        });
+      syncedProducts = compactProducts;
+      await env.BUZZ_EVENTS_KV.put(
+        STORE_PRODUCTS_KV_KEY,
+        JSON.stringify({ updatedAt: now, items: compactProducts })
+      );
+    }
+    if (Array.isArray(body.bills)) {
+      const compactBills = body.bills
+        .filter((b) => b && b.id)
+        .slice(0, 2000)
+        .map((b) => ({
+          id: b.id,
+          total: Number(b.total) || 0,
+          date: Number(b.date) || 0,
+          status: b.status || "completed",
+          isUdhar: Boolean(b.isUdhar),
+        }));
+      await env.BUZZ_EVENTS_KV.put(
+        STORE_BILLS_KV_KEY,
+        JSON.stringify({ updatedAt: now, items: compactBills })
+      );
+    }
+    if (Array.isArray(body.otherCosts)) {
+      const compactCosts = body.otherCosts
+        .filter((c) => c && c.id)
+        .slice(0, 1500);
+      await env.BUZZ_EVENTS_KV.put(
+        STORE_COSTS_KV_KEY,
+        JSON.stringify({ updatedAt: now, items: compactCosts })
+      );
+    }
+  }
+
+  if (syncedProducts.length > 0) {
+    const expiryEvents = collectBatchExpiryEvents(syncedProducts, now, businessDate);
+    if (expiryEvents.length > 0) {
+      const res = await appendEventsToHub(env, expiryEvents);
+      expiryPublished = res.added.length;
+    }
+  }
+
+  return jsonResponse({
+    ok: true,
+    productsSynced: syncedProducts.length,
+    expiryAlertsPublished: expiryPublished,
+    updatedAt: now,
+  });
+}
+
 function getIstDateIso(ms = Date.now()) {
   const istMs = ms + 5.5 * 60 * 60 * 1000;
   return new Date(istMs).toISOString().slice(0, 10);
@@ -1236,9 +1444,9 @@ async function runNightlyBackupAndDigest(env, publishDigest = true) {
   // Shift close runs at 1:00 AM IST; summarize the business day that just closed (2h earlier is still that IST date)
   const businessDate = getIstDateIso(now - 2 * 60 * 60 * 1000);
   const [products, bills, otherCosts] = await Promise.all([
-    fetchFirestoreCollection("products"),
-    fetchFirestoreCollection("bills"),
-    fetchFirestoreCollection("other_costs"),
+    fetchStoreCollectionWithFallback(env, "products", STORE_PRODUCTS_KV_KEY),
+    fetchStoreCollectionWithFallback(env, "bills", STORE_BILLS_KV_KEY),
+    fetchStoreCollectionWithFallback(env, "other_costs", STORE_COSTS_KV_KEY),
   ]);
 
   // Strip heavy base64 images from nightly KV snapshot to stay well under KV value limits while preserving all data
@@ -1349,7 +1557,10 @@ async function runNightlyBackupAndDigest(env, publishDigest = true) {
 async function runDailyMorningReminders(env) {
   const now = Date.now();
   const businessDate = getIstDateIso(now);
-  const products = await fetchFirestoreCollection("products");
+  const [products, buyPricesItems] = await Promise.all([
+    fetchStoreCollectionWithFallback(env, "products", STORE_PRODUCTS_KV_KEY),
+    fetchFirestoreBuyPricesMap(),
+  ]);
   const validProducts = products.filter((p) => p && p.id && !p.deleted);
   const publishedEvents = [];
 
@@ -1407,11 +1618,27 @@ async function runDailyMorningReminders(env) {
 
   // 2. Daily Missing Buy-Cost Reminder (Real Admins Only, for items missing buy cost > 24h)
   const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+  const buyPriceByName = {};
+  for (const entry of Object.values(buyPricesItems || {})) {
+    if (entry && entry.name && Number(entry.costPrice) > 0) {
+      buyPriceByName[String(entry.name).toLowerCase().trim()] = Number(entry.costPrice);
+    }
+  }
   const overdueBuyCost = validProducts.filter((p) => {
-    const buyPrice = Number(p.buyPrice || p.costPrice || p.purchasePrice || 0);
+    const mapEntry = buyPricesItems?.[String(p.id)] || {};
+    const buyPrice = Number(
+      p.buyPrice ||
+        p.costPrice ||
+        p.purchasePrice ||
+        mapEntry.costPrice ||
+        buyPriceByName[String(p.name || "").toLowerCase().trim()] ||
+        0
+    );
     const hasBatchCost =
-      Array.isArray(p.costBatches) &&
-      p.costBatches.some((b) => Number(b?.unitCost || b?.cost || 0) > 0);
+      (Array.isArray(p.costBatches) &&
+        p.costBatches.some((b) => Number(b?.costPrice || b?.unitCost || b?.cost || 0) > 0)) ||
+      (Array.isArray(mapEntry.costBatches) &&
+        mapEntry.costBatches.some((b) => Number(b?.costPrice || b?.unitCost || b?.cost || 0) > 0));
     if (buyPrice > 0 || hasBatchCost) return false;
     const createdAt = Number(p.createdAt || 0);
     return createdAt > 0 && now - createdAt >= ONE_DAY_MS;
@@ -1447,6 +1674,12 @@ async function runDailyMorningReminders(env) {
     });
   }
 
+  // 3. Frozen / Batch Expiry Notifications (<= 2 days left or already expired)
+  const expiryEvents = collectBatchExpiryEvents(validProducts, now, businessDate);
+  if (expiryEvents.length > 0) {
+    publishedEvents.push(...expiryEvents);
+  }
+
   let res = { added: [], latestCursor: 0 };
   if (publishedEvents.length > 0) {
     res = await appendEventsToHub(env, publishedEvents);
@@ -1454,9 +1687,11 @@ async function runDailyMorningReminders(env) {
 
   return {
     businessDate,
+    productsEvaluated: validProducts.length,
     outOfStockCount: outOfStock.length,
     lowStockCount: lowStock.length,
     overdueBuyCostCount: overdueBuyCost.length,
+    expiringBatchCount: expiryEvents.length,
     publishedCount: res.added.length,
     latestCursor: res.latestCursor,
   };
@@ -2144,21 +2379,42 @@ async function handleChatJson(request, env) {
   }
 }
 
-const STRICT_TRANSCRIBE_PROMPT = `Transcribe this spoken audio clip accurately for a retail store voice assistant in West Bengal, India.
-STRICT LANGUAGE & SCRIPT RULES (MANDATORY):
-1. ALLOWED LANGUAGES ONLY: English, Bengali (বাংলা), and Hindi (हिन्दी) — including natural mixed Bengali+English ("Banglish") and Hindi+English ("Hinglish") code-switching (e.g., "ghop ghop এর 10 টা stock add করো", "আজকে sales কত হয়েছে", "आज की sale कितनी हुई").
-2. ALLOWED SCRIPTS ONLY: Latin (English), Bengali (বাংলা), and Devanagari (हिन्दी).
+const STRICT_TRANSCRIBE_PROMPT = `Transcribe this spoken audio clip verbatim for a retail store voice assistant in West Bengal, India.
+STRICT LANGUAGE & NATIVE SCRIPT RULES (MANDATORY):
+1. ALLOWED LANGUAGES ONLY: Bengali (বাংলা), English, and Hindi (हिन्दी).
+2. MANDATORY SCRIPT MATCHING RULE (CRITICAL):
+   - EVERY Bengali word, verb, pronoun, particle, or sentence MUST be written strictly in Bengali script (বাংলা লিপি) — NEVER transliterate or spell Bengali words in English/Latin letters (for example, NEVER write "ajke koto bikri hoyeche", "doi er stock add koro", "amake dekhao" — ALWAYS write "আজকে কত বিক্রি হয়েছে", "দই এর stock add করো", "আমাকে দেখাও").
+   - EVERY Hindi word MUST be written strictly in Devanagari script (हिन्दी / देवनागरी) — NEVER transliterate Hindi into English/Latin letters.
+   - Use English alphabet (Latin letters) ONLY for genuine English words or English product names spoken in English (like "stock", "price", "bill", "add", "delete", "frozen"). If the speaker switches naturally between Bengali and English in the same sentence, write the English words in English and ALL Bengali words/suffixes in Bengali script (বাংলা).
 3. ABSOLUTELY FORBIDDEN LANGUAGES & SCRIPTS: NEVER transcribe this audio as Punjabi (Gurmukhi ਪੰਜਾਬੀ or Shahmukhi/Urdu پنجابی), Gujarati, Marathi, Odia, Tamil, Telugu, Kannada, Malayalam, Arabic, or any other language/script.
-4. DISAMBIGUATION RULE: Short or noisy Bengali speech can sometimes sound superficially similar to Punjabi or Urdu — NEVER output Punjabi or Urdu. If speech is ambiguous between Bengali and Punjabi/Urdu/other Indic languages, ALWAYS interpret and transcribe it as Bengali (বাংলা) or Hindi (हिन्दी).
+4. DISAMBIGUATION RULE: Short or noisy Bengali speech can sometimes sound superficially similar to Punjabi or Urdu — NEVER output Punjabi or Urdu. NEVER translate Bengali speech into English — preserve spoken Bengali verbatim in Bengali script (বাংলা).
 5. PAUSED / PATCHY SPEECH: Listen to the entire audio clip from start to finish and stitch paused, hesitant, or repeated fragments into one clean, complete sentence without cutting off early.
 6. NUMBERS: Convert spoken numbers (e.g., এক, দুই, পাঁচ, দশ, কুড়ি, পঞ্চাশ, একশো, एक, दो, दस, ten, twenty) into standard ASCII digits (0-9).
 Output ONLY the final transcription text with no quotes, labels, or commentary.`;
 
 const STRICT_RETRY_TRANSCRIBE_PROMPT = `CORRECTION REQUIRED: The previous transcription used a forbidden script (such as Punjabi Gurmukhi/Shahmukhi or Urdu).
-This speaker ONLY speaks English, Bengali (বাংলা), or Hindi (हिन्दी) — NEVER Punjabi.
-Re-listen carefully to the entire audio clip and transcribe it STRICTLY using ONLY Bengali script (বাংলা), Hindi Devanagari script (हिन्दी), or English Latin script.
-NEVER output Gurmukhi (ਪੰਜਾਬੀ), Urdu/Arabic, or any other script. Convert spoken numbers to digits (0-9).
+This speaker ONLY speaks Bengali (বাংলা), English, or Hindi (हिन्दी) — NEVER Punjabi.
+Re-listen carefully to the entire audio clip and transcribe spoken Bengali STRICTLY in Bengali script (বাংলা লিপি), spoken Hindi strictly in Devanagari (हिन्दी), and English alphabet ONLY for genuine English words.
+NEVER transliterate Bengali/Hindi into Latin letters, and NEVER output Gurmukhi (ਪੰਜਾਬੀ), Urdu/Arabic, or any other script. Convert spoken numbers to digits (0-9).
 Output ONLY the clean transcription text with no quotes or commentary.`;
+
+const NATIVE_SCRIPT_RETRY_PROMPT = `CORRECTION REQUIRED: Your previous response wrote Bengali or Hindi speech phonetically using English/Latin letters or translated Bengali into English.
+DO NOT transliterate Bengali into English letters (NEVER output forms like "koto", "hoyeche", "korbo", "koro", "ache", "taka", "ajke", "amake", "dekhao").
+Re-listen to the original audio carefully:
+- Write EVERY spoken Bengali word in proper Bengali script (বাংলা লিপি), keeping English alphabet ONLY for genuine English words (like "stock", "bill", "price", "packet", "lot").
+- Write EVERY spoken Hindi word in Devanagari script (हिन्दी).
+- Write spoken numbers as ASCII digits (0-9).
+Output ONLY the corrected native-script transcription with no quotes or commentary.`;
+
+const ROMANIZED_INDIC_RE =
+  /(?:^|[^a-zA-Z])(a?ajke|koto|hoyeche|hoyechhe|hobe|holo|korbo|korchi|korchhi|koro|korte|korun|achhe|ache|thakbe|lagbe|dilam|diye|theke|jonyo|jonno|amake|amar|tomar|apnar|keno|kivabe|kothay|ekta|duto|tinte|panchta|doshta|taka|poisa|bikri|kena|khata|hisab|dekhao|dekhan|bolun|sheta|ebong|kitna|kitne|batao|dikhao|karna|karo|paisa|rupaye)(?:[^a-zA-Z]|$)/i;
+
+export function looksLikeRomanizedIndicSpeech(text) {
+  const str = String(text || "").trim();
+  if (!str) return false;
+  if (/[\u0980-\u09FF\u0900-\u097F]/.test(str)) return false;
+  return ROMANIZED_INDIC_RE.test(str);
+}
 
 function sanitizeTranscriptWorker(raw) {
   return String(raw || "")
@@ -2238,6 +2494,11 @@ async function handleTranscribe(request, env) {
     let text = await runTranscribePass(STRICT_TRANSCRIBE_PROMPT);
     if (text && hasDisallowedTranscriptScript(text)) {
       text = await runTranscribePass(STRICT_RETRY_TRANSCRIBE_PROMPT);
+    } else if (text && looksLikeRomanizedIndicSpeech(text)) {
+      const nativeRetry = await runTranscribePass(NATIVE_SCRIPT_RETRY_PROMPT).catch(() => "");
+      if (nativeRetry && !hasDisallowedTranscriptScript(nativeRetry)) {
+        text = nativeRetry;
+      }
     }
     if (text && !hasDisallowedTranscriptScript(text)) {
       return jsonResponse({ transcript: text, model: CLOUDFLARE_GEMINI_MODEL });
@@ -2575,7 +2836,7 @@ export default {
         status: "ok",
         ok: true,
         service: "buzz-ai-cloudflare-worker",
-        version: "1.3.8",
+        version: "1.4.0",
         provider: "google-gemini-api",
         model: CLOUDFLARE_GEMINI_MODEL,
         geminiConfigured: Boolean(getGeminiApiKey(env)),
@@ -2656,6 +2917,9 @@ export default {
     if (path === "/api/events/run-daily-reminders" && request.method === "POST") {
       const summary = await runDailyMorningReminders(env);
       return jsonResponse({ ok: true, summary });
+    }
+    if (path === "/api/store/sync" && request.method === "POST") {
+      return handleStoreSync(request, env);
     }
 
     // Priority 2: Atomic Checkout, Release Cache & APK Accelerator, Auth Governance, Nightly Backups

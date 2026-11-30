@@ -17,14 +17,10 @@ import {
 import { db } from "./firebase";
 import { useAuth } from "./AuthContext";
 import { preloadProductImages } from "./imageUtils";
-import {
-  sqliteSaveProducts,
-  sqliteSaveProduct,
-  sqliteDeleteProduct,
-  sqliteGetProducts,
-  sqliteClearProducts,
-} from "./sqliteAdapter";
+import { sqliteSaveProducts, sqliteSaveProduct, sqliteDeleteProduct, sqliteGetProducts, sqliteClearProducts } from "./sqliteAdapter";
 import type { CostBatch } from "./firestoreHooks";
+import { normalizeStockBatches, normalizeUnitMode, normalizePackSize, consumeStockBatchesForSale, type StockBatch, type ProductUnitMode } from "./batchUtils";
+import { scheduleStoreSnapshotSyncToEdge } from "./cloudflareEvents";
 
 let cachedDeletedIdsSet: Set<string> | null = null;
 let cachedDeletedNamesSet: Set<string> | null = null;
@@ -451,11 +447,28 @@ export const normalizeAndDedupeProducts = (items: any[]): Product[] => {
       }
     }
 
+    const rawUnitMode = normalizeUnitMode(item.unitMode, item.packSize);
+    const resolvedPackSize = rawUnitMode === "packet" ? normalizePackSize("packet", item.packSize) : 1;
+    const resolvedTrackBatches =
+      Boolean(item.trackBatches) ||
+      (Array.isArray(item.stockBatches) && item.stockBatches.length > 0);
+    const resolvedStockBatches = resolvedTrackBatches
+      ? normalizeStockBatches(item.stockBatches, currentStock)
+      : Array.isArray(item.stockBatches)
+        ? normalizeStockBatches(item.stockBatches, currentStock)
+        : undefined;
+
     const normalized: Product = {
       ...item,
       id: idStr,
       name: cleanName,
       price: Math.max(0, Number(item.price) || 0),
+      unitMode: rawUnitMode,
+      packSize: resolvedPackSize,
+      ...(resolvedTrackBatches ? { trackBatches: true } : {}),
+      ...(resolvedStockBatches && resolvedStockBatches.length > 0
+        ? { stockBatches: resolvedStockBatches }
+        : {}),
       ...(resolvedCostPrice !== undefined ? { costPrice: resolvedCostPrice } : {}),
       ...(normalizedBatches !== undefined ? { costBatches: normalizedBatches } : {}),
       stock: currentStock,
@@ -476,6 +489,11 @@ export const normalizeAndDedupeProducts = (items: any[]): Product[] => {
         normalized.costBatches &&
         normalized.costBatches.length > 0
           ? { costBatches: normalized.costBatches }
+          : {}),
+        ...((!existing.stockBatches || existing.stockBatches.length === 0) &&
+        normalized.stockBatches &&
+        normalized.stockBatches.length > 0
+          ? { stockBatches: normalized.stockBatches, trackBatches: true }
           : {}),
       });
     }
@@ -501,6 +519,10 @@ export interface Product {
   costBatches?: CostBatch[];
   stock: number;
   category?: "fresh" | "frozen" | "cold drinks" | "cold-drink" | string;
+  unitMode?: ProductUnitMode;
+  packSize?: number;
+  trackBatches?: boolean;
+  stockBatches?: StockBatch[];
   image?: any;
   createdAt: number;
   soldCount?: number;
@@ -765,6 +787,7 @@ export function ProductsProvider({ children }: { children: React.ReactNode }) {
           exactStock?: number;
           exactSoldCount?: number;
           exactCostBatches?: CostBatch[];
+          exactStockBatches?: StockBatch[];
         }>
       >;
       const adjustments = custom.detail;
@@ -818,11 +841,40 @@ export function ProductsProvider({ children }: { children: React.ReactNode }) {
             saveLocalCostBatchesEntry(p.id, p.name, nextBatches);
           }
 
+          let nextStockBatches: StockBatch[] | undefined = p.stockBatches;
+          if (Array.isArray(adj.exactStockBatches)) {
+            nextStockBatches = normalizeStockBatches(
+              adj.exactStockBatches,
+              nextStock
+            );
+          } else if (
+            Array.isArray(p.stockBatches) &&
+            p.stockBatches.length > 0 &&
+            Number(adj.stockDelta) < 0
+          ) {
+            nextStockBatches = consumeStockBatchesForSale(
+              { ...p, stock: Math.max(0, Number(p.stock) || 0) },
+              Math.abs(Number(adj.stockDelta))
+            ).updatedStockBatches;
+          } else if (
+            Array.isArray(p.stockBatches) &&
+            p.stockBatches.length > 0 &&
+            adj.exactStock !== undefined &&
+            nextStock < Math.max(0, Number(p.stock) || 0)
+          ) {
+            const diff = Math.max(0, Number(p.stock) || 0) - nextStock;
+            nextStockBatches = consumeStockBatchesForSale(
+              { ...p, stock: Math.max(0, Number(p.stock) || 0) },
+              diff
+            ).updatedStockBatches;
+          }
+
           const merged: Product = {
             ...p,
             stock: nextStock,
             soldCount: nextSold,
             ...(nextBatches !== undefined ? { costBatches: nextBatches } : {}),
+            ...(nextStockBatches !== undefined ? { stockBatches: nextStockBatches } : {}),
           };
           sqliteSaveProduct(merged).catch(() => {});
           return merged;
@@ -924,6 +976,7 @@ export function ProductsProvider({ children }: { children: React.ReactNode }) {
         sqliteSaveProducts(cleanData).catch((e) => {
           console.warn("Failed saving products to SQLite cache:", e);
         });
+        scheduleStoreSnapshotSyncToEdge({ products: cleanData });
 
         // If the authoritative catalog is empty, ensure stock_alerts_feed is wiped clean so deleted products never alert
         if (cleanData.length === 0) {

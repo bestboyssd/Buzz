@@ -576,6 +576,8 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
           (cachedRealAdminRaw === null && isOwner);
         if (cachedRealAdmin) {
           sessionStorage.setItem("adminAuth", "true");
+        } else {
+          sessionStorage.removeItem("adminAuth");
         }
         setIsAdmin(cachedAdmin);
         setIsRealAdmin(cachedRealAdmin);
@@ -832,6 +834,9 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
               // Update admin state and cache immediately
               if (makeAdmin) {
                 sessionStorage.setItem("adminAuth", "true");
+              } else {
+                sessionStorage.removeItem("adminAuth");
+                window.dispatchEvent(new Event("adminAuthChanged"));
               }
               setIsAdmin(makeAdmin);
               setIsRealAdmin(makeAdmin);
@@ -1014,6 +1019,8 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
               makeAdmin = isOwner;
               if (makeAdmin) {
                 sessionStorage.setItem("adminAuth", "true");
+              } else {
+                sessionStorage.removeItem("adminAuth");
               }
               setIsAdmin(makeAdmin);
               setIsRealAdmin(makeAdmin);
@@ -1402,6 +1409,9 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         localStorage.removeItem(`tempAdminAuth_${user.uid}`);
         if (userIsRealAdmin) {
           sessionStorage.setItem("adminAuth", "true");
+        } else {
+          sessionStorage.removeItem("adminAuth");
+          window.dispatchEvent(new Event("adminAuthChanged"));
         }
         setIsAdmin(userIsRealAdmin);
         setIsRealAdmin(userIsRealAdmin);

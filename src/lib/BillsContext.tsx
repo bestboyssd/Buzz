@@ -4,6 +4,7 @@ import { db } from './firebase';
 import { useAuth } from './AuthContext';
 import { Bill } from './firestoreHooks';
 import { sqliteSaveBills, sqliteGetBills } from './sqliteAdapter';
+import { scheduleStoreSnapshotSyncToEdge } from './cloudflareEvents';
 
 interface BillsContextType {
     bills: Bill[];
@@ -103,6 +104,9 @@ export const normalizeAndDedupeBills = (rawBills: any[]): Bill[] => {
                 price: Math.max(0, Number(item?.price) || 0),
                 ...(resolvedItemCost !== undefined ? { costPrice: resolvedItemCost } : {}),
                 quantity: Math.max(1, Number(item?.quantity) || 1),
+                ...(Array.isArray(item?.batchesUsed) && item.batchesUsed.length > 0
+                    ? { batchesUsed: item.batchesUsed }
+                    : {}),
             };
         });
         const rawBillTotal = Number(payload.total);
@@ -334,6 +338,7 @@ export function BillsProvider({ children }: { children: React.ReactNode }) {
                     }
                 } catch {}
                 sqliteSaveBills(cleanBills).catch(() => {});
+                scheduleStoreSnapshotSyncToEdge({ bills: cleanBills });
                 setLoading(false);
             }, (error) => {
                 if (!isMounted) return;
