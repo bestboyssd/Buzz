@@ -981,6 +981,9 @@ export const checkoutNewBill = async (
             const stockTransitionsForAlerts: StockTransitionInput[] = [];
             await Promise.race([
                 runTransaction(db, async (tx) => {
+                    // Reset per-attempt arrays so Firestore transaction retries never duplicate cache/alert entries
+                    updatedProductsForCache.length = 0;
+                    stockTransitionsForAlerts.length = 0;
                     const entries = Array.from(aggregated.entries());
                     const snaps = await Promise.all(
                         entries.map(([productId]) => tx.get(doc(db, 'products', productId)))
@@ -1769,11 +1772,21 @@ export const deleteBillAndRestoreStock = async (billId: string, items: BillItem[
         sqliteDeleteBill(billId).catch(() => {});
         window.dispatchEvent(new CustomEvent('offlineBillRejected', { detail: { billId } }));
 
-        // Delete the bill document from Firestore (if it was already synced or queued)
+        // Delete the bill document from Firestore (await briefly when online so subsequent checks stay consistent)
         if (!wasPendingOffline) {
-            deleteDoc(billRef).catch((delErr) => {
-                console.error('Failed to delete bill document from Firestore:', delErr);
-            });
+            const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
+            if (isOnline) {
+                await Promise.race([
+                    deleteDoc(billRef),
+                    new Promise((resolve) => setTimeout(resolve, 2500)),
+                ]).catch((delErr) => {
+                    console.error('Failed to delete bill document from Firestore:', delErr);
+                });
+            } else {
+                deleteDoc(billRef).catch((delErr) => {
+                    console.error('Failed to delete bill document from Firestore:', delErr);
+                });
+            }
         }
 
         // 2. Restore product quantities locally & in Firestore
@@ -1823,50 +1836,102 @@ export const deleteBillAndRestoreStock = async (billId: string, items: BillItem[
                 if (deletedIds.has(productId) || (name && deletedNames.has(String(name).toLowerCase().trim()))) continue;
                 const productRef = doc(db, 'products', productId);
                 try {
-                    let productSnap: any = null;
-                    try {
-                        productSnap = await Promise.race([
-                            getDoc(productRef),
-                            new Promise((_, reject) => setTimeout(() => reject(new Error('getDoc timeout')), 1200)),
-                        ]);
-                    } catch (getErr) {
-                        console.warn(`Could not read product ${productId}:`, getErr);
+                    const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
+                    let restoredProduct: Product | null = null;
+                    let restoredBatchesForSave: CostBatch[] = [];
+
+                    if (isOnline) {
+                        try {
+                            await Promise.race([
+                                runTransaction(db, async (tx) => {
+                                    const snap = await tx.get(productRef);
+                                    if (
+                                        !snap ||
+                                        !snap.exists() ||
+                                        getDeletedProductIds().has(productId) ||
+                                        getDeletedProductNames().has(String(snap.data()?.name || name || '').toLowerCase().trim())
+                                    ) {
+                                        return;
+                                    }
+                                    const currentData = snap.data() as any;
+                                    const currentStock = Math.max(0, Number(currentData?.stock ?? 0));
+                                    const currentSoldCount = Math.max(0, Number(currentData?.soldCount ?? 0));
+                                    const restoredBatches = restoreProductCostBatchesFromDeletedSale(
+                                        currentData,
+                                        quantity,
+                                        itemCostPrice
+                                    );
+                                    const updatedProduct: Product = {
+                                        ...currentData,
+                                        name: currentData.name || name,
+                                        price: Number(currentData.price ?? price),
+                                        costBatches: restoredBatches,
+                                        stock: currentStock + quantity,
+                                        soldCount: Math.max(0, currentSoldCount - quantity),
+                                        updatedAt: Date.now(),
+                                    };
+                                    tx.set(productRef, updatedProduct);
+                                    restoredProduct = updatedProduct;
+                                    restoredBatchesForSave = restoredBatches;
+                                }),
+                                new Promise((_, reject) => setTimeout(() => reject(new Error('restore tx timeout')), 4000)),
+                            ]);
+                        } catch {
+                            restoredProduct = null;
+                        }
                     }
 
-                    if (
-                        productSnap &&
-                        productSnap.exists() &&
-                        !getDeletedProductIds().has(productId) &&
-                        !getDeletedProductNames().has(String(productSnap.data()?.name || name || '').toLowerCase().trim())
-                    ) {
-                        const currentData = productSnap.data();
-                        const currentStock = Number(currentData?.stock ?? 0);
-                        const currentSoldCount = Number(currentData?.soldCount ?? 0);
-                        const restoredBatches = restoreProductCostBatchesFromDeletedSale(
-                            currentData,
-                            quantity,
-                            itemCostPrice
-                        );
-                        const updatedProduct: Product = {
-                            ...currentData,
-                            name: currentData.name || name,
-                            price: Number(currentData.price ?? price),
-                            costBatches: restoredBatches,
-                            stock: currentStock + quantity,
-                            soldCount: Math.max(0, currentSoldCount - quantity),
-                            updatedAt: Date.now(),
-                        };
-                        saveLocalCostBatchesEntry(productId, updatedProduct.name, restoredBatches);
-                        setDoc(productRef, updatedProduct).catch(() => {});
-                        sqliteSaveProduct({ id: productId, ...updatedProduct }).catch(() => {});
+                    if (!restoredProduct) {
+                        let productSnap: any = null;
+                        try {
+                            productSnap = await Promise.race([
+                                getDoc(productRef),
+                                new Promise((_, reject) => setTimeout(() => reject(new Error('getDoc timeout')), 1200)),
+                            ]);
+                        } catch (getErr) {
+                            console.warn(`Could not read product ${productId}:`, getErr);
+                        }
+
+                        if (
+                            productSnap &&
+                            productSnap.exists() &&
+                            !getDeletedProductIds().has(productId) &&
+                            !getDeletedProductNames().has(String(productSnap.data()?.name || name || '').toLowerCase().trim())
+                        ) {
+                            const currentData = productSnap.data();
+                            const currentStock = Number(currentData?.stock ?? 0);
+                            const currentSoldCount = Number(currentData?.soldCount ?? 0);
+                            const restoredBatches = restoreProductCostBatchesFromDeletedSale(
+                                currentData,
+                                quantity,
+                                itemCostPrice
+                            );
+                            const updatedProduct: Product = {
+                                ...currentData,
+                                name: currentData.name || name,
+                                price: Number(currentData.price ?? price),
+                                costBatches: restoredBatches,
+                                stock: currentStock + quantity,
+                                soldCount: Math.max(0, currentSoldCount - quantity),
+                                updatedAt: Date.now(),
+                            };
+                            restoredProduct = updatedProduct;
+                            restoredBatchesForSave = restoredBatches;
+                            setDoc(productRef, updatedProduct).catch(() => {});
+                        }
+                    }
+
+                    if (restoredProduct) {
+                        saveLocalCostBatchesEntry(productId, restoredProduct.name, restoredBatchesForSave);
+                        sqliteSaveProduct({ id: productId, ...restoredProduct }).catch(() => {});
                         window.dispatchEvent(
                             new CustomEvent('offlineStockAdjust', {
                                 detail: [
                                     {
                                         productId,
-                                        exactStock: updatedProduct.stock,
-                                        exactSoldCount: updatedProduct.soldCount,
-                                        exactCostBatches: restoredBatches,
+                                        exactStock: restoredProduct.stock,
+                                        exactSoldCount: restoredProduct.soldCount,
+                                        exactCostBatches: restoredBatchesForSave,
                                     },
                                 ],
                             })

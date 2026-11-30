@@ -219,7 +219,7 @@ export function Checkout() {
       return;
     }
 
-    if (cart.length === 0 || isSuccess || isSubmitting) {
+    if (cart.length === 0 || isSuccess || isSubmitting || isSubmittingOrSuccessRef.current) {
       return;
     }
 
@@ -242,12 +242,13 @@ export function Checkout() {
       customerNameInputRef.current?.focus();
       return;
     }
+    // Lock synchronously before React re-renders so rapid double-taps cannot launch a duplicate transaction
+    isSubmittingOrSuccessRef.current = true;
     setShowHoldModal(false);
     setUdhaarError("");
     setErrorMessage("");
     setCheckoutInProgress(true);
     setIsSubmitting(true);
-    isSubmittingOrSuccessRef.current = true;
     triggerHaptic('heavy');
 
     const snapshotTotal = totalAmount;
