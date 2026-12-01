@@ -1,0 +1,532 @@
+import { deleteDoc, doc, setDoc } from 'firebase/firestore';
+import { db, OperationType } from '../firebase';
+import { getLocalSavedBuyPricesMap } from '../ProductsContext';
+import {
+    type StockBatch,
+    type ProductUnitMode,
+    type BatchUsageSlice,
+} from '../batchUtils';
+
+export interface CostBatch {
+    id: string;
+    costPrice: number;
+    remainingQty?: number;
+    quantity?: number;
+    effectiveDate: number;
+    createdAt: number;
+    note?: string;
+}
+
+export interface Product {
+    id?: string;
+    name: string;
+    price: number;
+    costPrice?: number;
+    costBatches?: CostBatch[];
+    stock: number;
+    category?: 'fresh' | 'frozen' | 'cold-drink' | string;
+    unitMode?: ProductUnitMode;
+    packSize?: number;
+    trackBatches?: boolean;
+    stockBatches?: StockBatch[];
+    image?: string;
+    createdAt: number;
+    soldCount?: number;
+    updatedAt?: number;
+}
+
+export interface BillItem {
+    productId: string;
+    name: string;
+    price: number;
+    costPrice?: number;
+    quantity: number;
+    batchesUsed?: BatchUsageSlice[];
+}
+
+// Helper: execute a Firestore write that queues immediately in persistent IndexedDB cache.
+export const commitOfflineReady = async (writePromise: Promise<any>, path: string, op: OperationType) => {
+    writePromise.catch((e) => {
+        console.warn(`Firestore background sync warning (${op} on ${path}):`, e);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+};
+
+export const normalizeCostBatches = (
+    rawBatches: any,
+    maxStockCap?: number
+): CostBatch[] => {
+    if (!Array.isArray(rawBatches) || rawBatches.length === 0) return [];
+    let remainingCap =
+        maxStockCap !== undefined && !isNaN(Number(maxStockCap))
+            ? Math.max(0, Number(maxStockCap))
+            : Infinity;
+    const out: CostBatch[] = [];
+    for (let i = 0; i < rawBatches.length; i++) {
+        const b = rawBatches[i];
+        if (!b || typeof b !== 'object') continue;
+        const cp = Number(b.costPrice);
+        const rawRem = Math.max(0, Number(b.remainingQty ?? b.quantity ?? 0));
+        if (isNaN(cp) || cp <= 0 || rawRem <= 0) continue;
+        const clampedRem = remainingCap === Infinity ? rawRem : Math.min(rawRem, Math.max(0, remainingCap));
+        if (clampedRem <= 0) continue;
+        if (remainingCap !== Infinity) {
+            remainingCap -= clampedRem;
+        }
+        out.push({
+            id: String(b.id || `batch_${Date.now()}_${i}`),
+            costPrice: cp,
+            remainingQty: clampedRem,
+            quantity: Math.max(clampedRem, Number(b.quantity ?? rawRem)),
+            effectiveDate: Number(b.effectiveDate || b.createdAt) || Date.now(),
+            createdAt: Number(b.createdAt) || Date.now(),
+            ...(b.note ? { note: String(b.note) } : {}),
+        });
+    }
+    return out;
+};
+
+/**
+ * Resolves the currently active unit buy cost (purchase price) of a product.
+ * - If legacy stock batches (`costBatches`) still have remaining units (> 0), returns the FIFO front batch's costPrice.
+ * - Otherwise, returns `product.costPrice` if set (> 0).
+ * - If no buy price is set, returns `0` (so unset products are excluded from profit calculation).
+ */
+export const getEffectiveProductCost = (
+    product?: Partial<Product> | null,
+    _atTimestamp: number = Date.now()
+): number => {
+    if (!product) return 0;
+    const stockCap =
+        product.stock !== undefined && !isNaN(Number(product.stock))
+            ? Math.max(0, Number(product.stock))
+            : undefined;
+    const activeBatches = normalizeCostBatches(product.costBatches, stockCap);
+    if (activeBatches.length > 0) {
+        return Math.max(0, Number(activeBatches[0].costPrice) || 0);
+    }
+    if (typeof product.costPrice === 'number' && !isNaN(product.costPrice) && product.costPrice > 0) {
+        return Math.max(0, Number(product.costPrice));
+    }
+    const savedMap = getLocalSavedBuyPricesMap();
+    const idKey = product.id ? `id:${String(product.id).trim()}` : '';
+    const nameKey = product.name ? `name:${String(product.name).toLowerCase().trim()}` : '';
+    if (idKey && savedMap[idKey] !== undefined && Number(savedMap[idKey]) > 0) {
+        return Math.max(0, Number(savedMap[idKey]));
+    }
+    if (nameKey && savedMap[nameKey] !== undefined && Number(savedMap[nameKey]) > 0) {
+        return Math.max(0, Number(savedMap[nameKey]));
+    }
+    return 0;
+};
+
+export interface ProductFifoStatus {
+    hasBuyPrice: boolean;
+    activeUnitCost: number;
+    nextUnitCost: number;
+    hasLockedLegacyStock: boolean;
+    lockedLegacyUnits: number;
+    batches: CostBatch[];
+}
+
+export const getProductFifoStatus = (product?: Partial<Product> | null): ProductFifoStatus => {
+    if (!product) {
+        return {
+            hasBuyPrice: false,
+            activeUnitCost: 0,
+            nextUnitCost: 0,
+            hasLockedLegacyStock: false,
+            lockedLegacyUnits: 0,
+            batches: [],
+        };
+    }
+    const stockCap =
+        product.stock !== undefined && !isNaN(Number(product.stock))
+            ? Math.max(0, Number(product.stock))
+            : undefined;
+    const batches = normalizeCostBatches(product.costBatches, stockCap);
+    let baseCost =
+        typeof product.costPrice === 'number' && !isNaN(product.costPrice) && product.costPrice > 0
+            ? Math.max(0, Number(product.costPrice))
+            : 0;
+    if (baseCost <= 0) {
+        const savedMap = getLocalSavedBuyPricesMap();
+        const idKey = product.id ? `id:${String(product.id).trim()}` : '';
+        const nameKey = product.name ? `name:${String(product.name).toLowerCase().trim()}` : '';
+        if (idKey && savedMap[idKey] !== undefined && Number(savedMap[idKey]) > 0) {
+            baseCost = Math.max(0, Number(savedMap[idKey]));
+        } else if (nameKey && savedMap[nameKey] !== undefined && Number(savedMap[nameKey]) > 0) {
+            baseCost = Math.max(0, Number(savedMap[nameKey]));
+        }
+    }
+    const activeUnitCost = batches.length > 0 ? batches[0].costPrice : baseCost;
+    const nextUnitCost = baseCost > 0 ? baseCost : activeUnitCost;
+    const lockedLegacyUnits = batches.reduce(
+        (sum, b) => sum + Math.max(0, Number(b.remainingQty ?? b.quantity ?? 0)),
+        0
+    );
+    const hasLockedLegacyStock =
+        lockedLegacyUnits > 0 &&
+        nextUnitCost > 0 &&
+        batches.some((b) => Number(b.costPrice) !== nextUnitCost);
+
+    return {
+        hasBuyPrice: activeUnitCost > 0 || nextUnitCost > 0,
+        activeUnitCost,
+        nextUnitCost,
+        hasLockedLegacyStock,
+        lockedLegacyUnits: hasLockedLegacyStock ? lockedLegacyUnits : 0,
+        batches,
+    };
+};
+
+/**
+ * Computes the updated `{ costPrice, costBatches }` when an admin sets or updates a product's buy price.
+ */
+export const buildUpdatedCostStateForPriceChange = (
+    product: Partial<Product> | null | undefined,
+    newCostPrice: number
+): { costPrice: number; costBatches: CostBatch[] } => {
+    const cleanNewCost = Math.min(10000, Math.max(0, Number(newCostPrice) || 0));
+    if (cleanNewCost <= 0 || !product) {
+        return { costPrice: 0, costBatches: [] };
+    }
+
+    const currentStock = Math.max(0, Number(product.stock) || 0);
+    const prevBaseCost =
+        typeof product.costPrice === 'number' && !isNaN(product.costPrice) && product.costPrice > 0
+            ? Number(product.costPrice)
+            : 0;
+    const existingBatches = normalizeCostBatches(product.costBatches, currentStock);
+
+    if (currentStock <= 0 || (prevBaseCost <= 0 && existingBatches.length === 0)) {
+        return { costPrice: cleanNewCost, costBatches: [] };
+    }
+
+    const alreadyQueuedUnits = existingBatches.reduce(
+        (sum, b) => sum + Math.max(0, Number(b.remainingQty ?? b.quantity ?? 0)),
+        0
+    );
+    const unqueuedCurrentStock = Math.max(0, currentStock - alreadyQueuedUnits);
+    const nextBatches: CostBatch[] = existingBatches.map((b) => ({ ...b }));
+
+    if (unqueuedCurrentStock > 0 && prevBaseCost > 0 && prevBaseCost !== cleanNewCost) {
+        const lastBatch = nextBatches[nextBatches.length - 1];
+        if (lastBatch && Number(lastBatch.costPrice) === prevBaseCost) {
+            const nextRem = Math.max(0, Number(lastBatch.remainingQty ?? lastBatch.quantity ?? 0)) + unqueuedCurrentStock;
+            lastBatch.remainingQty = nextRem;
+            lastBatch.quantity = Math.max(Number(lastBatch.quantity || 0), nextRem);
+        } else {
+            const now = Date.now();
+            nextBatches.push({
+                id: `batch_${now}_${Math.random().toString(36).slice(2, 6)}`,
+                costPrice: prevBaseCost,
+                remainingQty: unqueuedCurrentStock,
+                quantity: unqueuedCurrentStock,
+                effectiveDate: now,
+                createdAt: now,
+                note: `Locked ${unqueuedCurrentStock} units at ₹${prevBaseCost}`,
+            });
+        }
+    }
+
+    while (
+        nextBatches.length > 0 &&
+        Number(nextBatches[nextBatches.length - 1].costPrice) === cleanNewCost
+    ) {
+        nextBatches.pop();
+    }
+
+    return {
+        costPrice: cleanNewCost,
+        costBatches: nextBatches,
+    };
+};
+
+/**
+ * Consumes `saleQty` units from the product's FIFO `costBatches` (if any).
+ */
+export const consumeProductCostBatchesForSale = (
+    product: Partial<Product> | null | undefined,
+    saleQty: number
+): { unitCostPrice: number; updatedCostBatches: CostBatch[] } => {
+    const qty = Math.max(1, Number(saleQty) || 1);
+    if (!product) {
+        return { unitCostPrice: 0, updatedCostBatches: [] };
+    }
+    const stockCap =
+        product.stock !== undefined && !isNaN(Number(product.stock))
+            ? Math.max(0, Number(product.stock))
+            : undefined;
+    const batches = normalizeCostBatches(product.costBatches, stockCap);
+    const baseCost =
+        typeof product.costPrice === 'number' && !isNaN(product.costPrice) && product.costPrice > 0
+            ? Number(product.costPrice)
+            : 0;
+
+    if (batches.length === 0) {
+        return {
+            unitCostPrice: baseCost > 0 ? baseCost : 0,
+            updatedCostBatches: [],
+        };
+    }
+
+    let remainingToSell = qty;
+    let totalCost = 0;
+    let pricedUnits = 0;
+    const updatedCostBatches: CostBatch[] = [];
+
+    for (const b of batches) {
+        const rem = Math.max(0, Number(b.remainingQty ?? b.quantity ?? 0));
+        if (rem <= 0) continue;
+        if (remainingToSell > 0) {
+            const take = Math.min(rem, remainingToSell);
+            totalCost += take * Number(b.costPrice);
+            pricedUnits += take;
+            remainingToSell -= take;
+            const left = rem - take;
+            if (left > 0) {
+                updatedCostBatches.push({
+                    ...b,
+                    remainingQty: left,
+                });
+            }
+        } else {
+            updatedCostBatches.push({
+                ...b,
+                remainingQty: rem,
+            });
+        }
+    }
+
+    if (remainingToSell > 0 && baseCost > 0) {
+        totalCost += remainingToSell * baseCost;
+        pricedUnits += remainingToSell;
+    }
+
+    const unitCostPrice =
+        pricedUnits > 0 ? Math.round((totalCost / pricedUnits) * 10000) / 10000 : 0;
+
+    return {
+        unitCostPrice,
+        updatedCostBatches,
+    };
+};
+
+/**
+ * Restores `restoredQty` units at `restoredUnitCost` back into `costBatches` when a bill is voided/deleted.
+ */
+export const restoreProductCostBatchesFromDeletedSale = (
+    product: Partial<Product> | null | undefined,
+    restoredQty: number,
+    restoredUnitCost?: number
+): CostBatch[] => {
+    const qty = Math.max(0, Number(restoredQty) || 0);
+    const unitCost = Number(restoredUnitCost) || 0;
+    const existingBatches = normalizeCostBatches(product?.costBatches);
+    const baseCost =
+        typeof product?.costPrice === 'number' && !isNaN(product.costPrice) && product.costPrice > 0
+            ? Number(product.costPrice)
+            : 0;
+
+    if (qty <= 0 || unitCost <= 0 || unitCost === baseCost) {
+        return existingBatches;
+    }
+
+    const nextBatches = existingBatches.map((b) => ({ ...b }));
+    if (nextBatches.length > 0 && Number(nextBatches[0].costPrice) === unitCost) {
+        const nextRem = Math.max(0, Number(nextBatches[0].remainingQty ?? nextBatches[0].quantity ?? 0)) + qty;
+        nextBatches[0].remainingQty = nextRem;
+        nextBatches[0].quantity = Math.max(Number(nextBatches[0].quantity || 0), nextRem);
+        return nextBatches;
+    }
+
+    const now = Date.now();
+    return [
+        {
+            id: `batch_restored_${now}_${Math.random().toString(36).slice(2, 6)}`,
+            costPrice: unitCost,
+            remainingQty: qty,
+            quantity: qty,
+            effectiveDate: now,
+            createdAt: now,
+            note: `Restored ${qty} units at ₹${unitCost}`,
+        },
+        ...nextBatches,
+    ];
+};
+
+export const getUpcomingCostBatch = (
+    _product?: Partial<Product> | null,
+    _now: number = Date.now()
+): CostBatch | null => null;
+
+export interface Bill {
+    id?: string;
+    items: BillItem[];
+    total: number;
+    date: number;
+    status?: 'completed' | 'on_hold';
+    pendingOfflineSync?: boolean;
+    userId?: string;
+    userName?: string;
+    userEmail?: string;
+    customerName?: string;
+    customerPhone?: string;
+    udhaarNote?: string;
+    isUdhar?: boolean;
+    linkedOtherCostId?: string;
+    costCategory?: 'borrow' | 'due';
+}
+
+export interface UdhaarHoldOptions {
+    isHold: boolean;
+    customerName?: string;
+    customerPhone?: string;
+    udhaarNote?: string;
+    linkToOtherCosts?: boolean;
+    costCategory?: 'borrow' | 'due';
+}
+
+export const getUdhaarOtherCostDocId = (billId: string): string => `udhaar_bill_${billId}`;
+
+export const syncUdhaarOtherCost = async (
+    billId: string,
+    total: number,
+    options: UdhaarHoldOptions,
+    ownerId?: string,
+    existingCostId?: string
+): Promise<string | undefined> => {
+    const costId = existingCostId || getUdhaarOtherCostDocId(billId);
+    if (!options.isHold || !options.linkToOtherCosts) {
+        await removeUdhaarOtherCost(billId, existingCostId);
+        return undefined;
+    }
+
+    const rawName = (options.customerName || '').trim();
+    const hasCustomName = rawName.length > 0 && rawName.toLowerCase() !== 'walk-in customer';
+    const custName = hasCustomName ? rawName : '';
+    const custPhone = (options.customerPhone || '').trim();
+    const note = (options.udhaarNote || '').trim();
+    const shortBill = billId.slice(-5).toUpperCase();
+    const fullTitle = hasCustomName ? `Udhar · ${rawName}` : `Udhar Bill #${shortBill}`;
+
+    const record = {
+        id: costId,
+        title: fullTitle,
+        name: fullTitle,
+        amount: Math.min(10000, Math.max(0, Number(total) || 0)),
+        category: options.costCategory === 'due' ? 'due' : 'borrow',
+        date: Date.now(),
+        ownerId: ownerId || 'offline_user',
+        linkedBillId: billId,
+        customerName: custName,
+        customerPhone: custPhone,
+        udhaarNote: note,
+    };
+
+    try {
+        const raw = localStorage.getItem('local_other_costs_fallback');
+        const list = raw ? JSON.parse(raw) : [];
+        const safeList = Array.isArray(list) ? list : [];
+        const filtered = safeList.filter((c: any) => c && c.id !== costId && c.linkedBillId !== billId);
+        const updated = [record, ...filtered];
+        localStorage.setItem('local_other_costs_fallback', JSON.stringify(updated));
+        window.dispatchEvent(new CustomEvent('otherCostsUpdated', { detail: updated }));
+    } catch {}
+
+    setDoc(doc(db, 'other_costs', costId), record, { merge: true }).catch((e) =>
+        console.warn('Could not sync Udhaar to other_costs:', e)
+    );
+
+    return costId;
+};
+
+export const removeUdhaarOtherCost = async (billId: string, explicitCostId?: string): Promise<void> => {
+    const deterministicId = getUdhaarOtherCostDocId(billId);
+    const idsToRemove = new Set<string>([deterministicId]);
+    if (explicitCostId) idsToRemove.add(explicitCostId);
+
+    try {
+        const raw = localStorage.getItem('local_other_costs_fallback');
+        if (raw) {
+            const list = JSON.parse(raw);
+            if (Array.isArray(list)) {
+                list.forEach((c: any) => {
+                    if (c?.linkedBillId === billId && c?.id) {
+                        idsToRemove.add(String(c.id));
+                    }
+                });
+                const next = list.filter(
+                    (c: any) => c && !idsToRemove.has(String(c.id)) && c.linkedBillId !== billId
+                );
+                localStorage.setItem('local_other_costs_fallback', JSON.stringify(next));
+                window.dispatchEvent(new CustomEvent('otherCostsUpdated', { detail: next }));
+            }
+        }
+    } catch {}
+
+    for (const cid of idsToRemove) {
+        deleteDoc(doc(db, 'other_costs', cid)).catch(() => {});
+    }
+};
+
+export interface SyncConflictItem {
+    productId: string;
+    name: string;
+    productName?: string;
+    requestedQty: number;
+    availableStock: number;
+}
+
+export interface SyncConflictRecord {
+    id: string;
+    billId: string;
+    items: BillItem[];
+    conflictingItems: SyncConflictItem[];
+    conflicts?: SyncConflictItem[];
+    total: number;
+    billDate: number;
+    createdAt?: number;
+    failedAt: number;
+    conflictDetectedAt?: number;
+    userId: string;
+    userName: string;
+    userEmail: string;
+    reason: string;
+    status: 'unresolved' | 'resolved_voided' | 'resolved_forced' | 'resolved_force_approved' | 'resolved_retried';
+    resolvedAt?: number;
+    resolvedBy?: string;
+}
+
+const OFFLINE_PENDING_BILLS_KEY = 'offline_pending_bills_v1';
+
+export const getOfflinePendingBills = (): Bill[] => {
+    try {
+        const raw = localStorage.getItem(OFFLINE_PENDING_BILLS_KEY);
+        if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) return parsed;
+        }
+    } catch {}
+    return [];
+};
+
+export const saveOfflinePendingBills = (bills: Bill[]) => {
+    try {
+        if (bills.length === 0) {
+            localStorage.removeItem(OFFLINE_PENDING_BILLS_KEY);
+        } else {
+            localStorage.setItem(OFFLINE_PENDING_BILLS_KEY, JSON.stringify(bills));
+        }
+        window.dispatchEvent(
+            new CustomEvent('offlineQueueUpdated', { detail: { count: bills.length } })
+        );
+    } catch {}
+};
+
+export const removeOfflinePendingBill = (billId: string) => {
+    const current = getOfflinePendingBills();
+    const next = current.filter((b) => b.id !== billId);
+    saveOfflinePendingBills(next);
+};

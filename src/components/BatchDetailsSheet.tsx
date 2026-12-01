@@ -16,9 +16,11 @@ import {
 } from "lucide-react";
 import {
   DEFAULT_FROZEN_EXPIRY_DAYS,
+  appendStockBatch,
   buildInitialStockBatchesForProduct,
   compareStockBatchesFefo,
   computeDefaultExpiryAt,
+  createStockBatch,
   formatBatchDateShort,
   fromDateInputValue,
   getExpiryStatus,
@@ -97,7 +99,6 @@ export function BatchDetailsSheet({
 
   useEffect(() => {
     if (!isOpen || !product) return;
-    setEditingBatchId(null);
     const frozen = isFrozenCategory(product.category);
     const stock = Math.max(0, Math.floor(Number(product.stock) || 0));
     const existing = normalizeStockBatches(product.stockBatches, stock);
@@ -106,7 +107,32 @@ export function BatchDetailsSheet({
     setTrackEnabled(shouldTrack);
 
     if (existing.length > 0) {
-      setDraftBatches(existing);
+      const trackedSum = existing.reduce((sum, b) => sum + b.remainingQty, 0);
+      const untrackedRemainder = Math.max(0, stock - trackedSum);
+      if (untrackedRemainder > 0) {
+        const earliestAdded = existing.reduce(
+          (minTs, b) =>
+            Number(b.addedAt) > 0 ? Math.min(minTs, Number(b.addedAt)) : minTs,
+          Date.now()
+        );
+        const rawAnchor = Number(product.createdAt) || earliestAdded;
+        const priorAddedAt =
+          rawAnchor > 0 && rawAnchor <= earliestAdded
+            ? rawAnchor
+            : earliestAdded;
+        const hydrated = appendStockBatch(
+          existing,
+          createStockBatch({
+            productName: product.name,
+            qtyPieces: untrackedRemainder,
+            isFrozen: frozen,
+            addedAt: priorAddedAt,
+          })
+        );
+        setDraftBatches(hydrated);
+      } else {
+        setDraftBatches(existing);
+      }
     } else if (stock > 0) {
       const rawTs =
         Number(product.updatedAt) || Number(product.createdAt) || Date.now();
@@ -142,7 +168,7 @@ export function BatchDetailsSheet({
     } else {
       setDraftBatches([]);
     }
-  }, [isOpen, product?.id]);
+  }, [isOpen, product?.id, product?.stock, product?.stockBatches]);
 
   if (typeof document === "undefined") return null;
 
