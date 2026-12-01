@@ -44,12 +44,16 @@ export interface BillItem {
     batchesUsed?: BatchUsageSlice[];
 }
 
-// Helper: execute a Firestore write that queues immediately in persistent IndexedDB cache.
+// Helper: when online, upload directly to Firestore (with a 4s safety timeout); when offline, queue immediately in persistent IndexedDB cache.
 export const commitOfflineReady = async (writePromise: Promise<any>, path: string, op: OperationType) => {
-    writePromise.catch((e) => {
+    const safeWrite = writePromise.catch((e) => {
         console.warn(`Firestore background sync warning (${op} on ${path}):`, e);
     });
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+    await Promise.race([
+        safeWrite,
+        new Promise((resolve) => setTimeout(resolve, isOnline ? 4000 : 40)),
+    ]);
 };
 
 export const normalizeCostBatches = (
@@ -435,8 +439,10 @@ export const syncUdhaarOtherCost = async (
         window.dispatchEvent(new CustomEvent('otherCostsUpdated', { detail: updated }));
     } catch {}
 
-    setDoc(doc(db, 'other_costs', costId), record, { merge: true }).catch((e) =>
-        console.warn('Could not sync Udhaar to other_costs:', e)
+    await commitOfflineReady(
+        setDoc(doc(db, 'other_costs', costId), record, { merge: true }),
+        `other_costs/${costId}`,
+        OperationType.UPDATE
     );
 
     return costId;
@@ -466,9 +472,15 @@ export const removeUdhaarOtherCost = async (billId: string, explicitCostId?: str
         }
     } catch {}
 
-    for (const cid of idsToRemove) {
-        deleteDoc(doc(db, 'other_costs', cid)).catch(() => {});
-    }
+    await Promise.all(
+        Array.from(idsToRemove).map((cid) =>
+            commitOfflineReady(
+                deleteDoc(doc(db, 'other_costs', cid)),
+                `other_costs/${cid}`,
+                OperationType.DELETE
+            )
+        )
+    );
 };
 
 export interface SyncConflictItem {

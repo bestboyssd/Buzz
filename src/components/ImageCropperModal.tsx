@@ -282,15 +282,23 @@ export function ImageCropperModal({
       }
 
       let outputUrl = "";
-      try {
-        const webp = canvas.toDataURL("image/webp", 0.86);
-        if (webp.startsWith("data:image/webp")) {
-          outputUrl = webp;
-        }
-      } catch {}
+      const qualities = [0.84, 0.72, 0.6];
+      for (const q of qualities) {
+        try {
+          const webp = canvas.toDataURL("image/webp", q);
+          if (webp.startsWith("data:image/webp")) {
+            outputUrl = webp;
+            if (outputUrl.length <= 95000) break;
+          }
+        } catch {}
+      }
 
-      if (!outputUrl) {
-        outputUrl = canvas.toDataURL("image/jpeg", 0.86);
+      if (!outputUrl || outputUrl.length > 110000) {
+        for (const q of qualities) {
+          const jpeg = canvas.toDataURL("image/jpeg", q);
+          outputUrl = jpeg;
+          if (outputUrl.length <= 95000) break;
+        }
       }
 
       triggerHaptic("success");

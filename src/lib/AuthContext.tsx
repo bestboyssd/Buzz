@@ -103,11 +103,19 @@ const AuthContext = createContext<AuthContextType>({
 });
 
 const fetchFreshDoc = async (ref: ReturnType<typeof doc>) => {
-  try {
-    return await getDocFromServer(ref);
-  } catch {
-    return await getDoc(ref).catch(() => null);
+  const isOnline = typeof navigator === "undefined" || navigator.onLine !== false;
+  if (isOnline) {
+    const delays = [0, 350, 800];
+    for (let i = 0; i < delays.length; i++) {
+      if (delays[i] > 0) {
+        await new Promise((resolve) => setTimeout(resolve, delays[i]));
+      }
+      try {
+        return await getDocFromServer(ref);
+      } catch {}
+    }
   }
+  return await getDoc(ref).catch(() => null);
 };
 
 const wipeLocalAccountCache = (uid: string, email?: string) => {
@@ -115,6 +123,7 @@ const wipeLocalAccountCache = (uid: string, email?: string) => {
   localStorage.removeItem(`is_real_admin_cached_${uid}`);
   localStorage.removeItem(`custom_user_photo_${uid}`);
   localStorage.removeItem(`custom_user_photo_ts_${uid}`);
+  localStorage.removeItem(`custom_user_photo_dirty_${uid}`);
   localStorage.removeItem(`custom_user_photo_verified_${uid}`);
   localStorage.removeItem(`custom_user_name_${uid}`);
   localStorage.removeItem(`is_blocked_cached_${uid}`);
@@ -166,16 +175,22 @@ export const saveResolvedProfilePhotoToCache = (
   uid: string,
   email: string | undefined | null,
   photoUrl: string,
-  timestampMs: number
+  timestampMs: number,
+  options?: { isPendingLocalUpload?: boolean }
 ) => {
   const cleanPhoto = String(photoUrl || "").trim();
   const cleanEmail = String(email || "").trim().toLowerCase();
   const ts = timestampMs > 0 ? timestampMs : 0;
   try {
-    if (cleanPhoto) {
+    if (cleanPhoto && (ts > 0 || cleanPhoto.startsWith("data:image/"))) {
       localStorage.setItem(`custom_user_photo_${uid}`, cleanPhoto);
       if (ts > 0) {
         localStorage.setItem(`custom_user_photo_ts_${uid}`, String(ts));
+      }
+      if (options?.isPendingLocalUpload) {
+        localStorage.setItem(`custom_user_photo_dirty_${uid}`, "true");
+      } else {
+        localStorage.removeItem(`custom_user_photo_dirty_${uid}`);
       }
       if (cleanEmail) {
         localStorage.setItem(`custom_user_photo_email_${cleanEmail}`, cleanPhoto);
@@ -183,17 +198,22 @@ export const saveResolvedProfilePhotoToCache = (
           localStorage.setItem(`custom_user_photo_email_ts_${cleanEmail}`, String(ts));
         }
       }
-    } else {
+    } else if (!cleanPhoto && ts > 0) {
       localStorage.removeItem(`custom_user_photo_${uid}`);
-      if (ts > 0) {
-        localStorage.setItem(`custom_user_photo_ts_${uid}`, String(ts));
+      localStorage.setItem(`custom_user_photo_ts_${uid}`, String(ts));
+      if (options?.isPendingLocalUpload) {
+        localStorage.setItem(`custom_user_photo_dirty_${uid}`, "true");
+      } else {
+        localStorage.removeItem(`custom_user_photo_dirty_${uid}`);
       }
       if (cleanEmail) {
         localStorage.removeItem(`custom_user_photo_email_${cleanEmail}`);
-        if (ts > 0) {
-          localStorage.setItem(`custom_user_photo_email_ts_${cleanEmail}`, String(ts));
-        }
+        localStorage.setItem(`custom_user_photo_email_ts_${cleanEmail}`, String(ts));
       }
+    } else {
+      // Fallback Google OAuth photo with ts === 0: do NOT store as a custom_user_photo_* entry
+      // so it can never be mistaken for a user-uploaded custom photo on subsequent logins.
+      localStorage.removeItem(`custom_user_photo_dirty_${uid}`);
     }
     localStorage.setItem(`custom_user_photo_verified_${uid}`, "true");
     sessionStorage.setItem(`profile_photo_synced_${uid}`, "true");
@@ -645,7 +665,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
                     );
                     const snap = await Promise.race([
                       getDocsFromServer(q).catch(() => getDocs(q)),
-                      new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
+                      new Promise<null>((resolve) => setTimeout(() => resolve(null), 4500)),
                     ]);
                     if (snap && snap.docs.length > 0) return snap;
                   } catch {}
@@ -666,14 +686,18 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
                 if (dEmail !== emailToMatch) return;
                 const pUrl = String(dData?.customPhotoURL || "").trim();
                 if (!pUrl) return;
-                const pTs = Number(dData?.photoUpdatedAt || 0);
+                const rawPhotoTs = Number(dData?.photoUpdatedAt || 0);
+                const fallbackDocTs = Number(dData?.updatedAt || dData?.createdAt || 0);
+                const pTs = rawPhotoTs > 0 ? rawPhotoTs : fallbackDocTs;
                 const isBetter =
                   !bestPhoto ||
                   (pTs > 0 && bestPhotoTs > 0
-                    ? pTs > bestPhotoTs
-                    : pTs > bestPhotoTs ||
+                    ? pTs > bestPhotoTs ||
                       (pTs === bestPhotoTs &&
                         pUrl.startsWith("data:image/") &&
+                        !bestPhoto.startsWith("data:image/"))
+                    : pTs > bestPhotoTs ||
+                      (pUrl.startsWith("data:image/") &&
                         !bestPhoto.startsWith("data:image/")));
                 if (isBetter) {
                   bestPhoto = pUrl;
@@ -779,7 +803,13 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             const hasValidProfileDoc =
               Boolean(docSnap?.exists()) &&
               Boolean(docSnap?.data()?.uid || docSnap?.data()?.email || docSnap?.data()?.displayName);
-            const isCreatingFreshAccount = wasDeleted || !hasValidProfileDoc;
+            // If docSnap is a local cache miss (!docSnap.exists() with fromCache === true) while online,
+            // never treat it as a brand-new account creation that overwrites the remote profile doc!
+            const isUnverifiedCacheMiss =
+              !hasValidProfileDoc &&
+              !wasDeleted &&
+              (!docSnap || Boolean(docSnap.metadata?.fromCache));
+            const isCreatingFreshAccount = wasDeleted || (!hasValidProfileDoc && !isUnverifiedCacheMiss);
             const freshAccountTs = Math.max(Date.now(), deletedAt + 1000);
 
             let customPhotoURL = "";
@@ -810,8 +840,8 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             let performanceMode = false;
             let isPrinterConnected = false;
 
-            if (!isCreatingFreshAccount && docSnap?.exists()) {
-              const data = docSnap.data();
+            if (!isCreatingFreshAccount && (docSnap?.exists() || isUnverifiedCacheMiss)) {
+              const data = docSnap?.exists() ? docSnap.data() : {};
               customPhotoURL = String(data.customPhotoURL || "").trim();
               savedName = data.displayName || siblingProfile?.displayName || resolvedName || "";
               savedEmail = data.email || resolvedEmail || "";
@@ -858,20 +888,29 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
               const localPhotoTs = Number(
                 localStorage.getItem(`custom_user_photo_ts_${currentUser.uid}`) || 0
               );
-              let docPhotoTs = Number(data.photoUpdatedAt || 0);
+              const isLocalPhotoDirty =
+                localStorage.getItem(`custom_user_photo_dirty_${currentUser.uid}`) === "true";
+              const rawDocPhotoTs = Number(data.photoUpdatedAt || 0);
               const docUpdatedAt = Number(data.updatedAt || 0);
+              // If customPhotoURL exists on the doc but photoUpdatedAt was 0 (legacy/Admin update),
+              // anchor its age to docUpdatedAt so an older sibling photo never overwrites a newer doc update.
+              let docPhotoTs =
+                rawDocPhotoTs > 0
+                  ? rawDocPhotoTs
+                  : customPhotoURL
+                    ? docUpdatedAt
+                    : 0;
               let effectiveRemotePhotoTs = docPhotoTs;
               const prevCachedPhotoBeforeSync =
                 localStorage.getItem(`custom_user_photo_${currentUser.uid}`) || "";
 
-              // Check if a sibling profile_* doc or Cloudflare Edge KV for the same email has a newer photo.
-              // Compare strictly against docPhotoTs (NEVER docUpdatedAt, which bumps on every login/theme toggle!).
+              // Check if a sibling profile_* doc or Cloudflare Edge for the same email has a strictly newer photo.
               if (siblingProfile?.photoUrl) {
                 const sibUrl = siblingProfile.photoUrl;
                 const sibTs = Number(siblingProfile.photoTs || 0);
                 const preferSibling =
                   !customPhotoURL ||
-                  (sibTs > 0 && sibTs > docPhotoTs) ||
+                  (sibTs > 0 && sibTs > Math.max(docPhotoTs, rawDocPhotoTs === 0 ? docUpdatedAt : 0)) ||
                   (sibTs === docPhotoTs &&
                     sibUrl.startsWith("data:image/") &&
                     !customPhotoURL.startsWith("data:image/"));
@@ -879,19 +918,23 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
                   customPhotoURL = sibUrl;
                   docPhotoTs = Math.max(docPhotoTs, sibTs);
                   effectiveRemotePhotoTs = docPhotoTs;
-                  shouldWritePhotoOnLogin = true;
-                  photoTsToWrite = docPhotoTs || Date.now();
+                  if (!isUnverifiedCacheMiss) {
+                    shouldWritePhotoOnLogin = true;
+                    photoTsToWrite = docPhotoTs || Date.now();
+                  }
                 }
               }
 
               const cachedLocalPhoto = prevCachedPhotoBeforeSync;
               const remoteHasPhoto = Boolean(customPhotoURL);
 
+              // Only let a cached local photo overwrite a remote photo if the local photo was explicitly
+              // saved on this device while offline (isLocalPhotoDirty === true) and has a newer timestamp!
               if (
+                isLocalPhotoDirty &&
                 cachedLocalPhoto &&
                 localPhotoTs > 0 &&
-                docPhotoTs > 0 &&
-                localPhotoTs > docPhotoTs &&
+                localPhotoTs > effectiveRemotePhotoTs &&
                 cachedLocalPhoto !== customPhotoURL
               ) {
                 customPhotoURL = cachedLocalPhoto;
@@ -901,16 +944,18 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
                   currentUser.uid,
                   normEmail,
                   customPhotoURL,
-                  localPhotoTs
+                  localPhotoTs,
+                  { isPendingLocalUpload: false }
                 );
               } else if (remoteHasPhoto) {
                 saveResolvedProfilePhotoToCache(
                   currentUser.uid,
                   normEmail,
                   customPhotoURL,
-                  effectiveRemotePhotoTs
+                  effectiveRemotePhotoTs || Date.now(),
+                  { isPendingLocalUpload: false }
                 );
-              } else if (cachedLocalPhoto) {
+              } else if (isLocalPhotoDirty && cachedLocalPhoto) {
                 customPhotoURL = cachedLocalPhoto;
                 shouldWritePhotoOnLogin = true;
                 photoTsToWrite = localPhotoTs || docUpdatedAt || Date.now();
@@ -918,19 +963,26 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
                   currentUser.uid,
                   normEmail,
                   customPhotoURL,
-                  photoTsToWrite
+                  photoTsToWrite,
+                  { isPendingLocalUpload: false }
                 );
-              } else {
+              } else if (!isUnverifiedCacheMiss) {
                 saveResolvedProfilePhotoToCache(
                   currentUser.uid,
                   normEmail,
                   originalPhotoURL || "",
-                  0
+                  0,
+                  { isPendingLocalUpload: false }
                 );
               }
 
-              // Mirror winning photo to Cloudflare Edge KV if it has a real photoUpdatedAt so Web & Phone always match
-              if (normEmail && customPhotoURL && (docPhotoTs > 0 || shouldWritePhotoOnLogin)) {
+              // Mirror winning photo to Cloudflare Edge if it has a real photoUpdatedAt so Web & Phone always match
+              if (
+                normEmail &&
+                customPhotoURL &&
+                !isUnverifiedCacheMiss &&
+                (docPhotoTs > 0 || shouldWritePhotoOnLogin)
+              ) {
                 pushEdgeProfilePhoto({
                   email: normEmail,
                   photoUrl: customPhotoURL,
@@ -996,12 +1048,16 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
               savedEmail = resolvedEmail;
               customPhotoURL = freshGooglePhoto;
               originalPhotoURL = freshGooglePhoto;
+              photoTsToWrite =
+                !wasDeleted && siblingProfile?.photoTs
+                  ? siblingProfile.photoTs
+                  : freshAccountTs;
 
               saveResolvedProfilePhotoToCache(
                 currentUser.uid,
                 normEmail,
                 customPhotoURL,
-                freshAccountTs
+                !wasDeleted && siblingProfile?.photoUrl ? photoTsToWrite : 0
               );
               if (savedName) {
                 localStorage.setItem(`custom_user_name_${currentUser.uid}`, savedName);
@@ -1126,7 +1182,10 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             // Ensure customPhotoURL is NOT empty if currentUser has a photoURL
             if (!customPhotoURL && currentUser.photoURL) {
               customPhotoURL = currentUser.photoURL;
-              if (!docSnap?.exists() || !String(docSnap?.data()?.customPhotoURL || "").trim()) {
+              if (
+                !isUnverifiedCacheMiss &&
+                (!docSnap?.exists() || !String(docSnap?.data()?.customPhotoURL || "").trim())
+              ) {
                 shouldWritePhotoOnLogin = true;
               }
             }
@@ -1135,17 +1194,17 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             await preloadProfileImage(customPhotoURL);
             revealAuthenticatedUser(customPhotoURL, savedName, savedEmail);
 
-            if (skipProfileWriteRef.current) return;
+            if (skipProfileWriteRef.current || isUnverifiedCacheMiss) return;
 
             const writeNow = isCreatingFreshAccount
               ? Math.max(Date.now(), freshAccountTs)
               : Date.now();
-            if (isCreatingFreshAccount) {
+            if (wasDeleted) {
               recreatedAtRef.current = writeNow;
             }
 
-            // Save/update profile doc in Firestore (overwrite completely when creating a fresh account so no stale fields survive)
-            // Never overwrite an existing profile's customPhotoURL on routine login unless pushing a strictly newer local photo or backfilling empty photo
+            // Save/update profile doc in Firestore (overwrite completely ONLY when recreating a deleted account so no stale fields survive)
+            // Never overwrite an existing profile's customPhotoURL on routine login unless pushing a strictly newer photo or backfilling empty photo
             setDoc(
               profileDoc,
               {
@@ -1174,13 +1233,18 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
                 performanceModeResetV2: true,
                 isPrinterConnected,
                 ...(isCreatingFreshAccount
-                  ? { createdAt: writeNow, recreatedAt: writeNow }
+                  ? {
+                      createdAt: writeNow,
+                      ...(wasDeleted ? { recreatedAt: writeNow } : {}),
+                    }
                   : {}),
-                updatedAt: writeNow,
+                ...(isCreatingFreshAccount || shouldWritePhotoOnLogin
+                  ? { updatedAt: writeNow }
+                  : {}),
                 isOnline: true,
                 lastActive: writeNow,
               },
-              isCreatingFreshAccount ? undefined : { merge: true }
+              wasDeleted ? undefined : { merge: true }
             )
               .then(() => {
                 profileConfirmedInDbRef.current = true;
@@ -1312,35 +1376,38 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
           const localPhotoTs = Number(
             localStorage.getItem(`custom_user_photo_ts_${user.uid}`) || 0
           );
+          const isLocalPhotoDirty =
+            localStorage.getItem(`custom_user_photo_dirty_${user.uid}`) === "true";
           const remotePhotoTs = Number(data.photoUpdatedAt || 0);
           const remoteUpdatedAt = Number(data.updatedAt || 0);
           const prevPhoto =
             localStorage.getItem(`custom_user_photo_${user.uid}`) || "";
           const nextPhoto = String(data.customPhotoURL || "").trim();
 
-          // Only accept remote photo if its photoUpdatedAt is >= localPhotoTs (or legacy doc without photoUpdatedAt isn't stale and doesn't downgrade a custom data: photo)
+          // Only reject a remote snapshot as stale if this device has an unsynced dirty local upload that is newer
           const isStalePhotoSnapshot =
+            isLocalPhotoDirty &&
             localPhotoTs > 0 &&
             (remotePhotoTs > 0
               ? remotePhotoTs < localPhotoTs
-              : remoteUpdatedAt < localPhotoTs ||
-                (prevPhoto.startsWith("data:image/") &&
-                  !nextPhoto.startsWith("data:image/")));
+              : remoteUpdatedAt < localPhotoTs);
 
           const isStaleNameSnapshot =
+            isLocalPhotoDirty &&
             localPhotoTs > 0 &&
             remoteUpdatedAt > 0 &&
             remoteUpdatedAt < localPhotoTs;
 
           let profileIdentityChanged = false;
           if (!isStalePhotoSnapshot && data.customPhotoURL !== undefined) {
-            if (nextPhoto !== prevPhoto) {
+            if (nextPhoto !== prevPhoto || (remotePhotoTs > 0 && remotePhotoTs > localPhotoTs)) {
               if (nextPhoto) {
                 saveResolvedProfilePhotoToCache(
                   user.uid,
                   savedEmail,
                   nextPhoto,
-                  remotePhotoTs || remoteUpdatedAt || Date.now()
+                  remotePhotoTs || remoteUpdatedAt || Date.now(),
+                  { isPendingLocalUpload: false }
                 );
                 profileIdentityChanged = true;
               } else if (remotePhotoTs > 0 && remotePhotoTs >= localPhotoTs) {
@@ -1348,7 +1415,8 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
                   user.uid,
                   savedEmail,
                   "",
-                  remotePhotoTs
+                  remotePhotoTs,
+                  { isPendingLocalUpload: false }
                 );
                 profileIdentityChanged = true;
               }
@@ -1522,11 +1590,22 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             let bestPhoto = "";
             let bestPhotoTs = 0;
             let bestName = "";
+            let selfDocMaxTs = 0;
+            let selfHasCustomPhoto = false;
+
             snap.docs.forEach((d) => {
               if (!d.id.startsWith("profile_")) return;
               const dData = d.data();
               const pUrl = String(dData?.customPhotoURL || "").trim();
-              const pTs = Number(dData?.photoUpdatedAt || 0);
+              const rawPhotoTs = Number(dData?.photoUpdatedAt || 0);
+              const docUpdatedTs = Number(dData?.updatedAt || dData?.createdAt || 0);
+              const pTs = rawPhotoTs > 0 ? rawPhotoTs : pUrl ? docUpdatedTs : 0;
+
+              if (d.id === `profile_${user.uid}`) {
+                selfHasCustomPhoto = Boolean(pUrl);
+                selfDocMaxTs = Math.max(rawPhotoTs, pUrl ? docUpdatedTs : 0);
+              }
+
               if (pUrl && pTs > bestPhotoTs) {
                 bestPhoto = pUrl;
                 bestPhotoTs = pTs;
@@ -1536,14 +1615,25 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
               }
             });
             if (!bestPhoto || bestPhotoTs <= 0) return;
+            // Never let an older sibling doc overwrite this UID's doc if this UID's doc was updated more recently
+            if (selfHasCustomPhoto && bestPhotoTs < selfDocMaxTs) return;
 
             const currentLocalPhoto =
               localStorage.getItem(`custom_user_photo_${user.uid}`) || "";
             const currentLocalTs = Number(
               localStorage.getItem(`custom_user_photo_ts_${user.uid}`) || 0
             );
-            if (bestPhotoTs > currentLocalTs || (bestPhotoTs === currentLocalTs && bestPhoto !== currentLocalPhoto)) {
-              saveResolvedProfilePhotoToCache(user.uid, normSnapEmail, bestPhoto, bestPhotoTs);
+            if (
+              bestPhotoTs > currentLocalTs ||
+              (bestPhotoTs === currentLocalTs && bestPhoto !== currentLocalPhoto)
+            ) {
+              saveResolvedProfilePhotoToCache(
+                user.uid,
+                normSnapEmail,
+                bestPhoto,
+                bestPhotoTs,
+                { isPendingLocalUpload: false }
+              );
               if (bestName) {
                 localStorage.setItem(`custom_user_name_${user.uid}`, bestName);
                 localStorage.setItem(`custom_user_name_email_${normSnapEmail}`, bestName);

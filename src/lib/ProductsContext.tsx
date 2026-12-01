@@ -918,148 +918,183 @@ export function ProductsProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    // Subscribe once immediately on mount (during splash screen) without restarting when user object updates
-    const collRef = collection(db, "products");
+    let isMounted = true;
+    let unsubscribeSnapshot: (() => void) | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const unsubscribe = onSnapshot(
-      collRef,
-      (snapshot) => {
-        const isFirstCloudSnapshot = !hasReceivedFirestoreSnapshot.current;
-        hasReceivedFirestoreSnapshot.current = true;
-        setIsCloudSynced(true);
-        const deletedIds = getDeletedProductIds();
-        const deletedNames = getDeletedProductNames();
-        const data: Product[] = [];
-        const seenLiveByName = new Map<string, { id: string; updatedAt: number }>();
+    const startSubscription = () => {
+      if (!isMounted) return;
+      const collRef = collection(db, "products");
 
-        snapshot.forEach((docSnap) => {
-          const p = { ...docSnap.data(), id: docSnap.id } as Product;
-          const lowerName = String(p.name || "").toLowerCase().trim();
-          if (
-            isDummyProduct(p) ||
-            deletedIds.has(docSnap.id) ||
-            (lowerName && deletedNames.has(lowerName))
-          ) {
-            // Actively purge dummy, ghost, or explicitly deleted product docs from database and SQLite
-            deleteDoc(doc(db, "products", docSnap.id)).catch(() => {});
-            sqliteDeleteProduct(docSnap.id).catch(() => {});
-          } else {
-            // If duplicate docs with the exact same name exist in Firestore, keep the most recently updated one and purge the ghost duplicate
-            if (lowerName && seenLiveByName.has(lowerName)) {
-              const prevSeen = seenLiveByName.get(lowerName)!;
-              const currTime = Number(p.updatedAt || p.createdAt || 0);
-              if (currTime > prevSeen.updatedAt) {
-                deleteDoc(doc(db, "products", prevSeen.id)).catch(() => {});
-                sqliteDeleteProduct(prevSeen.id).catch(() => {});
-                const idx = data.findIndex((item) => item.id === prevSeen.id);
-                if (idx !== -1) data.splice(idx, 1);
-                seenLiveByName.set(lowerName, { id: docSnap.id, updatedAt: currTime });
-                data.push(p);
-              } else {
-                deleteDoc(doc(db, "products", docSnap.id)).catch(() => {});
-                sqliteDeleteProduct(docSnap.id).catch(() => {});
-              }
+      unsubscribeSnapshot = onSnapshot(
+        collRef,
+        (snapshot) => {
+          if (!isMounted) return;
+          hasReceivedFirestoreSnapshot.current = true;
+          setIsCloudSynced(true);
+          const deletedIds = getDeletedProductIds();
+          const deletedNames = getDeletedProductNames();
+          const namesToUnmark: string[] = [];
+          const data: Product[] = [];
+          const seenLiveByName = new Map<string, { id: string; updatedAt: number }>();
+
+          snapshot.forEach((docSnap) => {
+            const p = { ...docSnap.data(), id: docSnap.id } as Product;
+            const lowerName = String(p.name || "").toLowerCase().trim();
+            if (isDummyProduct(p) || deletedIds.has(docSnap.id)) {
+              // Actively purge dummy or explicitly ID-deleted product docs from database and SQLite
+              deleteDoc(doc(db, "products", docSnap.id)).catch(() => {});
+              sqliteDeleteProduct(docSnap.id).catch(() => {});
             } else {
-              if (lowerName) {
-                seenLiveByName.set(lowerName, {
-                  id: docSnap.id,
-                  updatedAt: Number(p.updatedAt || p.createdAt || 0),
-                });
+              // If a product with a new ID exists on the server with a name that was previously deleted locally,
+              // unmark the name so a newly created product from another device is never wiped out.
+              if (lowerName && deletedNames.has(lowerName)) {
+                if (!snapshot.metadata.fromCache) {
+                  deletedNames.delete(lowerName);
+                  namesToUnmark.push(lowerName);
+                } else {
+                  return;
+                }
               }
-              data.push(p);
+
+              // If duplicate docs with the exact same name exist in Firestore, keep the most recently updated one and purge the ghost duplicate
+              if (lowerName && seenLiveByName.has(lowerName)) {
+                const prevSeen = seenLiveByName.get(lowerName)!;
+                const currTime = Number(p.updatedAt || p.createdAt || 0);
+                if (currTime > prevSeen.updatedAt) {
+                  deleteDoc(doc(db, "products", prevSeen.id)).catch(() => {});
+                  sqliteDeleteProduct(prevSeen.id).catch(() => {});
+                  const idx = data.findIndex((item) => item.id === prevSeen.id);
+                  if (idx !== -1) data.splice(idx, 1);
+                  seenLiveByName.set(lowerName, { id: docSnap.id, updatedAt: currTime });
+                  data.push(p);
+                } else {
+                  deleteDoc(doc(db, "products", docSnap.id)).catch(() => {});
+                  sqliteDeleteProduct(docSnap.id).catch(() => {});
+                }
+              } else {
+                if (lowerName) {
+                  seenLiveByName.set(lowerName, {
+                    id: docSnap.id,
+                    updatedAt: Number(p.updatedAt || p.createdAt || 0),
+                  });
+                }
+                data.push(p);
+              }
             }
+          });
+
+          if (namesToUnmark.length > 0) {
+            unmarkProductsDeletedLocal(undefined, namesToUnmark);
           }
-        });
 
-        // Normalize and deduplicate products first so we evaluate clean canonical stock per product
-        const cleanData = normalizeAndDedupeProducts(data);
+          // Normalize and deduplicate products first so we evaluate clean canonical stock per product
+          const cleanData = normalizeAndDedupeProducts(data);
 
-        // Sort in memory: popularity first (soldCount desc), then newest first (createdAt desc)
-        cleanData.sort((a, b) => {
-          const countA = Number(a.soldCount) || 0;
-          const countB = Number(b.soldCount) || 0;
-          if (countB !== countA) {
-            return countB - countA;
+          // Sort in memory: popularity first (soldCount desc), then newest first (createdAt desc)
+          cleanData.sort((a, b) => {
+            const countA = Number(a.soldCount) || 0;
+            const countB = Number(b.soldCount) || 0;
+            if (countB !== countA) {
+              return countB - countA;
+            }
+            const timeA = Number(a.createdAt) || 0;
+            const timeB = Number(b.createdAt) || 0;
+            return timeB - timeA;
+          });
+
+          preloadProductImages(cleanData);
+          setProducts(cleanData);
+          persistLocalProductsFallback(cleanData);
+
+          // Update local stock cache snapshot; OS stock-drop notifications are pushed exclusively by the Cloudflare Server Hub.
+          const nextStockMap: Record<string, number> = { ...lastSeenStocks.current };
+          for (const prod of cleanData) {
+            if (!prod?.id) continue;
+            nextStockMap[prod.id] = Math.max(0, Number(prod.stock) || 0);
           }
-          const timeA = Number(a.createdAt) || 0;
-          const timeB = Number(b.createdAt) || 0;
-          return timeB - timeA;
-        });
+          lastSeenStocks.current = nextStockMap;
+          try {
+            localStorage.setItem("last_seen_stocks_v1", JSON.stringify(nextStockMap));
+          } catch {}
 
-        preloadProductImages(cleanData);
-        setProducts(cleanData);
-        persistLocalProductsFallback(cleanData);
+          // Persist to local SQLite database cache (also clears SQLite if cleanData is empty)
+          sqliteSaveProducts(cleanData).catch((e) => {
+            console.warn("Failed saving products to SQLite cache:", e);
+          });
+          scheduleStoreSnapshotSyncToEdge({ products: cleanData });
 
-        // Update local stock cache snapshot; OS stock-drop notifications are pushed exclusively by the Cloudflare Server Hub.
-        const nextStockMap: Record<string, number> = { ...lastSeenStocks.current };
-        for (const prod of cleanData) {
-          if (!prod?.id) continue;
-          nextStockMap[prod.id] = Math.max(0, Number(prod.stock) || 0);
-        }
-        lastSeenStocks.current = nextStockMap;
-        try {
-          localStorage.setItem("last_seen_stocks_v1", JSON.stringify(nextStockMap));
-        } catch {}
+          // If the authoritative catalog is empty, ensure stock_alerts_feed is wiped clean so deleted products never alert
+          if (cleanData.length === 0) {
+            purgeStockAlertsForDeletedProducts(undefined, undefined, true).catch(() => {});
+          } else {
+            // Prune any stale alerts in stock_alerts_feed belonging to products no longer in cleanData
+            const validIds = new Set(cleanData.map((p) => String(p.id || "")).filter(Boolean));
+            const feedRef = doc(db, "settings", "stock_alerts_feed");
+            getDoc(feedRef)
+              .then((snap) => {
+                if (!snap.exists()) return;
+                const fData = snap.data();
+                const latest: any[] = Array.isArray(fData?.latestAlerts) ? fData.latestAlerts : [];
+                const items: any[] = Array.isArray(fData?.items) ? fData.items : [];
+                const nextLatest = latest.filter((it) => it && validIds.has(String(it.productId || "")));
+                const nextItems = items.filter((it) => it && validIds.has(String(it.productId || "")));
+                if (nextLatest.length !== latest.length || nextItems.length !== items.length) {
+                  setDoc(
+                    feedRef,
+                    { latestAlerts: nextLatest, items: nextItems, updatedAt: Date.now() },
+                    { merge: true }
+                  ).catch(() => {});
+                }
+              })
+              .catch(() => {});
+          }
 
-        // Persist to local SQLite database cache (also clears SQLite if cleanData is empty)
-        sqliteSaveProducts(cleanData).catch((e) => {
-          console.warn("Failed saving products to SQLite cache:", e);
-        });
-        scheduleStoreSnapshotSyncToEdge({ products: cleanData });
-
-        // If the authoritative catalog is empty, ensure stock_alerts_feed is wiped clean so deleted products never alert
-        if (cleanData.length === 0) {
-          purgeStockAlertsForDeletedProducts(undefined, undefined, true).catch(() => {});
-        } else {
-          // Prune any stale alerts in stock_alerts_feed belonging to products no longer in cleanData
-          const validIds = new Set(cleanData.map((p) => String(p.id || "")).filter(Boolean));
-          const feedRef = doc(db, "settings", "stock_alerts_feed");
-          getDoc(feedRef)
-            .then((snap) => {
-              if (!snap.exists()) return;
-              const fData = snap.data();
-              const latest: any[] = Array.isArray(fData?.latestAlerts) ? fData.latestAlerts : [];
-              const items: any[] = Array.isArray(fData?.items) ? fData.items : [];
-              const nextLatest = latest.filter((it) => it && validIds.has(String(it.productId || "")));
-              const nextItems = items.filter((it) => it && validIds.has(String(it.productId || "")));
-              if (nextLatest.length !== latest.length || nextItems.length !== items.length) {
-                setDoc(
-                  feedRef,
-                  { latestAlerts: nextLatest, items: nextItems, updatedAt: Date.now() },
-                  { merge: true }
-                ).catch(() => {});
-              }
-            })
-            .catch(() => {});
-        }
-
-        setLoading(false);
-      },
-      (error) => {
-        console.warn("Firestore products fetch failed. Loading SQLite cache...", error);
-        if (!hasReceivedFirestoreSnapshot.current) {
-          sqliteGetProducts()
-            .then((cached) => {
-              if (cached && cached.length > 0) {
-                const clean = normalizeAndDedupeProducts(cached);
-                preloadProductImages(clean);
-                setProducts(clean);
-              }
-            })
-            .catch((e) => {
-              console.warn("Failed reading SQLite on error", e);
-            })
-            .finally(() => {
-              setLoading(false);
-            });
-        } else {
           setLoading(false);
+        },
+        (error) => {
+          console.warn("Firestore products fetch failed. Loading SQLite cache...", error);
+          if (!hasReceivedFirestoreSnapshot.current) {
+            sqliteGetProducts()
+              .then((cached) => {
+                if (!isMounted) return;
+                if (cached && cached.length > 0) {
+                  const clean = normalizeAndDedupeProducts(cached);
+                  preloadProductImages(clean);
+                  setProducts(clean);
+                }
+              })
+              .catch((e) => {
+                console.warn("Failed reading SQLite on error", e);
+              })
+              .finally(() => {
+                if (isMounted) setLoading(false);
+              });
+          } else if (isMounted) {
+            setLoading(false);
+          }
+          if (isMounted) {
+            if (retryTimer) clearTimeout(retryTimer);
+            retryTimer = setTimeout(() => {
+              if (unsubscribeSnapshot) {
+                unsubscribeSnapshot();
+                unsubscribeSnapshot = null;
+              }
+              startSubscription();
+            }, 2000);
+          }
         }
-      }
-    );
+      );
+    };
 
-    return () => unsubscribe();
-  }, []);
+    startSubscription();
+
+    return () => {
+      isMounted = false;
+      if (retryTimer) clearTimeout(retryTimer);
+      if (unsubscribeSnapshot) unsubscribeSnapshot();
+    };
+  }, [user?.uid]);
 
   // Daily morning stock reminders are now generated and delivered once per business day
   // by the Cloudflare Server Cron ("30 3 * * *" -> 9:00 AM IST) via BuzzNotificationHub.

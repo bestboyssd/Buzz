@@ -152,7 +152,9 @@ export function Account() {
       const isPhotoTooLong =
         trimmedPhoto.length > 1500 || trimmedPhoto.startsWith("data:");
 
-      saveResolvedProfilePhotoToCache(user.uid, user.email, trimmedPhoto, now);
+      saveResolvedProfilePhotoToCache(user.uid, user.email, trimmedPhoto, now, {
+        isPendingLocalUpload: true,
+      });
 
       try {
         const normUserEmail = String(user.email || "").trim().toLowerCase();
@@ -186,6 +188,7 @@ export function Account() {
                   ...acc,
                   displayName: trimmedName || acc.displayName,
                   customPhotoURL: trimmedPhoto || "",
+                  photoUpdatedAt: now,
                   updatedAt: now,
                 };
               }
@@ -234,9 +237,15 @@ export function Account() {
         doc(db, "settings", `profile_${user.uid}`),
         profilePayload,
         { merge: true }
-      ).catch((dbErr) => {
-        console.warn("Non-fatal: could not sync profile to Firestore immediately:", dbErr);
-      });
+      )
+        .then(() => {
+          saveResolvedProfilePhotoToCache(user.uid, user.email, trimmedPhoto, now, {
+            isPendingLocalUpload: false,
+          });
+        })
+        .catch((dbErr) => {
+          console.warn("Non-fatal: could not sync profile to Firestore immediately:", dbErr);
+        });
 
       // Also sync the same customPhotoURL / photoUpdatedAt / displayName to any sibling profile_* docs
       // belonging to the exact same email (e.g. Web tidy-byte-g5xj8 UID vs Native Android buzz-8521 UID)
@@ -255,30 +264,37 @@ export function Account() {
       const siblingSyncPromise = normEmail
         ? (async () => {
             try {
-              const targetQuery = query(
-                collection(db, "settings"),
-                where("email", "==", rawEmail || normEmail)
-              );
-              const snap = await getDocsFromServer(targetQuery).catch(() =>
-                getDocs(targetQuery)
+              const emailCandidates = Array.from(
+                new Set([rawEmail, normEmail].filter(Boolean))
               );
               const updates: Promise<void>[] = [];
-              snap.docs.forEach((d) => {
-                if (d.id.startsWith("profile_") && d.id !== `profile_${user.uid}`) {
-                  updates.push(
-                    setDoc(
-                      d.ref,
-                      {
-                        customPhotoURL: trimmedPhoto || "",
-                        photoUpdatedAt: now,
-                        displayName: trimmedName,
-                        updatedAt: now,
-                      },
-                      { merge: true }
-                    ).catch(() => {})
-                  );
-                }
-              });
+              const seenDocIds = new Set<string>([`profile_${user.uid}`]);
+              for (const candidate of emailCandidates) {
+                const targetQuery = query(
+                  collection(db, "settings"),
+                  where("email", "==", candidate)
+                );
+                const snap = await getDocsFromServer(targetQuery).catch(() =>
+                  getDocs(targetQuery)
+                );
+                snap.docs.forEach((d) => {
+                  if (d.id.startsWith("profile_") && !seenDocIds.has(d.id)) {
+                    seenDocIds.add(d.id);
+                    updates.push(
+                      setDoc(
+                        d.ref,
+                        {
+                          customPhotoURL: trimmedPhoto || "",
+                          photoUpdatedAt: now,
+                          displayName: trimmedName,
+                          updatedAt: now,
+                        },
+                        { merge: true }
+                      ).catch(() => {})
+                    );
+                  }
+                });
+              }
               if (updates.length > 0) {
                 await Promise.all(updates);
               }
@@ -286,10 +302,10 @@ export function Account() {
           })()
         : Promise.resolve();
 
-      // Wait briefly so Firestore & Cloudflare edge writes land reliably without hanging offline
+      const isOnline = typeof navigator === "undefined" || navigator.onLine !== false;
       await Promise.race([
         Promise.all([authPromise, dbPromise, edgePhotoPromise, siblingSyncPromise]),
-        new Promise((resolve) => setTimeout(resolve, 2500)),
+        new Promise((resolve) => setTimeout(resolve, isOnline ? 6000 : 800)),
       ]);
 
       window.dispatchEvent(new Event("profilePhotoUpdated"));

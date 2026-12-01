@@ -50,6 +50,7 @@ import { getApiBaseUrl } from "../lib/geminiApi";
 import {
   publishCloudflareEvent,
   syncCloudflareAuthGovernance,
+  pushEdgeProfilePhoto,
 } from "../lib/cloudflareEvents";
 import appletConfig from "../../firebase-applet-config.json";
 import { triggerHaptic } from "../lib/haptics";
@@ -77,7 +78,7 @@ import {
   getDeviceId,
   markLocalSecurityAlertTriggered,
 } from "../lib/utils";
-import { useAuth } from "../lib/AuthContext";
+import { useAuth, saveResolvedProfilePhotoToCache } from "../lib/AuthContext";
 import {
   useGlobalProducts,
   getDeletedProductIds,
@@ -449,6 +450,9 @@ export function Admin() {
               Date.now() - (Number(profile.lastActive) || 0) <= 60000));
 
         const isCurrentUser = Boolean(user?.uid && uid === user.uid);
+        const isLocalPhotoDirty =
+          isCurrentUser &&
+          localStorage.getItem(`custom_user_photo_dirty_${uid}`) === "true";
         const localSelfPhoto = isCurrentUser
           ? localStorage.getItem(`custom_user_photo_${uid}`) || ""
           : "";
@@ -459,15 +463,20 @@ export function Admin() {
           ? Number(localStorage.getItem(`custom_user_photo_ts_${uid}`) || 0)
           : 0;
         const profileUpdatedAt = Number(profile.updatedAt) || 0;
-        const profilePhotoUpdatedAt = Number(profile.photoUpdatedAt) || 0;
+        const rawProfilePhotoUpdatedAt = Number(profile.photoUpdatedAt) || 0;
+        const rawRemotePhoto = String(
+          profile.customPhotoURL || profile.photoURL || profile.avatar || ""
+        ).trim();
+        const profilePhotoUpdatedAt =
+          rawProfilePhotoUpdatedAt > 0
+            ? rawProfilePhotoUpdatedAt
+            : rawRemotePhoto
+              ? profileUpdatedAt
+              : 0;
         const useLocalSelf =
-          isCurrentUser &&
+          isLocalPhotoDirty &&
           localPhotoTs > 0 &&
-          (profilePhotoUpdatedAt > 0
-            ? localPhotoTs >= profilePhotoUpdatedAt
-            : localPhotoTs > profileUpdatedAt ||
-              (localSelfPhoto.startsWith("data:image/") &&
-                !String(profile.customPhotoURL || "").startsWith("data:image/")));
+          localPhotoTs >= profilePhotoUpdatedAt;
 
         return {
           uid,
@@ -477,16 +486,14 @@ export function Admin() {
             "Anonymous User",
           email: emailStr || "No Email provided",
           customPhotoURL: String(
-            (useLocalSelf && localSelfPhoto
-              ? localSelfPhoto
-              : profile.customPhotoURL || profile.photoURL || profile.avatar) || ""
+            (useLocalSelf && localSelfPhoto ? localSelfPhoto : rawRemotePhoto) || ""
           ).trim(),
           failedCount: isActuallyAdmin ? 0 : attemptInfo.failedCount,
           lockedByAdmin: isActuallyAdmin ? false : attemptInfo.lockedByAdmin,
           isBlocked,
           recreatedAt: Number(profile.recreatedAt) || 0,
-          photoUpdatedAt: Math.max(profilePhotoUpdatedAt, isCurrentUser ? localPhotoTs : 0),
-          updatedAt: Math.max(profileUpdatedAt, localPhotoTs),
+          photoUpdatedAt: Math.max(profilePhotoUpdatedAt, useLocalSelf ? localPhotoTs : 0),
+          updatedAt: Math.max(profileUpdatedAt, useLocalSelf ? localPhotoTs : 0),
           isAdmin: isActuallyAdmin,
           role: actualRole,
           isOnline: isActuallyOnline,
@@ -498,9 +505,8 @@ export function Admin() {
     const pickBestPhotoUrl = (primaryUrl: string, secondaryUrl: string): string => {
       const p = String(primaryUrl || "").trim();
       const s = String(secondaryUrl || "").trim();
-      if (p.startsWith("data:image/") && !s.startsWith("data:image/")) return p;
-      if (s.startsWith("data:image/") && !p.startsWith("data:image/")) return s;
-      return p || s || "";
+      if (p) return p;
+      return s || "";
     };
 
     // Deduplicate accounts by normalized email so a user signing in on both PC and Mobile APK appears once
@@ -514,37 +520,8 @@ export function Admin() {
       if (!existing) {
         byKey.set(normEmail, { ...acc, allUids: [acc.uid] });
       } else {
-        // If one profile was freshly recreated after an account deletion and the other is an older stale profile doc,
-        // delete the stale profile doc so old custom names ("meow") or roles never merge back in!
         const accRecreated = Number(acc.recreatedAt) || 0;
         const existingRecreated = Number(existing.recreatedAt) || 0;
-        if (accRecreated > existingRecreated && accRecreated > (existing.updatedAt || 0)) {
-          if (isRealAdmin) {
-            existing.allUids.forEach((staleUid: string) => {
-              if (staleUid !== acc.uid) {
-                deleteDoc(doc(db, "settings", `profile_${staleUid}`)).catch(() => {});
-                deleteDoc(doc(db, "settings", `attempts_${staleUid}`)).catch(() => {});
-              }
-            });
-          }
-          byKey.set(normEmail, {
-            ...acc,
-            customPhotoURL: pickBestPhotoUrl(acc.customPhotoURL, existing.customPhotoURL),
-            allUids: [acc.uid],
-          });
-          return;
-        }
-        if (existingRecreated > accRecreated && existingRecreated > (acc.updatedAt || 0)) {
-          if (isRealAdmin && acc.uid !== existing.uid) {
-            deleteDoc(doc(db, "settings", `profile_${acc.uid}`)).catch(() => {});
-            deleteDoc(doc(db, "settings", `attempts_${acc.uid}`)).catch(() => {});
-          }
-          if (!existing.customPhotoURL && acc.customPhotoURL) {
-            existing.customPhotoURL = acc.customPhotoURL;
-          }
-          return;
-        }
-
         const mergedUids = Array.from(new Set([...existing.allUids, acc.uid]));
         const accUpdated = Number(acc.updatedAt) || 0;
         const existingUpdated = Number(existing.updatedAt) || 0;
@@ -2781,8 +2758,43 @@ export function Admin() {
         return nextList;
       });
 
-      // Queue writes in persistent local cache and sync in background
-      Promise.all(
+      // Update local cache and upload directly to Firestore + Cloudflare Server when online
+      const normPreservedEmail =
+        preservedEmail && preservedEmail !== "No Email provided"
+          ? preservedEmail.trim().toLowerCase()
+          : "";
+
+      if (user && (targetUids.includes(user.uid) || isSelfEdit)) {
+        saveResolvedProfilePhotoToCache(
+          user.uid,
+          normPreservedEmail || user.email,
+          trimmedPhoto,
+          photoChanged ? saveNow : Number(editingAccount.photoUpdatedAt || saveNow),
+          { isPendingLocalUpload: true }
+        );
+        if (trimmedName) {
+          localStorage.setItem(`custom_user_name_${user.uid}`, trimmedName);
+          if (normPreservedEmail) {
+            localStorage.setItem(`custom_user_name_email_${normPreservedEmail}`, trimmedName);
+          }
+        }
+        try {
+          (user as any).displayName = trimmedName;
+          (user as any).photoURL = trimmedPhoto;
+        } catch {}
+        window.dispatchEvent(new Event("profilePhotoUpdated"));
+        if (safeEditIsAdmin) {
+          localStorage.setItem(`is_admin_cached_${user.uid}`, "true");
+          localStorage.setItem(`is_real_admin_cached_${user.uid}`, "true");
+          localStorage.removeItem("tempAdminAuth");
+          localStorage.removeItem(`tempAdminAuth_${user.uid}`);
+        } else {
+          localStorage.setItem(`is_admin_cached_${user.uid}`, "false");
+          localStorage.setItem(`is_real_admin_cached_${user.uid}`, "false");
+        }
+      }
+
+      const firestoreWritePromise = Promise.all(
         targetUids.map((tUid) => {
           const profileRef = doc(db, "settings", `profile_${tUid}`);
           return setDoc(
@@ -2791,7 +2803,9 @@ export function Admin() {
               uid: tUid,
               displayName: trimmedName,
               customPhotoURL: trimmedPhoto,
-              ...(photoChanged ? { photoUpdatedAt: saveNow } : {}),
+              photoUpdatedAt: photoChanged
+                ? saveNow
+                : Number(editingAccount.photoUpdatedAt || saveNow),
               email: preservedEmail,
               isAdmin: safeEditIsAdmin,
               role: safeEditIsAdmin ? "admin" : "user",
@@ -2801,7 +2815,36 @@ export function Admin() {
             { merge: true }
           );
         })
-      ).catch((e) => console.warn("Background save account warning:", e));
+      )
+        .then(() => {
+          if (user && (targetUids.includes(user.uid) || isSelfEdit)) {
+            saveResolvedProfilePhotoToCache(
+              user.uid,
+              normPreservedEmail || user.email,
+              trimmedPhoto,
+              photoChanged ? saveNow : Number(editingAccount.photoUpdatedAt || saveNow),
+              { isPendingLocalUpload: false }
+            );
+          }
+        })
+        .catch((e) => console.warn("Background save account warning:", e));
+
+      const edgePhotoPromise = normPreservedEmail
+        ? pushEdgeProfilePhoto({
+            email: normPreservedEmail,
+            photoUrl: trimmedPhoto,
+            displayName: trimmedName,
+            photoUpdatedAt: photoChanged
+              ? saveNow
+              : Number(editingAccount.photoUpdatedAt || saveNow),
+          }).catch(() => {})
+        : Promise.resolve();
+
+      const isOnline = typeof navigator === "undefined" || navigator.onLine !== false;
+      await Promise.race([
+        Promise.all([firestoreWritePromise, edgePhotoPromise]),
+        new Promise((resolve) => setTimeout(resolve, isOnline ? 5000 : 600)),
+      ]);
 
       // Log the profile update and/or privilege change
       if (user) {
@@ -2837,34 +2880,6 @@ export function Admin() {
             )
           )
         ).catch(() => {});
-      }
-
-      if (user && (targetUids.includes(user.uid) || isSelfEdit)) {
-        if (trimmedPhoto) {
-          localStorage.setItem(`custom_user_photo_${user.uid}`, trimmedPhoto);
-        } else {
-          localStorage.removeItem(`custom_user_photo_${user.uid}`);
-        }
-        if (photoChanged) {
-          localStorage.setItem(`custom_user_photo_ts_${user.uid}`, String(saveNow));
-        }
-        if (trimmedName) {
-          localStorage.setItem(`custom_user_name_${user.uid}`, trimmedName);
-        }
-        try {
-          (user as any).displayName = trimmedName;
-          (user as any).photoURL = trimmedPhoto;
-        } catch {}
-        window.dispatchEvent(new Event("profilePhotoUpdated"));
-        if (safeEditIsAdmin) {
-          localStorage.setItem(`is_admin_cached_${user.uid}`, "true");
-          localStorage.setItem(`is_real_admin_cached_${user.uid}`, "true");
-          localStorage.removeItem("tempAdminAuth");
-          localStorage.removeItem(`tempAdminAuth_${user.uid}`);
-        } else {
-          localStorage.setItem(`is_admin_cached_${user.uid}`, "false");
-          localStorage.setItem(`is_real_admin_cached_${user.uid}`, "false");
-        }
       } else {
         targetUids.forEach((tUid) => {
           localStorage.setItem(

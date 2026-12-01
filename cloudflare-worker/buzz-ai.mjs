@@ -664,6 +664,32 @@ export class BuzzNotificationHub {
       });
     }
 
+    if (path === "/kv" && request.method === "GET") {
+      const k = String(url.searchParams.get("key") || "").trim();
+      if (!k) return jsonResponse({ ok: false, error: "key required" }, 400);
+      let val = null;
+      try {
+        val = await this.ctx.storage.get(`kv:${k}`);
+      } catch {}
+      return jsonResponse({
+        ok: true,
+        found: val !== undefined && val !== null,
+        value: val ?? null,
+      });
+    }
+
+    if (path === "/kv" && request.method === "POST") {
+      const body = await request.json().catch(() => null);
+      const k = String(body?.key || "").trim();
+      if (!k) return jsonResponse({ ok: false, error: "key required" }, 400);
+      try {
+        await this.ctx.storage.put(`kv:${k}`, body.value);
+      } catch (e) {
+        return jsonResponse({ ok: false, error: e?.message || "DO storage put failed" }, 500);
+      }
+      return jsonResponse({ ok: true });
+    }
+
     return jsonResponse({ error: "Not found in hub" }, 404);
   }
 
@@ -2831,24 +2857,70 @@ async function handleAvatarProxy(urlObj) {
 // 5B. CROSS-PLATFORM EDGE PROFILE PHOTO SYNC (WEB AI STUDIO <-> ANDROID PHONE)
 // ============================================================================
 
+async function readEdgeProfileRecord(email, env) {
+  const kvKey = `profile_photo:${email}`;
+  if (env?.BUZZ_EVENTS_KV) {
+    try {
+      const saved = await env.BUZZ_EVENTS_KV.get(kvKey, "json");
+      if (saved && typeof saved === "object") return saved;
+    } catch {}
+  }
+  const stub = getNotificationHubStub(env);
+  if (stub) {
+    try {
+      const res = await stub.fetch(
+        `https://hub.internal/kv?key=${encodeURIComponent(kvKey)}`,
+        { method: "GET" }
+      );
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data?.ok && data?.found && data?.value && typeof data.value === "object") {
+          return data.value;
+        }
+      }
+    } catch {}
+  }
+  return null;
+}
+
+async function writeEdgeProfileRecord(email, record, env) {
+  const kvKey = `profile_photo:${email}`;
+  let wrote = false;
+  if (env?.BUZZ_EVENTS_KV) {
+    try {
+      await env.BUZZ_EVENTS_KV.put(kvKey, JSON.stringify(record));
+      wrote = true;
+    } catch {}
+  }
+  const stub = getNotificationHubStub(env);
+  if (stub) {
+    try {
+      const res = await stub.fetch("https://hub.internal/kv", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key: kvKey, value: record }),
+      });
+      if (res.ok) wrote = true;
+    } catch {}
+  }
+  return wrote;
+}
+
 async function handleProfilePhotoGet(url, env) {
   const email = String(url.searchParams.get("email") || "").trim().toLowerCase();
   if (!email) return jsonResponse({ ok: false, error: "email required" }, 400);
-  if (!env?.BUZZ_EVENTS_KV) return jsonResponse({ ok: true, found: false });
 
-  try {
-    const saved = await env.BUZZ_EVENTS_KV.get(`profile_photo:${email}`, "json");
-    if (saved && typeof saved === "object" && saved.photoUrl) {
-      return jsonResponse({
-        ok: true,
-        found: true,
-        email,
-        photoUrl: String(saved.photoUrl || ""),
-        displayName: String(saved.displayName || ""),
-        photoUpdatedAt: Number(saved.photoUpdatedAt || 0),
-      });
-    }
-  } catch {}
+  const saved = await readEdgeProfileRecord(email, env);
+  if (saved && typeof saved === "object" && saved.photoUrl) {
+    return jsonResponse({
+      ok: true,
+      found: true,
+      email,
+      photoUrl: String(saved.photoUrl || ""),
+      displayName: String(saved.displayName || ""),
+      photoUpdatedAt: Number(saved.photoUpdatedAt || 0),
+    });
+  }
 
   return jsonResponse({ ok: true, found: false, email });
 }
@@ -2860,19 +2932,16 @@ async function handleProfilePhotoPost(request, env) {
   const displayName = String(body?.displayName || "").trim();
   const photoUpdatedAt = Number(body?.photoUpdatedAt || Date.now());
   if (!email) return jsonResponse({ ok: false, error: "email required" }, 400);
-  if (!env?.BUZZ_EVENTS_KV) return jsonResponse({ ok: false, error: "KV not configured" }, 503);
+  if (!env?.BUZZ_EVENTS_KV && !env?.BUZZ_NOTIFICATION_HUB) {
+    return jsonResponse({ ok: false, error: "Edge storage not configured" }, 503);
+  }
 
-  // Limit stored photo size to 120 KB to stay lean & fast in KV
-  if (photoUrl.length > 120000) {
+  // Allow up to 350 KB base64 avatars
+  if (photoUrl.length > 350000) {
     return jsonResponse({ ok: false, error: "photo too large" }, 413);
   }
 
-  const kvKey = `profile_photo:${email}`;
-  let existing = null;
-  try {
-    existing = await env.BUZZ_EVENTS_KV.get(kvKey, "json");
-  } catch {}
-
+  const existing = await readEdgeProfileRecord(email, env);
   const existingTs = Number(existing?.photoUpdatedAt || 0);
   if (existing && existingTs > photoUpdatedAt && body?.force !== true) {
     return jsonResponse({
@@ -2892,7 +2961,7 @@ async function handleProfilePhotoPost(request, env) {
     photoUpdatedAt,
     updatedAt: Date.now(),
   };
-  await env.BUZZ_EVENTS_KV.put(kvKey, JSON.stringify(record));
+  await writeEdgeProfileRecord(email, record, env);
   return jsonResponse({ ok: true, accepted: true, ...record });
 }
 
