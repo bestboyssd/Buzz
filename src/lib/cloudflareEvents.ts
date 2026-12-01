@@ -53,10 +53,13 @@ export interface CloudflareStoreEvent extends CloudflareStoreEventInput {
 export interface CloudflareClientOptions {
   isRealAdmin?: boolean;
   email?: string;
+  userCreatedAt?: number;
 }
 
+export const EVENT_EXPIRY_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours (1 day auto-expiry)
 const PENDING_PUBLISH_KEY = "buzz_cf_pending_events_v1";
 const IN_MEMORY_SEEN_KEYS = new Map<string, number>();
+const IN_FLIGHT_PULLS = new Map<string, Promise<boolean>>();
 
 function loadPendingQueue(): CloudflareStoreEventInput[] {
   try {
@@ -110,24 +113,49 @@ function getCursorStorageKey(uid: string): string {
   return `buzz_cf_last_cursor_${uid}`;
 }
 
+function getBaselineStorageKey(uid: string): string {
+  return `buzz_cf_baseline_ts_${uid}`;
+}
+
+export function getOrSeedUserInstallBaselineTs(uid: string, userCreatedAt?: number): number {
+  const createdTs = Number(userCreatedAt) > 0 ? Number(userCreatedAt) : 0;
+  if (!uid) return Math.max(Date.now(), createdTs);
+  try {
+    const key = getBaselineStorageKey(uid);
+    const raw = localStorage.getItem(key);
+    if (raw !== null) {
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        return Math.max(parsed, createdTs);
+      }
+    }
+    const seeded = Math.max(Date.now(), createdTs);
+    localStorage.setItem(key, String(seeded));
+    return seeded;
+  } catch {
+    return Math.max(Date.now(), createdTs);
+  }
+}
+
 export function getUnifiedEventCursor(uid: string): { cursor: number; isFirstSeed: boolean } {
   let localVal: number | null = null;
   try {
     const raw = localStorage.getItem(getCursorStorageKey(uid));
     if (raw !== null) {
       const parsed = Number(raw);
-      if (Number.isFinite(parsed) && parsed >= 0) {
+      if (Number.isFinite(parsed) && parsed > 0) {
         localVal = parsed;
       }
     }
   } catch {}
 
-  const nativeVal = getSharedNativeEventCursor();
-  if (localVal === null && nativeVal <= 0) {
+  // Never let a leftover native cursor from another account turn isFirstSeed to false when this UID has no local cursor
+  if (localVal === null) {
     return { cursor: 0, isFirstSeed: true };
   }
+  const nativeVal = getSharedNativeEventCursor();
   return {
-    cursor: Math.max(localVal ?? 0, nativeVal),
+    cursor: Math.max(localVal, nativeVal),
     isFirstSeed: false,
   };
 }
@@ -157,11 +185,8 @@ export function advanceUnifiedEventCursor(
   const safeCursor = Math.floor(Number(nextCursor) || 0);
   if (safeCursor <= 0 || !uid) return;
   try {
-    const prev = Math.max(
-      Number(localStorage.getItem(getCursorStorageKey(uid)) || 0),
-      getSharedNativeEventCursor()
-    );
-    const merged = Math.max(prev, safeCursor);
+    const prevLocal = Number(localStorage.getItem(getCursorStorageKey(uid)) || 0);
+    const merged = Math.max(prevLocal, safeCursor);
     localStorage.setItem(getCursorStorageKey(uid), String(merged));
     setSharedNativeEventCursor(merged);
     syncCursorToServiceWorker(merged, canonicalKey);
@@ -535,8 +560,8 @@ export function doesCloudflareEventMatchClient(
 
 export function shouldDisplayInAppBroadcast(
   data: {
-    timestamp?: number;
-    targetAudience?: string;
+    timestamp?: number | unknown;
+    targetAudience?: string | unknown;
     senderUid?: string;
     senderDeviceId?: string;
     acknowledgedBy?: unknown;
@@ -548,13 +573,25 @@ export function shouldDisplayInAppBroadcast(
     isAdmin?: boolean;
     isRealAdmin?: boolean;
     dismissedTs?: number;
+    userCreatedAt?: number;
+    installBaselineTs?: number;
     now?: number;
   }
 ): boolean {
   if (!data) return false;
   const ts = Number(data.timestamp) || 0;
   const now = client.now ?? Date.now();
-  if (!ts || ts <= now - 86400000) return false;
+  // Broadcasts automatically expire and disappear after 1 day (24 hours)
+  if (!ts || now - ts >= EVENT_EXPIRY_TTL_MS) return false;
+
+  // Never show broadcasts sent before a new user's account was created
+  if (client.userCreatedAt && Number(client.userCreatedAt) > ts + 10000) {
+    return false;
+  }
+  // Never show older broadcasts from before a fresh app install/reinstall baseline
+  if (client.installBaselineTs && Number(client.installBaselineTs) > ts + 10000) {
+    return false;
+  }
 
   const senderDeviceId = String(data.senderDeviceId || "").trim();
   const senderUid = String(data.senderUid || "").trim();
@@ -579,9 +616,8 @@ export function shouldDisplayInAppBroadcast(
   ) {
     return false;
   }
-  // Legacy broadcasts without senderDeviceId still honor uid-level acknowledgedBy
+  // Always honor uid-level acknowledgedBy so reinstalling on another phone never re-displays an already seen/dismissed broadcast
   if (
-    !senderDeviceId &&
     clientUid &&
     Array.isArray(data.acknowledgedBy) &&
     data.acknowledgedBy.includes(clientUid)
@@ -594,16 +630,86 @@ export function shouldDisplayInAppBroadcast(
   return true;
 }
 
+/**
+ * Checks whether an incoming event is expired (>24h) or is a stock alert for a product
+ * that has already been restocked in the live catalog.
+ */
+export function isStaleOrRestockedStockEvent(
+  ev: Partial<CloudflareStoreEvent> | null | undefined,
+  explicitProducts?: Array<{ id?: string; name?: string; stock?: number }>,
+  now: number = Date.now()
+): boolean {
+  if (!ev) return true;
+  const evTs = Number(ev.timestamp || ev.cursor || 0);
+  if (!evTs || now - evTs >= EVENT_EXPIRY_TTL_MS) {
+    return true;
+  }
+
+  const kind = String(ev.kind || "stock").trim().toLowerCase();
+  if (kind === "stock") {
+    let productsList = explicitProducts;
+    if (!Array.isArray(productsList)) {
+      try {
+        const raw = typeof localStorage !== "undefined" ? localStorage.getItem("local_products_fallback") : null;
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) productsList = parsed;
+        }
+      } catch {}
+    }
+
+    if (Array.isArray(productsList) && productsList.length > 0) {
+      const targetId = String(ev.productId || "").trim();
+      const targetName = String(ev.productName || "").trim().toLowerCase();
+      const matched = productsList.find((p) => {
+        if (!p) return false;
+        if (targetId && String(p.id || "").trim() === targetId) return true;
+        if (targetName && String(p.name || "").trim().toLowerCase() === targetName) return true;
+        return false;
+      });
+      if (matched) {
+        const liveStock = Math.max(0, Number(matched.stock ?? 0) || 0);
+        const sev = String(ev.severity || "").trim().toLowerCase();
+        const bodyLower = String(ev.body || "").toLowerCase();
+        if ((sev === "out_of_stock" || bodyLower.includes("out of stock")) && liveStock > 0) {
+          return true;
+        }
+        if (sev === "critical_low" && liveStock > 3) {
+          return true;
+        }
+        if (sev === "low_stock" && liveStock > 10) {
+          return true;
+        }
+        if (!sev && liveStock > 10) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 function handleIncomingCloudflareEvent(
   ev: CloudflareStoreEvent,
   uid: string,
-  clientRole?: { isAdmin?: boolean; isRealAdmin?: boolean; email?: string }
+  clientRole?: { isAdmin?: boolean; isRealAdmin?: boolean; email?: string; userCreatedAt?: number }
 ): void {
   if (!ev || !ev.id) return;
   const canonicalKey = String(ev.canonicalKey || ev.id).trim();
   const cursor = Number(ev.cursor || 0);
   if (cursor > 0) {
     advanceUnifiedEventCursor(uid, cursor, canonicalKey);
+  }
+
+  const now = Date.now();
+  const ts = Number(ev.timestamp || cursor || now);
+  if (isStaleOrRestockedStockEvent(ev, undefined, now)) {
+    return;
+  }
+
+  const baselineTs = getOrSeedUserInstallBaselineTs(uid, clientRole?.userCreatedAt);
+  if (ts > 0 && ts < baselineTs - 5000) {
+    return;
   }
 
   if (
@@ -622,9 +728,7 @@ function handleIncomingCloudflareEvent(
   if (!isNotificationsEnabledForUser(uid)) return;
 
   const nativeKind = mapEventKindToNativeKind(ev.kind);
-  const ts = Number(ev.timestamp || cursor || Date.now());
-  const now = Date.now();
-  const ttlMs = nativeKind === "stock" ? 180000 : 86400000;
+  const ttlMs = nativeKind === "stock" ? 180000 : EVENT_EXPIRY_TTL_MS;
 
   // Fast in-memory guard prevents simultaneous WebSocket + pull delivery in the same tick
   const seenPrev = IN_MEMORY_SEEN_KEYS.get(canonicalKey) || 0;
@@ -695,50 +799,105 @@ export async function pullCloudflareEvents(
   options?: CloudflareClientOptions
 ): Promise<boolean> {
   if (!uid) return false;
-  flushPendingCloudflareEvents().catch(() => {});
+  const existingInFlight = IN_FLIGHT_PULLS.get(uid);
+  if (existingInFlight) {
+    return existingInFlight;
+  }
 
-  const { cursor: since, isFirstSeed } = getUnifiedEventCursor(uid);
+  const runPull = (async (): Promise<boolean> => {
+    flushPendingCloudflareEvents().catch(() => {});
 
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6000);
-    const url = `${CLOUDFLARE_EDGE_AI_URL}/api/events/pull${buildQueryParams(
-      uid,
-      isAdmin,
-      isFirstSeed ? 0 : since,
-      options
-    )}`;
-
-    const res = await fetch(url, { method: "GET", cache: "no-store", signal: controller.signal });
-    clearTimeout(timer);
-    if (!res.ok) return false;
-    const data = await res.json().catch(() => null);
-    if (!data?.ok) return false;
-
-    const serverLatest = Number(data.latestCursor || 0);
-    const seedFallback = isFirstSeed ? Number(data.serverTime || Date.now()) : 0;
-    const latestCursor = Math.max(since, serverLatest > 0 ? serverLatest : seedFallback);
-    if (latestCursor > 0) {
-      advanceUnifiedEventCursor(uid, latestCursor);
-    }
-
+    const { cursor: since, isFirstSeed } = getUnifiedEventCursor(uid);
+    const seedNow = Date.now();
     if (isFirstSeed) {
-      // Seed baseline on first run so fresh installs never spam historical notifications
-      return true;
+      // Synchronously record baseline & cursor before network await so concurrent pulls never race
+      getOrSeedUserInstallBaselineTs(uid, options?.userCreatedAt);
+      advanceUnifiedEventCursor(uid, seedNow);
     }
 
-    const events: CloudflareStoreEvent[] = Array.isArray(data.events) ? data.events : [];
-    const clientRole = {
-      isAdmin: Boolean(isAdmin || options?.isRealAdmin),
-      isRealAdmin: Boolean(options?.isRealAdmin),
-      email: options?.email || "",
-    };
-    for (const ev of events) {
-      handleIncomingCloudflareEvent(ev, uid, clientRole);
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 6000);
+      const url = `${CLOUDFLARE_EDGE_AI_URL}/api/events/pull${buildQueryParams(
+        uid,
+        isAdmin,
+        isFirstSeed ? 0 : since,
+        options
+      )}`;
+
+      const res = await fetch(url, { method: "GET", cache: "no-store", signal: controller.signal });
+      clearTimeout(timer);
+      if (!res.ok) return false;
+      const data = await res.json().catch(() => null);
+      if (!data?.ok) return false;
+
+      const serverLatest = Number(data.latestCursor || 0);
+      const seedFallback = isFirstSeed ? Number(data.serverTime || seedNow) : 0;
+      const latestCursor = Math.max(since, serverLatest > 0 ? serverLatest : seedFallback);
+      if (latestCursor > 0) {
+        advanceUnifiedEventCursor(uid, latestCursor);
+      }
+
+      if (isFirstSeed) {
+        // Seed baseline on first run so fresh installs never spam historical notifications
+        return true;
+      }
+
+      const rawEvents: CloudflareStoreEvent[] = Array.isArray(data.events) ? data.events : [];
+      // Deduplicate batch: keep only the latest stock event per productId and only the latest broadcast
+      const latestStockByProduct = new Map<string, CloudflareStoreEvent>();
+      let latestBroadcast: CloudflareStoreEvent | null = null;
+      const otherEvents: CloudflareStoreEvent[] = [];
+
+      for (const ev of rawEvents) {
+        if (!ev || !ev.id) continue;
+        const kind = String(ev.kind || "stock").trim().toLowerCase();
+        if (kind === "stock") {
+          const pKey = String(ev.productId || ev.productName || ev.id).trim().toLowerCase();
+          const prev = latestStockByProduct.get(pKey);
+          if (!prev || Number(ev.cursor || ev.timestamp || 0) >= Number(prev.cursor || prev.timestamp || 0)) {
+            latestStockByProduct.set(pKey, ev);
+          }
+        } else if (kind === "broadcast") {
+          if (
+            !latestBroadcast ||
+            Number(ev.cursor || ev.timestamp || 0) >= Number(latestBroadcast.cursor || latestBroadcast.timestamp || 0)
+          ) {
+            latestBroadcast = ev;
+          }
+        } else {
+          otherEvents.push(ev);
+        }
+      }
+
+      const dedupedEvents: CloudflareStoreEvent[] = [
+        ...Array.from(latestStockByProduct.values()),
+        ...(latestBroadcast ? [latestBroadcast] : []),
+        ...otherEvents,
+      ].sort((a, b) => Number(a.cursor || a.timestamp || 0) - Number(b.cursor || b.timestamp || 0));
+
+      const clientRole = {
+        isAdmin: Boolean(isAdmin || options?.isRealAdmin),
+        isRealAdmin: Boolean(options?.isRealAdmin),
+        email: options?.email || "",
+        userCreatedAt: options?.userCreatedAt,
+      };
+      for (const ev of dedupedEvents) {
+        handleIncomingCloudflareEvent(ev, uid, clientRole);
+      }
+      return true;
+    } catch {
+      return false;
     }
-    return true;
-  } catch {
-    return false;
+  })();
+
+  IN_FLIGHT_PULLS.set(uid, runPull);
+  try {
+    return await runPull;
+  } finally {
+    if (IN_FLIGHT_PULLS.get(uid) === runPull) {
+      IN_FLIGHT_PULLS.delete(uid);
+    }
   }
 }
 
@@ -876,6 +1035,7 @@ export function startCloudflareEventStream(
               isAdmin: Boolean(isAdmin || options?.isRealAdmin),
               isRealAdmin: Boolean(options?.isRealAdmin),
               email: options?.email || "",
+              userCreatedAt: options?.userCreatedAt,
             });
             return;
           }

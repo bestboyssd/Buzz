@@ -707,10 +707,10 @@ export function Analytics() {
           dateLabel,
           targetIsoDate,
           completedBillsCount: sCompleted,
-          heldBillsCount: Number(savedEntry.heldBillsCount) || 0,
-          heldBillsTotal: Number(savedEntry.heldBillsTotal) || 0,
-          udharBillsCount: Number(savedEntry.udharBillsCount) || 0,
-          udharBillsTotal: Number(savedEntry.udharBillsTotal) || 0,
+          heldBillsCount: 0,
+          heldBillsTotal: 0,
+          udharBillsCount: 0,
+          udharBillsTotal: 0,
           grossSales: sGross,
           itemsSubtotalSum:
             Number(savedEntry.itemsSubtotalSum) > 0
@@ -1538,7 +1538,7 @@ export function Analytics() {
         initial={{ opacity: 0, y: 14, scale: 0.985 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
         transition={{ type: 'spring', stiffness: 440, damping: 32, mass: 0.72, delay: 0.04 }}
-        className="rounded-3xl bg-white/90 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-800/90 shadow-xs overflow-hidden mb-5"
+        className="rounded-3xl tactile-surface border border-slate-200/80 dark:border-white/[0.07] shadow-xs overflow-hidden mb-5"
       >
         {/* Card Header: Gross Sales + Buy Prices Action */}
         <div className="p-4 pb-2 flex items-start justify-between gap-3">
@@ -1654,7 +1654,7 @@ export function Analytics() {
 
         {/* Integrated 3-Column Profit & Cost Strip */}
         <div className="grid grid-cols-3 divide-x divide-slate-200/70 dark:divide-slate-800 border-t border-slate-200/70 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40">
-          <div className="p-3 text-center min-w-0">
+          <div className="p-3 text-center min-w-0 tactile-row">
             <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 block whitespace-nowrap">
               Buy Cost
             </span>
@@ -1666,7 +1666,7 @@ export function Analytics() {
             </span>
           </div>
 
-          <div className="p-3 text-center min-w-0">
+          <div className="p-3 text-center min-w-0 tactile-row">
             <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 block whitespace-nowrap">
               {grossProductProfit >= 0 ? 'Product Profit' : 'Product Loss'}
             </span>
@@ -1690,7 +1690,7 @@ export function Analytics() {
             </span>
           </div>
 
-          <div className="p-3 text-center min-w-0">
+          <div className="p-3 text-center min-w-0 tactile-row">
             <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 block whitespace-nowrap">
               {netStoreProfit >= 0 ? 'Net Profit' : 'Net Loss'}
             </span>
@@ -1808,16 +1808,16 @@ export function Analytics() {
           {aiTab === 'buy_next' && (
             <motion.div
               key="ai-tab-buy-next"
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
-              transition={{ duration: 0.18 }}
-              className="space-y-3 flex-1 flex flex-col"
+              initial={{ opacity: 0, y: 8, scale: 0.992 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -4, scale: 0.992 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+              className="space-y-3 flex-1 flex flex-col transform-gpu"
             >
-              <div className="rounded-3xl bg-white/90 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-800/90 shadow-xs overflow-hidden">
+              <div className="rounded-3xl bg-white dark:bg-[#1b1f2b] border border-slate-200/80 dark:border-white/[0.07] shadow-xs overflow-hidden">
                 {products.length > 0 && (
                   <div className="grid grid-cols-3 divide-x divide-slate-200/70 dark:divide-slate-800 border-b border-slate-200/70 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 p-3 text-center">
-                    <div className="min-w-0">
+                    <div className="min-w-0 tactile-row">
                       <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 block whitespace-nowrap">
                         Priority
                       </span>
@@ -1825,7 +1825,7 @@ export function Analytics() {
                         {Math.min(6, aiInsights.topWatchList.length)} items
                       </span>
                     </div>
-                    <div className="min-w-0">
+                    <div className="min-w-0 tactile-row">
                       <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 block whitespace-nowrap">
                         Order Qty
                       </span>
@@ -1833,7 +1833,7 @@ export function Analytics() {
                         +{aiInsights.totalBuyUnits} units
                       </span>
                     </div>
-                    <div className="min-w-0">
+                    <div className="min-w-0 tactile-row">
                       <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 block whitespace-nowrap">
                         Est. Value
                       </span>
@@ -1871,7 +1871,7 @@ export function Analytics() {
                             damping: 32,
                             delay: Math.min(idx * 0.035, 0.18),
                           }}
-                          className="p-3.5 flex items-center justify-between gap-3"
+                          className="p-3.5 flex items-center justify-between gap-3 tactile-row"
                         >
                           <div className="w-11 h-11 rounded-2xl overflow-hidden shrink-0 bg-slate-100 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700/60">
                             {imgUrl ? (
@@ -1974,13 +1974,13 @@ export function Analytics() {
           {aiTab === 'velocity' && (
             <motion.div
               key="ai-tab-velocity"
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
-              transition={{ duration: 0.18 }}
-              className="space-y-3.5 flex-1 flex flex-col"
+              initial={{ opacity: 0, y: 8, scale: 0.992 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -4, scale: 0.992 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+              className="space-y-3.5 flex-1 flex flex-col transform-gpu"
             >
-              <div className="rounded-3xl bg-white/90 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-800/90 shadow-xs overflow-hidden">
+              <div className="rounded-3xl bg-white dark:bg-[#1b1f2b] border border-slate-200/80 dark:border-white/[0.07] shadow-xs overflow-hidden">
                 <div className="px-4 py-3 border-b border-slate-200/70 dark:border-slate-800 flex items-center justify-between bg-slate-50/50 dark:bg-slate-950/40">
                   <span className="text-xs font-extrabold text-slate-900 dark:text-white">
                     Top Selling Products (30d)
@@ -2012,7 +2012,7 @@ export function Analytics() {
                             damping: 32,
                             delay: Math.min(idx * 0.04, 0.2),
                           }}
-                          className="p-3.5 flex items-center gap-3"
+                          className="p-3.5 flex items-center gap-3 tactile-row"
                         >
                           <span className="w-5 text-[11px] font-mono tabular-nums font-bold text-slate-400 dark:text-slate-500 shrink-0">
                             0{idx + 1}
@@ -2068,7 +2068,7 @@ export function Analytics() {
               </div>
 
               {aiInsights.categoryBreakdown.length > 0 && (
-                <div className="rounded-3xl bg-white/90 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-800/90 shadow-xs overflow-hidden">
+                <div className="rounded-3xl bg-white dark:bg-[#1b1f2b] border border-slate-200/80 dark:border-white/[0.07] shadow-xs overflow-hidden">
                   <div className="px-4 py-3 border-b border-slate-200/70 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40">
                     <h3 className="text-xs font-extrabold text-slate-900 dark:text-white">
                       Category Share
@@ -2076,7 +2076,7 @@ export function Analytics() {
                   </div>
                   <div className="divide-y divide-slate-200/65 dark:divide-slate-800/80">
                     {aiInsights.categoryBreakdown.map((cat) => (
-                      <div key={cat.name} className="px-4 py-3 flex items-center justify-between gap-3">
+                      <div key={cat.name} className="px-4 py-3 flex items-center justify-between gap-3 tactile-row">
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between text-xs font-bold text-slate-900 dark:text-slate-100">
                             <span className="truncate">{cat.name}</span>
@@ -2104,7 +2104,7 @@ export function Analytics() {
               )}
 
               {aiInsights.slowMovers.length > 0 && (
-                <div className="rounded-3xl bg-white/90 dark:bg-slate-900/90 border border-amber-300/70 dark:border-amber-500/25 shadow-xs overflow-hidden">
+                <div className="rounded-3xl bg-white dark:bg-[#1b1f2b] border border-amber-300/70 dark:border-amber-500/25 shadow-xs overflow-hidden">
                   <div className="px-4 py-3 border-b border-amber-200/60 dark:border-amber-500/15 flex items-center justify-between bg-amber-50/40 dark:bg-amber-500/[0.04]">
                     <div className="flex items-center gap-1.5">
                       <AlertTriangle size={14} className="text-amber-600 dark:text-amber-400 shrink-0" />
@@ -2120,7 +2120,7 @@ export function Analytics() {
                     {aiInsights.slowMovers.map((item) => (
                       <div
                         key={item.id || item.name}
-                        className="px-4 py-2.5 flex items-center justify-between text-xs gap-2"
+                        className="px-4 py-2.5 flex items-center justify-between text-xs gap-2 tactile-row"
                       >
                         <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
                           {item.name} ({item.stock} in stock)

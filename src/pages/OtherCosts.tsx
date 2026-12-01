@@ -61,7 +61,7 @@ export function OtherCosts() {
     const [dateValue, setDateValue] = useState(() => getAppBusinessIsoDate());
     const [isSaving, setIsSaving] = useState(false);
 
-    const { bills } = useGlobalBills();
+    const { bills, loading: billsLoading } = useGlobalBills();
 
     // Fetch Other Costs in real-time
     useEffect(() => {
@@ -291,15 +291,69 @@ export function OtherCosts() {
         return item.title;
     };
 
+    // Filter out orphaned Udhar costs whose linked bill was deleted or settled
+    const activeCosts = useMemo(() => {
+        if (billsLoading) return costs;
+        const activeUdharBillIds = new Set(
+            bills
+                .filter((b) => Boolean(b?.id && (b.isUdhar || (b as any).status === 'on_udhar')))
+                .map((b) => String(b.id))
+        );
+        return costs.filter((item) => {
+            const rawId = String(item.id || '');
+            const linkedId = item.linkedBillId
+                ? String(item.linkedBillId).trim()
+                : rawId.startsWith('udhaar_bill_')
+                ? rawId.replace(/^udhaar_bill_/, '').trim()
+                : '';
+            if (!linkedId) return true;
+            return activeUdharBillIds.has(linkedId);
+        });
+    }, [costs, bills, billsLoading]);
+
+    // Auto-purge any orphaned Udhar cost documents from Firestore and local cache
+    useEffect(() => {
+        if (billsLoading || loading || costs.length === 0) return;
+        const activeUdharBillIds = new Set(
+            bills
+                .filter((b) => Boolean(b?.id && (b.isUdhar || (b as any).status === 'on_udhar')))
+                .map((b) => String(b.id))
+        );
+        const orphanedIds: string[] = [];
+        for (const item of costs) {
+            const rawId = String(item.id || '');
+            const linkedId = item.linkedBillId
+                ? String(item.linkedBillId).trim()
+                : rawId.startsWith('udhaar_bill_')
+                ? rawId.replace(/^udhaar_bill_/, '').trim()
+                : '';
+            if (linkedId && !activeUdharBillIds.has(linkedId) && rawId) {
+                orphanedIds.push(rawId);
+            }
+        }
+        if (orphanedIds.length === 0) return;
+        const orphanSet = new Set(orphanedIds);
+        setCosts((prev) => {
+            const next = prev.filter((c) => !orphanSet.has(String(c.id || '')));
+            try {
+                localStorage.setItem('local_other_costs_fallback', JSON.stringify(next));
+            } catch {}
+            return next;
+        });
+        for (const orphanId of orphanedIds) {
+            deleteDoc(doc(db, 'other_costs', orphanId)).catch(() => {});
+        }
+    }, [costs, bills, billsLoading, loading]);
+
     // Compute totals & filtered costs
     const grandTotal = useMemo(() => {
-        return costs.reduce((sum, item) => sum + item.amount, 0);
-    }, [costs]);
+        return activeCosts.reduce((sum, item) => sum + item.amount, 0);
+    }, [activeCosts]);
 
     const filteredCosts = useMemo(() => {
-        if (selectedFilter === 'all') return costs;
-        return costs.filter((c) => c.category === selectedFilter);
-    }, [costs, selectedFilter]);
+        if (selectedFilter === 'all') return activeCosts;
+        return activeCosts.filter((c) => c.category === selectedFilter);
+    }, [activeCosts, selectedFilter]);
 
     if (!isAdmin) {
         return <Navigate to="/admin" replace />;
@@ -643,7 +697,7 @@ export function OtherCosts() {
                 {loading && costs.length === 0 ? (
                     <div className="text-center py-10 font-medium text-slate-500 dark:text-slate-400 flex-1 flex items-center justify-center">Loading cost receipts...</div>
                 ) : filteredCosts.length === 0 ? (
-                    <div className="bg-white dark:bg-[#1b1f2b] border border-slate-200/75 dark:border-white/[0.07] rounded-[28px] shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none p-8 text-center flex-1 flex flex-col items-center justify-center">
+                    <div className="glass-card p-8 text-center flex-1 flex flex-col items-center justify-center">
                         <AlertCircle className="text-slate-300 dark:text-slate-700 mb-2" size={36} />
                         <p className="text-sm font-bold text-slate-700 dark:text-slate-300">No costs recorded yet</p>
                         <p className="text-xs text-slate-500 mt-1">Tap the plus button above to add expenses, borrow accounts, or dynamic dues.</p>
@@ -668,6 +722,7 @@ export function OtherCosts() {
                                 animate={{ opacity: 1, y: 0, scale: 1 }}
                                 exit={perfMode ? undefined : { opacity: 0, scale: 0.94, y: -6, transition: { duration: 0.16 } }}
                                 whileHover={perfMode ? undefined : { y: -1.5 }}
+                                whileTap={perfMode ? undefined : { scale: 0.985 }}
                                 transition={
                                     perfMode
                                         ? { duration: 0 }

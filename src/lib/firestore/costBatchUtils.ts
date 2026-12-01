@@ -1,4 +1,4 @@
-import { deleteDoc, doc, setDoc } from 'firebase/firestore';
+import { collection, deleteDoc, doc, getDocs, query, setDoc, where } from 'firebase/firestore';
 import { db, OperationType } from '../firebase';
 import { getLocalSavedBuyPricesMap } from '../ProductsContext';
 import {
@@ -449,9 +449,14 @@ export const syncUdhaarOtherCost = async (
 };
 
 export const removeUdhaarOtherCost = async (billId: string, explicitCostId?: string): Promise<void> => {
-    const deterministicId = getUdhaarOtherCostDocId(billId);
-    const idsToRemove = new Set<string>([deterministicId]);
-    if (explicitCostId) idsToRemove.add(explicitCostId);
+    const cleanBillId = String(billId || '').trim();
+    if (!cleanBillId && !explicitCostId) return;
+    const deterministicId = cleanBillId ? getUdhaarOtherCostDocId(cleanBillId) : '';
+    const idsToRemove = new Set<string>();
+    if (deterministicId) idsToRemove.add(deterministicId);
+    if (explicitCostId && String(explicitCostId).trim()) {
+        idsToRemove.add(String(explicitCostId).trim());
+    }
 
     try {
         const raw = localStorage.getItem('local_other_costs_fallback');
@@ -459,18 +464,42 @@ export const removeUdhaarOtherCost = async (billId: string, explicitCostId?: str
             const list = JSON.parse(raw);
             if (Array.isArray(list)) {
                 list.forEach((c: any) => {
-                    if (c?.linkedBillId === billId && c?.id) {
-                        idsToRemove.add(String(c.id));
+                    if (
+                        c?.id &&
+                        ((cleanBillId && String(c.linkedBillId || '').trim() === cleanBillId) ||
+                            (deterministicId && String(c.id).trim() === deterministicId))
+                    ) {
+                        idsToRemove.add(String(c.id).trim());
                     }
                 });
                 const next = list.filter(
-                    (c: any) => c && !idsToRemove.has(String(c.id)) && c.linkedBillId !== billId
+                    (c: any) =>
+                        c &&
+                        !idsToRemove.has(String(c.id || '').trim()) &&
+                        (!cleanBillId || String(c.linkedBillId || '').trim() !== cleanBillId)
                 );
                 localStorage.setItem('local_other_costs_fallback', JSON.stringify(next));
                 window.dispatchEvent(new CustomEvent('otherCostsUpdated', { detail: next }));
+                window.dispatchEvent(new CustomEvent('localOtherCostsUpdated', { detail: next }));
             }
         }
     } catch {}
+
+    // Also query Firestore for any other_costs documents referencing linkedBillId === cleanBillId
+    if (cleanBillId && (typeof navigator === 'undefined' || navigator.onLine)) {
+        try {
+            const q = query(collection(db, 'other_costs'), where('linkedBillId', '==', cleanBillId));
+            const snap: any = await Promise.race([
+                getDocs(q),
+                new Promise((_, reject) => setTimeout(() => reject(new Error('query timeout')), 1500)),
+            ]);
+            if (snap && typeof snap.forEach === 'function') {
+                snap.forEach((docSnap: any) => {
+                    if (docSnap?.id) idsToRemove.add(String(docSnap.id));
+                });
+            }
+        } catch {}
+    }
 
     await Promise.all(
         Array.from(idsToRemove).map((cid) =>

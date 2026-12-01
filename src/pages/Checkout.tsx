@@ -473,7 +473,7 @@ export function Checkout() {
                     ? { duration: 0 }
                     : { type: 'spring', stiffness: 420, damping: 32, mass: 0.65, delay: 0.03 }
                 }
-                className="bg-white dark:bg-[#1b1f2b] border border-slate-200/75 dark:border-white/[0.07] rounded-[28px] shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-500 dark:text-slate-400 gap-3 transform-gpu"
+                className="bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color] duration-150 border border-slate-200/75 dark:border-white/[0.07] rounded-[28px] shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-500 dark:text-slate-400 gap-3 transform-gpu"
               >
                 <div className="w-16 h-16 rounded-2xl bg-slate-100 dark:bg-slate-800/80 flex items-center justify-center text-slate-400 dark:text-slate-500 mb-1">
                   <ShoppingCart size={32} />
@@ -593,6 +593,7 @@ export function Checkout() {
                         initial={perfMode ? false : { opacity: 0, y: 10, scale: 0.97 }}
                         animate={{ opacity: 1, y: 0, scale: 1 }}
                         exit={perfMode ? undefined : { opacity: 0, scale: 0.94, y: -6, transition: { duration: 0.16 } }}
+                        whileTap={perfMode ? undefined : { scale: 0.99 }}
                         transition={
                           perfMode
                             ? { duration: 0 }
@@ -605,7 +606,7 @@ export function Checkout() {
                               }
                         }
                         key={item.product.id ? `cart_${item.product.id}` : `cart_item_${idx}`}
-                        className="flex justify-between items-center gap-2.5 sm:gap-3 bg-white/75 dark:bg-slate-850/80 p-2.5 sm:p-3 rounded-2xl text-slate-800 dark:text-slate-100 border border-slate-200/70 dark:border-slate-800 shadow-xs transform-gpu"
+                        className="flex justify-between items-center gap-2.5 sm:gap-3 bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color] duration-150 p-2.5 sm:p-3 rounded-2xl text-slate-800 dark:text-slate-100 border border-slate-200/70 dark:border-slate-800 shadow-xs transform-gpu"
                       >
                         <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1 overflow-hidden">
                           <div className="w-12 h-12 sm:w-14 sm:h-14 shrink-0 rounded-xl overflow-hidden relative border border-slate-200/60 dark:border-slate-700/60 bg-slate-50 dark:bg-slate-900/50">

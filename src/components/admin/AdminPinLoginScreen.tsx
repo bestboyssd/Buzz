@@ -156,7 +156,7 @@ export function AdminPinLoginScreen({
                   delay: idx * 0.018,
                 }}
                 onClick={() => onPinInput(num.toString())}
-                className="text-2xl font-black bg-white/60 dark:bg-slate-900/60 backdrop-blur-md rounded-2xl h-14 sm:h-15 flex items-center justify-center text-slate-850 dark:text-slate-100 border border-slate-200/50 dark:border-slate-800/80 shadow-sm active:bg-slate-100 dark:active:!bg-slate-800 transition-colors outline-none cursor-pointer"
+                className="text-2xl font-black bg-white/80 dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] backdrop-blur-md rounded-2xl h-14 sm:h-15 flex items-center justify-center text-slate-850 dark:text-slate-100 border border-slate-200/60 dark:border-slate-800/80 shadow-sm transition-colors duration-150 outline-none cursor-pointer"
               >
                 {num}
               </motion.button>
@@ -175,7 +175,7 @@ export function AdminPinLoginScreen({
                 delay: 9 * 0.018,
               }}
               onClick={() => onPinInput("0")}
-              className="text-2xl font-black bg-white/60 dark:bg-slate-900/60 backdrop-blur-md rounded-2xl h-14 sm:h-15 flex items-center justify-center text-slate-850 dark:text-slate-100 border border-slate-200/50 dark:border-slate-800/80 shadow-sm active:bg-slate-100 dark:active:!bg-slate-800 transition-colors outline-none cursor-pointer"
+              className="text-2xl font-black bg-white/80 dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] backdrop-blur-md rounded-2xl h-14 sm:h-15 flex items-center justify-center text-slate-850 dark:text-slate-100 border border-slate-200/60 dark:border-slate-800/80 shadow-sm transition-colors duration-150 outline-none cursor-pointer"
             >
               0
             </motion.button>
@@ -192,7 +192,7 @@ export function AdminPinLoginScreen({
                 delay: 10 * 0.018,
               }}
               onClick={onBackspace}
-              className="text-2xl font-black bg-white/60 dark:bg-slate-900/60 backdrop-blur-md rounded-2xl h-14 sm:h-15 flex items-center justify-center text-slate-400 dark:text-slate-500 border border-slate-200/50 dark:border-slate-800/80 shadow-sm active:bg-slate-100 dark:active:!bg-slate-800 transition-colors outline-none cursor-pointer"
+              className="text-2xl font-black bg-white/80 dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] backdrop-blur-md rounded-2xl h-14 sm:h-15 flex items-center justify-center text-slate-400 dark:text-slate-500 border border-slate-200/60 dark:border-slate-800/80 shadow-sm transition-colors duration-150 outline-none cursor-pointer"
             >
               <Delete size={22} className="stroke-[2.5]" />
             </motion.button>

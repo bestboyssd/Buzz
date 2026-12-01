@@ -111,6 +111,7 @@ public class BuzzNotificationWorker extends Worker {
             boolean switchedBetweenAccounts = accountSwitched && !prevUid.isEmpty();
             boolean roleChanged = (prevAdmin != effectiveAdmin) || (prevRealAdmin != effectiveRealAdmin);
             long existingCursor = prefs.getLong("last_cf_cursor", 0L);
+            boolean initialized = prefs.getBoolean("worker_initialized_v2", false);
             SharedPreferences.Editor editor = prefs.edit()
                     .putBoolean("auth_context_known", !signedOut)
                     .putString("current_uid", cleanUid)
@@ -122,21 +123,22 @@ public class BuzzNotificationWorker extends Worker {
                 editor.putLong("last_cf_cursor", 0L)
                         .putBoolean("worker_initialized_v2", false);
                 existingCursor = 0L;
-            } else if (switchedBetweenAccounts || roleChanged) {
-                editor.putLong("last_security_ts", Math.max(prefs.getLong("last_security_ts", 0L), now))
+            } else if (accountSwitched || roleChanged || !initialized || existingCursor <= 0L) {
+                editor.putLong("install_baseline_ts", Math.max(prefs.getLong("install_baseline_ts", 0L), now))
+                        .putLong("last_broadcast_ts", Math.max(prefs.getLong("last_broadcast_ts", 0L), now))
+                        .putLong("last_security_ts", Math.max(prefs.getLong("last_security_ts", 0L), now))
                         .putLong("last_stock_ts", Math.max(prefs.getLong("last_stock_ts", 0L), now))
                         .putLong("last_conflict_ts", Math.max(prefs.getLong("last_conflict_ts", 0L), now));
-                if (switchedBetweenAccounts) {
-                    editor.putLong("last_cf_cursor", 0L);
-                    existingCursor = 0L;
+                if (accountSwitched || !initialized || existingCursor <= 0L) {
+                    // Synchronously seed cursor to current timestamp so background/foreground polls never pull historical showers
+                    editor.putLong("last_cf_cursor", now)
+                            .putBoolean("worker_initialized_v1", true)
+                            .putBoolean("worker_initialized_v2", true);
+                    existingCursor = now;
+                    needsCloudflareSeed = true;
                 }
             }
             editor.apply();
-
-            if (!cleanUid.isEmpty()) {
-                boolean initialized = prefs.getBoolean("worker_initialized_v2", false);
-                needsCloudflareSeed = switchedBetweenAccounts || !initialized || existingCursor <= 0L;
-            }
         }
 
         if (needsCloudflareSeed) {
@@ -188,10 +190,8 @@ public class BuzzNotificationWorker extends Worker {
                     long existingCursor = prefs.getLong("last_cf_cursor", 0L);
                     SharedPreferences.Editor ed = prefs.edit()
                             .putBoolean("worker_initialized_v1", true)
-                            .putBoolean("worker_initialized_v2", true);
-                    if (existingCursor <= 0L) {
-                        ed.putLong("last_cf_cursor", seedCursor);
-                    }
+                            .putBoolean("worker_initialized_v2", true)
+                            .putLong("last_cf_cursor", Math.max(existingCursor, seedCursor));
                     ed.apply();
                 }
             } catch (Exception ignored) {
@@ -290,6 +290,18 @@ public class BuzzNotificationWorker extends Worker {
         if (context == null) return false;
         synchronized (PREFS_LOCK) {
             SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            long now = System.currentTimeMillis();
+            if (timestamp > 0L) {
+                // Strictly expire notifications older than 24 hours (1 day)
+                if (now - timestamp >= 86400000L) {
+                    return true;
+                }
+                // Never replay notifications created before the app install or current account sign-in baseline
+                long installBaseline = prefs.getLong("install_baseline_ts", 0L);
+                if (installBaseline > 0L && timestamp < installBaseline - 5000L) {
+                    return true;
+                }
+            }
             String safeKind = normalizeKind(kind);
             String safeKey = key != null ? key.trim() : "";
 
@@ -306,7 +318,7 @@ public class BuzzNotificationWorker extends Worker {
             } else if ("stock".equals(safeKind)) {
                 if (safeKey.isEmpty()) return false;
                 if (safeKey.startsWith("stock_canonical_")) {
-                    return wasCanonicalStockRecentlyHandled(prefs, safeKey, System.currentTimeMillis());
+                    return wasCanonicalStockRecentlyHandled(prefs, safeKey, now);
                 }
                 return prefs.getStringSet("notified_stock_keys", new HashSet<>()).contains(safeKey);
             }

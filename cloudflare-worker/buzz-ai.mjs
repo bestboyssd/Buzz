@@ -86,7 +86,7 @@ const STORE_COSTS_KV_KEY = "store:costs_snapshot_v1";
 const GOVERNANCE_KV_KEY = "auth:governance_v1";
 const BACKUP_INDEX_KV_KEY = "backups:index_v1";
 const MAX_EVENTS_BUFFER = 300;
-const EVENT_RETENTION_MS = 48 * 60 * 60 * 1000; // 48 hours
+const EVENT_RETENTION_MS = 24 * 60 * 60 * 1000; // 24 hours (1 day auto-expiry)
 const STOCK_DEDUPE_WINDOW_MS = 3 * 60 * 1000; // 3 minutes for stock transitions
 const LONG_DEDUPE_WINDOW_MS = 24 * 60 * 60 * 1000; // 24 hours for broadcasts, security, conflicts, digests, reminders
 
@@ -278,6 +278,17 @@ export function appendEventsToState(store, rawInputs, now = Date.now()) {
       continue;
     }
 
+    // When a new stock transition arrives for a product, supersede any older buffered stock alert for the same product
+    if (normalized.kind === "stock" && normalized.productId) {
+      const targetPid = String(normalized.productId).trim();
+      for (let i = currentEvents.length - 1; i >= 0; i--) {
+        const existing = currentEvents[i];
+        if (existing && String(existing.kind || "stock") === "stock" && String(existing.productId || "").trim() === targetPid) {
+          currentEvents.splice(i, 1);
+        }
+      }
+    }
+
     cursor = Math.max(cursor + 1, now);
     const ev = { ...normalized, cursor };
     currentEvents.push(ev);
@@ -307,8 +318,50 @@ export function appendEventsToState(store, rawInputs, now = Date.now()) {
   };
 }
 
-export function filterEventsForClient(events, client = {}) {
+export function pruneRestockedStockEvents(events, productsList = [], now = Date.now()) {
+  const cutoff = now - EVENT_RETENTION_MS;
+  const stockById = new Map();
+  const stockByName = new Map();
+
+  for (const p of Array.isArray(productsList) ? productsList : []) {
+    if (!p) continue;
+    const stockVal = Math.max(0, Number(p.stock ?? 0) || 0);
+    if (p.id) stockById.set(String(p.id).trim(), stockVal);
+    if (p.name) stockByName.set(String(p.name).trim().toLowerCase(), stockVal);
+  }
+
+  return (Array.isArray(events) ? events : []).filter((ev) => {
+    if (!ev) return false;
+    const evTs = Number(ev.timestamp || ev.cursor || 0);
+    if (!evTs || evTs <= cutoff) return false;
+
+    const kind = String(ev.kind || "stock").trim().toLowerCase();
+    if (kind === "stock") {
+      const pid = String(ev.productId || "").trim();
+      const pname = String(ev.productName || "").trim().toLowerCase();
+      let liveStock = pid && stockById.has(pid) ? stockById.get(pid) : undefined;
+      if (liveStock === undefined && pname && stockByName.has(pname)) {
+        liveStock = stockByName.get(pname);
+      }
+      if (liveStock !== undefined) {
+        const sev = String(ev.severity || "").trim().toLowerCase();
+        if (sev === "out_of_stock" && liveStock > 0) return false;
+        if (sev === "critical_low" && liveStock > 3) return false;
+        if (sev === "low_stock" && liveStock > 10) return false;
+        if (!sev && liveStock > 10) return false;
+      }
+    }
+    return true;
+  });
+}
+
+export function filterEventsForClient(events, client = {}, now = Date.now()) {
   const since = Math.max(0, Number(client.since || 0));
+  const allowZeroSince = client.allowZeroSince === true;
+  if (since <= 0 && !allowZeroSince) {
+    return [];
+  }
+  const cutoff = now - EVENT_RETENTION_MS;
   const uid = String(client.uid || "").trim();
   const email = String(client.email || "").trim().toLowerCase();
   const role = String(client.role || "user").trim().toLowerCase();
@@ -328,6 +381,8 @@ export function filterEventsForClient(events, client = {}) {
 
   return (Array.isArray(events) ? events : []).filter((ev) => {
     if (!ev) return false;
+    const evTs = Number(ev.timestamp || ev.cursor || 0);
+    if (!evTs || evTs <= cutoff) return false;
     if (Number(ev.cursor || 0) <= since) return false;
 
     const kind = String(ev.kind || "stock").trim().toLowerCase();
@@ -472,7 +527,7 @@ export class BuzzNotificationHub {
       for (const ws of sockets) {
         try {
           const meta = ws.deserializeAttachment() || {};
-          const matched = filterEventsForClient(addedEvents, { ...meta, since: 0 });
+          const matched = filterEventsForClient(addedEvents, { ...meta, since: 0, allowZeroSince: true });
           for (const ev of matched) {
             ws.send(
               JSON.stringify({
@@ -496,7 +551,7 @@ export class BuzzNotificationHub {
       const encoder = new TextEncoder();
       for (const client of Array.from(this.sseClients)) {
         try {
-          const matched = filterEventsForClient(addedEvents, { ...client.meta, since: 0 });
+          const matched = filterEventsForClient(addedEvents, { ...client.meta, since: 0, allowZeroSince: true });
           for (const ev of matched) {
             const chunk = `id: ${ev.cursor}\ndata: ${JSON.stringify({
               type: "event",
@@ -583,13 +638,40 @@ export class BuzzNotificationHub {
       });
     }
 
+    if (path === "/prune-stock" && request.method === "POST") {
+      const body = await request.json().catch(() => null);
+      const productsList = Array.isArray(body?.products) ? body.products : [];
+      const prevLen = this.store.events.length;
+      this.store.events = pruneRestockedStockEvents(this.store.events, productsList, Date.now());
+      const prunedCount = Math.max(0, prevLen - this.store.events.length);
+      if (prunedCount > 0) {
+        await this.persistState();
+      }
+      return jsonResponse({
+        ok: true,
+        prunedCount,
+        totalBuffered: this.store.events.length,
+      });
+    }
+
     if (path === "/pull" && request.method === "GET") {
+      const now = Date.now();
+      const cutoff = now - EVENT_RETENTION_MS;
+      const prevLen = this.store.events.length;
+      if (prevLen > 0) {
+        this.store.events = this.store.events.filter(
+          (e) => e && Number(e.timestamp || e.cursor || 0) > cutoff
+        );
+        if (this.store.events.length !== prevLen) {
+          this.persistState().catch(() => {});
+        }
+      }
       const client = parseClientParams(url);
-      const matched = filterEventsForClient(this.store.events, client);
+      const matched = client.since > 0 ? filterEventsForClient(this.store.events, client, now) : [];
       return jsonResponse({
         ok: true,
         hub: "durable-object",
-        serverTime: Date.now(),
+        serverTime: now,
         latestCursor: this.store.lastCursor,
         events: matched,
       });
@@ -1484,6 +1566,19 @@ async function handleStoreSync(request, env) {
         STORE_PRODUCTS_KV_KEY,
         JSON.stringify({ updatedAt: now, items: compactProducts })
       );
+
+      // Keep server-side STOCK_STATE_KV_KEY synchronized with live catalog restocks/edits
+      try {
+        const stockState = {};
+        for (const p of compactProducts) {
+          stockState[String(p.id)] = {
+            stock: Math.max(0, Number(p.stock ?? 0) || 0),
+            name: String(p.name || ""),
+            updatedAt: now,
+          };
+        }
+        await env.BUZZ_EVENTS_KV.put(STOCK_STATE_KV_KEY, JSON.stringify(stockState));
+      } catch {}
     }
     if (Array.isArray(body.bills)) {
       const compactBills = body.bills
@@ -1513,6 +1608,27 @@ async function handleStoreSync(request, env) {
   }
 
   if (syncedProducts.length > 0) {
+    // Prune any buffered out-of-stock / low-stock events for products that have since been restocked
+    try {
+      const stub = getNotificationHubStub(env);
+      if (stub) {
+        await stub.fetch("https://hub.internal/prune-stock", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ products: syncedProducts }),
+        });
+      } else if (env?.BUZZ_EVENTS_KV) {
+        const store = await loadEventStoreKv(env);
+        const pruned = pruneRestockedStockEvents(store.events, syncedProducts, now);
+        if (pruned.length !== store.events.length) {
+          await env.BUZZ_EVENTS_KV.put(
+            EVENTS_KV_KEY,
+            JSON.stringify({ lastCursor: store.lastCursor, events: pruned })
+          );
+        }
+      }
+    } catch {}
+
     const expiryEvents = collectBatchExpiryEvents(syncedProducts, now, businessDate);
     if (expiryEvents.length > 0) {
       const res = await appendEventsToHub(env, expiryEvents);

@@ -116,12 +116,17 @@ async function checkBackgroundNotifications() {
       return;
     }
 
+    const now = Date.now();
     const events = Array.isArray(data.events) ? data.events : [];
     let maxSeen = Math.max(lastCursor, latestCursor);
     for (const ev of events) {
       if (!ev || !ev.id) continue;
       const evCursor = Number(ev.cursor || 0);
       if (evCursor > maxSeen) maxSeen = evCursor;
+
+      const evTs = Number(ev.timestamp || evCursor || 0);
+      // Strictly ignore events older than 24 hours (1 day)
+      if (!evTs || now - evTs >= 24 * 60 * 60 * 1000) continue;
 
       // Client-side defense-in-depth: strictly enforce role/audience boundaries
       const kind = String(ev.kind || "stock").trim().toLowerCase();
@@ -211,7 +216,7 @@ self.addEventListener("message", (event) => {
     if (notifConfig) {
       const incomingCursor = Number(notifConfig.lastCursor || 0);
       if (notifConfig.userUid && notifConfig.userUid !== prevUid) {
-        lastCursor = incomingCursor > 0 ? incomingCursor : 0;
+        lastCursor = incomingCursor > 0 ? incomingCursor : Date.now();
         swNotifiedKeys.clear();
       } else if (incomingCursor > lastCursor) {
         lastCursor = incomingCursor;

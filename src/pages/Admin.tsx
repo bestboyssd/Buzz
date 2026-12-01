@@ -46,6 +46,7 @@ import {
   FileText,
 } from "lucide-react";
 import { AdminAIAssistant } from "../components/AdminAIAssistant";
+import { SwipeToDeleteItem } from "../components/SwipeToDeleteItem";
 import { getApiBaseUrl } from "../lib/geminiApi";
 import {
   publishCloudflareEvent,
@@ -4372,22 +4373,26 @@ export function Admin() {
       document.body
     );
 
-  if (effectiveIsAuthenticated) {
-    if (isChangingPin) {
-      return (
-        <motion.div
-          key="admin-change-pin-view"
-          initial={{ opacity: 0, y: 8, scale: 0.992 }}
-          animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={{
-            opacity: 0,
-            y: -4,
-            scale: 0.992,
-            transition: { duration: 0.11, ease: [0.32, 0, 0.67, 0] },
-          }}
-          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-          className="pb-4 px-4 pt-2 max-w-sm mx-auto h-[calc(100dvh-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] max-h-[100dvh] overflow-hidden select-none touch-none flex flex-col justify-between relative transform-gpu"
-        >
+  return (
+    <>
+      <AnimatePresence mode="wait" initial={false}>
+        {(() => {
+          if (effectiveIsAuthenticated) {
+            if (isChangingPin) {
+              return (
+                <motion.div
+                  key="admin-change-pin-view"
+                  initial={{ opacity: 0, y: 10, scale: 0.99 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{
+                    opacity: 0,
+                    y: -6,
+                    scale: 0.99,
+                    transition: { duration: 0.14, ease: [0.32, 0, 0.67, 0] },
+                  }}
+                  transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                  className="pb-4 px-4 pt-2 max-w-sm mx-auto h-[calc(100dvh-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] max-h-[100dvh] overflow-hidden select-none touch-none flex flex-col justify-between relative transform-gpu"
+                >
           <header className="w-full flex items-center justify-between pt-1 shrink-0">
             <button
               type="button"
@@ -4507,7 +4512,7 @@ export function Admin() {
                         delay: idx * 0.018,
                       }}
                       onClick={() => handleNewPinInput(num.toString())}
-                      className="text-2xl font-black bg-white/60 dark:bg-slate-900/60 backdrop-blur-md rounded-2xl h-15 flex items-center justify-center text-slate-850 dark:text-slate-100 border border-slate-200/50 dark:border-slate-800/80 shadow-sm active:bg-slate-100 dark:active:!bg-slate-800 transition-colors outline-none select-none cursor-pointer"
+                      className="text-2xl font-black bg-white/80 dark:bg-[#1b1f2b]/90 hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] backdrop-blur-md rounded-2xl h-15 flex items-center justify-center text-slate-850 dark:text-slate-100 border border-slate-200/70 dark:border-white/[0.08] shadow-sm transition-colors duration-150 outline-none select-none cursor-pointer"
                     >
                       {num}
                     </motion.button>
@@ -4527,7 +4532,7 @@ export function Admin() {
                       delay: 9 * 0.018,
                     }}
                     onClick={() => handleNewPinInput("0")}
-                    className="text-2xl font-black bg-white/60 dark:bg-slate-900/60 backdrop-blur-md rounded-2xl h-15 flex items-center justify-center text-slate-850 dark:text-slate-100 border border-slate-200/50 dark:border-slate-800/80 shadow-sm active:bg-slate-100 dark:active:!bg-slate-800 transition-colors outline-none select-none cursor-pointer"
+                    className="text-2xl font-black bg-white/80 dark:bg-[#1b1f2b]/90 hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] backdrop-blur-md rounded-2xl h-15 flex items-center justify-center text-slate-850 dark:text-slate-100 border border-slate-200/70 dark:border-white/[0.08] shadow-sm transition-colors duration-150 outline-none select-none cursor-pointer"
                   >
                     0
                   </motion.button>
@@ -4545,7 +4550,7 @@ export function Admin() {
                       delay: 10 * 0.018,
                     }}
                     onClick={handleNewPinBackspace}
-                    className="text-2xl font-black bg-white/60 dark:bg-slate-900/60 backdrop-blur-md rounded-2xl h-15 flex items-center justify-center text-slate-400 dark:text-slate-500 border border-slate-200/50 dark:border-slate-800/80 shadow-sm active:bg-slate-100 dark:active:!bg-slate-800 transition-colors outline-none select-none cursor-pointer"
+                    className="text-2xl font-black bg-white/80 dark:bg-[#1b1f2b]/90 hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] backdrop-blur-md rounded-2xl h-15 flex items-center justify-center text-slate-400 dark:text-slate-500 border border-slate-200/70 dark:border-white/[0.08] shadow-sm transition-colors duration-150 outline-none select-none cursor-pointer"
                   >
                     <Delete size={22} className="stroke-[2.5]" />
                   </motion.button>
@@ -4657,17 +4662,24 @@ export function Admin() {
       return (
         <motion.div
           key="admin-sync-conflicts-view"
-          initial={{ opacity: 0, y: 8, scale: 0.992 }}
+          initial={{ opacity: 0, y: 10, scale: 0.99 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={{ opacity: 0, y: -4, scale: 0.992, transition: { duration: 0.11, ease: [0.32, 0, 0.67, 0] } }}
-          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+          exit={{ opacity: 0, y: -6, scale: 0.99, transition: { duration: 0.14, ease: [0.32, 0, 0.67, 0] } }}
+          transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
           className="min-h-full flex flex-col pb-2 px-4 pt-10 w-full max-w-lg mx-auto transform-gpu"
         >
           {/* Header */}
-          <header className="mb-5 flex flex-col gap-4">
+          <motion.header
+            initial={{ opacity: 0, y: -12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ type: "spring", stiffness: 440, damping: 30, mass: 0.65 }}
+            className="mb-5 flex flex-col gap-4"
+          >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-3.5">
-                <button
+                <motion.button
+                  whileHover={{ scale: 1.06 }}
+                  whileTap={{ scale: 0.9 }}
                   onClick={() => {
                     triggerHaptic("light");
                     setIsViewingSyncConflicts(false);
@@ -4677,7 +4689,7 @@ export function Admin() {
                   className="m3-icon-btn flex-shrink-0 pointer-events-auto"
                 >
                   <ArrowLeft size={18} />
-                </button>
+                </motion.button>
                 <div>
                   <h1 className="text-2xl font-black tracking-tight text-slate-900 dark:text-white">
                     Sync{" "}
@@ -4691,7 +4703,9 @@ export function Admin() {
                 </div>
               </div>
               <div className="flex items-center gap-2">
-                <button
+                <motion.button
+                  whileHover={{ scale: 1.06, rotate: 15 }}
+                  whileTap={{ scale: 0.9 }}
                   onClick={() => {
                     triggerHaptic("heavy");
                     setIsRefreshingConflicts(true);
@@ -4712,8 +4726,10 @@ export function Admin() {
                   ) : (
                     <RefreshCw size={16} />
                   )}
-                </button>
-                <button
+                </motion.button>
+                <motion.button
+                  whileHover={{ scale: 1.06 }}
+                  whileTap={{ scale: 0.9 }}
                   onClick={() => setShowClearConflictsConfirm(true)}
                   disabled={
                     !isRealAdmin ||
@@ -4728,13 +4744,20 @@ export function Admin() {
                   ) : (
                     <Trash2 size={16} />
                   )}
-                </button>
+                </motion.button>
               </div>
             </div>
 
             {/* Summary KPI Banner */}
             <div className="grid grid-cols-2 gap-3">
-              <div className="p-3.5 rounded-[22px] bg-[#f3edf7]/90 dark:bg-[#1b1f2b]/95 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-0.5 shadow-2xs">
+              <motion.div
+                initial={{ opacity: 0, y: 12, scale: 0.96 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                whileHover={{ y: -2, scale: 1.015 }}
+                whileTap={{ scale: 0.985 }}
+                transition={{ type: "spring", stiffness: 460, damping: 30, delay: 0.04 }}
+                className="p-3.5 rounded-[22px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-0.5 shadow-2xs transform-gpu"
+              >
                 <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-500 dark:text-slate-400">
                   Needs Resolution
                 </span>
@@ -4750,8 +4773,15 @@ export function Admin() {
                     pending
                   </span>
                 </span>
-              </div>
-              <div className="p-3.5 rounded-[22px] bg-[#f3edf7]/90 dark:bg-[#1b1f2b]/95 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-0.5 shadow-2xs">
+              </motion.div>
+              <motion.div
+                initial={{ opacity: 0, y: 12, scale: 0.96 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                whileHover={{ y: -2, scale: 1.015 }}
+                whileTap={{ scale: 0.985 }}
+                transition={{ type: "spring", stiffness: 460, damping: 30, delay: 0.08 }}
+                className="p-3.5 rounded-[22px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-0.5 shadow-2xs transform-gpu"
+              >
                 <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-500 dark:text-slate-400">
                   Total Recorded
                 </span>
@@ -4761,12 +4791,17 @@ export function Admin() {
                     events
                   </span>
                 </span>
-              </div>
+              </motion.div>
             </div>
-          </header>
+          </motion.header>
 
           {/* Search Bar */}
-          <div className="relative mb-4">
+          <motion.div
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ type: "spring", stiffness: 460, damping: 32, delay: 0.06 }}
+            className="relative mb-4"
+          >
             <span className="absolute inset-y-0 left-0 flex items-center pl-4 pointer-events-none text-slate-400 dark:text-slate-500">
               <Search size={16} />
             </span>
@@ -4785,10 +4820,13 @@ export function Admin() {
                 <X size={16} />
               </button>
             )}
-          </div>
+          </motion.div>
 
           {/* Filter Tabs */}
-          <div
+          <motion.div
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ type: "spring", stiffness: 460, damping: 32, delay: 0.1 }}
             onPointerDown={(e) => {
               segDragRef.current = { startX: e.clientX, dragged: false };
             }}
@@ -4870,7 +4908,7 @@ export function Admin() {
                 </button>
               );
             })}
-          </div>
+          </motion.div>
 
           {/* Conflicts List */}
           <div className="relative flex-1 flex flex-col min-h-[320px] [overflow-anchor:none]">
@@ -4882,7 +4920,7 @@ export function Admin() {
             {syncConflictsLoading && syncConflicts.length === 0 ? (
               <div
                 key="conflicts-loading-state"
-                className="py-20 flex-1 flex flex-col items-center justify-center bg-white dark:bg-[#1b1f2b] border border-slate-200/75 dark:border-white/[0.07] rounded-[28px] shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none"
+                className="py-20 flex-1 flex flex-col items-center justify-center glass-card"
               >
                 <div className="w-14 h-14 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center mb-4 shadow-sm">
                   <M3CircularProgress size={28} strokeWidth={4} />
@@ -4894,7 +4932,7 @@ export function Admin() {
             ) : filteredConflicts.length === 0 ? (
               <div
                 key="conflicts-empty-state"
-                className="text-center py-16 bg-white dark:bg-[#1b1f2b] border border-slate-200/75 dark:border-white/[0.07] rounded-[28px] p-6 flex-1 flex flex-col items-center justify-center shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none"
+                className="text-center py-16 glass-card p-6 flex-1 flex flex-col items-center justify-center"
               >
                 <div className="w-12 h-12 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto mb-3 border border-emerald-500/20">
                   <Check size={22} />
@@ -4957,6 +4995,7 @@ export function Admin() {
                             initial={{ opacity: 0, y: 14, scale: 0.97 }}
                             animate={{ opacity: 1, y: 0, scale: 1 }}
                             whileHover={{ y: -2 }}
+                            whileTap={{ scale: 0.985 }}
                             transition={{
                               type: "spring",
                               stiffness: 440,
@@ -4964,7 +5003,7 @@ export function Admin() {
                               mass: 0.65,
                               delay: Math.min(idx * 0.035, 0.22),
                             }}
-                            className={`bg-white dark:bg-[#181c28] rounded-[24px] overflow-hidden border shadow-[0_2px_10px_rgba(15,23,42,0.04)] dark:shadow-[0_10px_28px_-12px_rgba(0,0,0,0.65)] transition-colors ${
+                            className={`bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] rounded-[24px] overflow-hidden border shadow-[0_2px_10px_rgba(15,23,42,0.04)] dark:shadow-[0_10px_28px_-12px_rgba(0,0,0,0.65)] transition-[background-color,border-color,box-shadow] duration-150 transform-gpu ${
                               isUnresolved
                                 ? "border-amber-500/40 dark:border-amber-400/30"
                                 : "border-slate-200/80 dark:border-white/[0.08]"
@@ -5169,53 +5208,56 @@ export function Admin() {
             )}
           </div>
 
-          {showClearConflictsConfirm && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-              <motion.div
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                onClick={() => setShowClearConflictsConfirm(false)}
-                className="absolute inset-0 bg-slate-950/60 backdrop-blur-md"
-              />
-              <motion.div
-                initial={{ scale: 0.94, opacity: 0, y: 8 }}
-                animate={{ scale: 1, opacity: 1, y: 0 }}
-                exit={{ scale: 0.94, opacity: 0, y: 8 }}
-                className="glass-panel relative p-6 max-w-sm w-full text-center rounded-[28px]"
-              >
-                <div className="w-14 h-14 rounded-full bg-[#f9dedc] dark:bg-rose-500/20 text-rose-600 dark:text-rose-400 flex items-center justify-center mx-auto mb-4">
-                  <Trash2 size={24} />
-                </div>
-                <h3 className="text-lg font-black text-slate-900 dark:text-white mb-1.5">
-                  Clear Sync Conflicts?
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mb-6 leading-relaxed">
-                  All recorded offline sync conflict logs will be permanently removed.
-                </p>
-                <div className="flex gap-2.5">
-                  <button
-                    onClick={() => setShowClearConflictsConfirm(false)}
-                    className="flex-1 py-3 bg-[#ece6f0] hover:bg-[#e2dce7] dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold rounded-full text-xs transition-all active:scale-95 cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    onClick={handleClearAllConflicts}
-                    className="flex-1 py-3 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-full text-xs shadow-md shadow-rose-600/25 transition-all active:scale-95 flex items-center justify-center gap-2 cursor-pointer"
-                    disabled={clearingConflicts}
-                  >
-                    {clearingConflicts ? (
-                      <M3CircularProgress size={16} strokeWidth={4} />
-                    ) : (
-                      "Clear All"
-                    )}
-                  </button>
-                </div>
-              </motion.div>
-            </div>
-          )}
-          {renderActionFeedbackPortal()}
+          <AnimatePresence>
+            {showClearConflictsConfirm && (
+              <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+                <motion.div
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.16 }}
+                  onClick={() => setShowClearConflictsConfirm(false)}
+                  className="absolute inset-0 bg-slate-950/60 backdrop-blur-md"
+                />
+                <motion.div
+                  initial={{ scale: 0.92, opacity: 0, y: 12 }}
+                  animate={{ scale: 1, opacity: 1, y: 0 }}
+                  exit={{ scale: 0.92, opacity: 0, y: 12 }}
+                  transition={{ type: "spring", stiffness: 460, damping: 30, mass: 0.68 }}
+                  className="glass-panel relative z-10 p-6 max-w-sm w-full text-center rounded-[28px] transform-gpu"
+                >
+                  <div className="w-14 h-14 rounded-full bg-[#f9dedc] dark:bg-rose-500/20 text-rose-600 dark:text-rose-400 flex items-center justify-center mx-auto mb-4">
+                    <Trash2 size={24} />
+                  </div>
+                  <h3 className="text-lg font-black text-slate-900 dark:text-white mb-1.5">
+                    Clear Sync Conflicts?
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mb-6 leading-relaxed">
+                    All recorded offline sync conflict logs will be permanently removed.
+                  </p>
+                  <div className="flex gap-2.5">
+                    <button
+                      onClick={() => setShowClearConflictsConfirm(false)}
+                      className="flex-1 py-3 bg-[#ece6f0] hover:bg-[#e2dce7] dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold rounded-full text-xs transition-all active:scale-95 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      onClick={handleClearAllConflicts}
+                      className="flex-1 py-3 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-full text-xs shadow-md shadow-rose-600/25 transition-all active:scale-95 flex items-center justify-center gap-2 cursor-pointer"
+                      disabled={clearingConflicts}
+                    >
+                      {clearingConflicts ? (
+                        <M3CircularProgress size={16} strokeWidth={4} />
+                      ) : (
+                        "Clear All"
+                      )}
+                    </button>
+                  </div>
+                </motion.div>
+              </div>
+            )}
+          </AnimatePresence>
           <style>{"#bottom-nav-container { display: none !important; } #app-scroll-container { padding-bottom: calc(2.25rem + env(safe-area-inset-bottom)) !important; }"}</style>
         </motion.div>
       );
@@ -5317,17 +5359,24 @@ export function Admin() {
       return (
         <motion.div
           key="admin-activity-logs-view"
-          initial={{ opacity: 0, y: 8, scale: 0.992 }}
+          initial={{ opacity: 0, y: 10, scale: 0.99 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={{ opacity: 0, y: -4, scale: 0.992, transition: { duration: 0.11, ease: [0.32, 0, 0.67, 0] } }}
-          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+          exit={{ opacity: 0, y: -6, scale: 0.99, transition: { duration: 0.14, ease: [0.32, 0, 0.67, 0] } }}
+          transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
           className="min-h-full flex flex-col pb-2 px-4 pt-10 w-full max-w-lg mx-auto transform-gpu"
         >
           {/* Header */}
-          <header className="mb-6 flex flex-col gap-4">
+          <motion.header
+            initial={{ opacity: 0, y: -12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ type: "spring", stiffness: 440, damping: 30, mass: 0.65 }}
+            className="mb-6 flex flex-col gap-4"
+          >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-3.5">
-                <button
+                <motion.button
+                  whileHover={{ scale: 1.06 }}
+                  whileTap={{ scale: 0.9 }}
                   onClick={() => {
                     triggerHaptic("light");
                     setIsViewingActivityLogs(false);
@@ -5337,7 +5386,7 @@ export function Admin() {
                   className="m3-icon-btn flex-shrink-0 pointer-events-auto"
                 >
                   <ArrowLeft size={18} />
-                </button>
+                </motion.button>
                 <div>
                   <h1 className="text-2xl font-black tracking-tight text-slate-900 dark:text-white">
                     All{" "}
@@ -5351,7 +5400,9 @@ export function Admin() {
                 </div>
               </div>
               <div className="flex items-center gap-2">
-                <button
+                <motion.button
+                  whileHover={{ scale: 1.06, rotate: 15 }}
+                  whileTap={{ scale: 0.9 }}
                   onClick={() => {
                     triggerHaptic("heavy");
                     setIsRefreshingLogs(true);
@@ -5371,8 +5422,10 @@ export function Admin() {
                     size={16}
                     className={activityLogsLoading || isRefreshingLogs ? "animate-spin" : ""}
                   />
-                </button>
-                <button
+                </motion.button>
+                <motion.button
+                  whileHover={{ scale: 1.06 }}
+                  whileTap={{ scale: 0.9 }}
                   onClick={() => setShowClearLogsConfirm(true)}
                   disabled={!isRealAdmin || clearingLogs || activityLogs.length === 0}
                   className="m3-icon-btn-error"
@@ -5383,13 +5436,18 @@ export function Admin() {
                   ) : (
                     <Trash2 size={16} />
                   )}
-                </button>
+                </motion.button>
               </div>
             </div>
-          </header>
+          </motion.header>
 
           {/* Material 3 Search Bar (div:nth-of-type(1)) */}
-          <div className="relative mb-4">
+          <motion.div
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ type: "spring", stiffness: 460, damping: 32, delay: 0.05 }}
+            className="relative mb-4"
+          >
             <span className="absolute inset-y-0 left-0 flex items-center pl-4 pointer-events-none text-slate-400 dark:text-slate-500">
               <Search size={16} />
             </span>
@@ -5408,10 +5466,13 @@ export function Admin() {
                 <X size={16} />
               </button>
             )}
-          </div>
+          </motion.div>
 
           {/* Material 3 Event Quick Filter Segmented Selection (div:nth-of-type(2)) */}
-          <div
+          <motion.div
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ type: "spring", stiffness: 460, damping: 32, delay: 0.09 }}
             onPointerDown={(e) => {
               segDragRef.current = { startX: e.clientX, dragged: false };
             }}
@@ -5487,7 +5548,7 @@ export function Admin() {
                 </button>
               );
             })}
-          </div>
+          </motion.div>
 
           {/* Activity Logs List Container (div:nth-of-type(3)) */}
           <div className="relative flex-1 flex flex-col min-h-[320px] [overflow-anchor:none]">
@@ -5509,7 +5570,7 @@ export function Admin() {
             ) : activityLogsLoading && activityLogs.length === 0 ? (
               <div
                 key="logs-loading-state"
-                className="py-20 flex-1 flex flex-col items-center justify-center bg-white dark:bg-[#1b1f2b] border border-slate-200/75 dark:border-white/[0.07] rounded-[28px] shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none"
+                className="py-20 flex-1 flex flex-col items-center justify-center glass-card"
               >
                 <div className="w-14 h-14 rounded-full bg-[#e8def8]/70 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center mb-4 shadow-sm">
                   <M3CircularProgress size={28} strokeWidth={4} />
@@ -5521,7 +5582,7 @@ export function Admin() {
             ) : filteredLogs.length === 0 ? (
               <div
                 key="logs-empty-state"
-                className="text-center py-16 bg-white dark:bg-[#1b1f2b] border border-slate-200/75 dark:border-white/[0.07] rounded-[28px] p-6 flex-1 flex flex-col items-center justify-center shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none"
+                className="text-center py-16 glass-card p-6 flex-1 flex flex-col items-center justify-center"
               >
                 <div className="w-12 h-12 rounded-full bg-[#ece6f0] dark:bg-slate-800 flex items-center justify-center mx-auto mb-3 text-slate-500 dark:text-slate-400">
                   <Shield size={20} />
@@ -5574,53 +5635,87 @@ export function Admin() {
                             "bg-emerald-100/80 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300 border border-emerald-300/40 dark:border-emerald-500/25";
 
                         return (
-                          <motion.div
-                            layout="position"
+                          <SwipeToDeleteItem
                             key={log.id ? `${log.id}_${idx}` : `log_${idx}`}
-                            initial={{ opacity: 0, y: 14, scale: 0.97 }}
-                            animate={{ opacity: 1, y: 0, scale: 1 }}
-                            whileHover={{ y: -2 }}
-                            transition={{
-                              type: "spring",
-                              stiffness: 440,
-                              damping: 30,
-                              mass: 0.65,
-                              delay: Math.min(idx * 0.028, 0.22),
+                            canDelete={Boolean(isRealAdmin && log.id)}
+                            roundedClassName="rounded-[24px]"
+                            onUnauthorizedDelete={() => {
+                              setActionErrorMessage(
+                                "Access Denied: Only permanent Administrators can delete activity logs."
+                              );
                             }}
-                            className="p-4 glass-card rounded-[24px] flex flex-col gap-2"
+                            onDelete={() => {
+                              if (!log.id || !isRealAdmin) return;
+                              const targetId = String(log.id);
+                              setActivityLogs((prev) =>
+                                prev.filter((item) => String(item?.id) !== targetId)
+                              );
+                              try {
+                                const raw = localStorage.getItem("local_activity_logs_fallback");
+                                if (raw) {
+                                  const parsed = JSON.parse(raw);
+                                  if (Array.isArray(parsed)) {
+                                    localStorage.setItem(
+                                      "local_activity_logs_fallback",
+                                      JSON.stringify(
+                                        parsed.filter((item: any) => String(item?.id) !== targetId)
+                                      )
+                                    );
+                                  }
+                                }
+                              } catch {}
+                              deleteDoc(doc(db, "activity_logs", targetId)).catch((err) => {
+                                console.error("Failed to delete activity log:", err);
+                              });
+                            }}
                           >
-                            <div className="flex items-center justify-between gap-2">
-                              <span
-                                className={`px-3 py-1 rounded-full text-[10px] font-extrabold capitalize tracking-wide ${badgeColor}`}
-                              >
-                                {log.eventType
-                                  ? log.eventType.replace(/_/g, " ")
-                                  : "System"}
-                              </span>
-                              <span className="text-[10px] text-slate-400 dark:text-slate-500 font-mono font-semibold">
-                                {log.timestamp
-                                  ? new Date(log.timestamp).toLocaleTimeString([], {
-                                      hour: "2-digit",
-                                      minute: "2-digit",
-                                    })
-                                  : ""}{" "}
-                                ·{" "}
-                                {log.timestamp
-                                  ? formatDateToDMY(log.timestamp)
-                                  : ""}
-                              </span>
-                            </div>
+                            <motion.div
+                              initial={{ opacity: 0, y: 14, scale: 0.97 }}
+                              animate={{ opacity: 1, y: 0, scale: 1 }}
+                              whileHover={{ y: -2 }}
+                              whileTap={{ scale: 0.985 }}
+                              transition={{
+                                type: "spring",
+                                stiffness: 440,
+                                damping: 30,
+                                mass: 0.65,
+                                delay: Math.min(idx * 0.028, 0.22),
+                              }}
+                              className="p-4 glass-card rounded-[24px] flex flex-col gap-2 transform-gpu"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span
+                                  className={`px-3 py-1 rounded-full text-[10px] font-extrabold capitalize tracking-wide ${badgeColor}`}
+                                >
+                                  {log.eventType
+                                    ? log.eventType.replace(/_/g, " ")
+                                    : "System"}
+                                </span>
+                                <span className="text-[10px] text-slate-400 dark:text-slate-500 font-mono font-semibold">
+                                  {log.timestamp
+                                    ? new Date(log.timestamp).toLocaleTimeString([], {
+                                        hour: "2-digit",
+                                        minute: "2-digit",
+                                      })
+                                    : ""}{" "}
+                                  ·{" "}
+                                  {log.timestamp
+                                    ? formatDateToDMY(log.timestamp)
+                                    : ""}
+                                </span>
+                              </div>
 
-                            <p className="text-sm font-semibold text-slate-800 dark:text-slate-100 leading-snug first-letter:uppercase">
-                              {log.description}
-                            </p>
+                              <p className="text-sm font-semibold text-slate-800 dark:text-slate-100 leading-snug first-letter:uppercase">
+                                {log.description}
+                              </p>
 
-                            <div className="flex items-center gap-1.5 text-[10px] font-bold text-slate-400 dark:text-slate-500 border-t border-slate-100 dark:border-white/[0.06] pt-2 mt-0.5">
-                              <span className="truncate">
-                                {log.userName || "System"} · {log.userEmail || "no email"}
-                              </span>
-                            </div>
-                          </motion.div>
+                              <div className="flex items-center gap-1.5 text-[10px] font-bold text-slate-400 dark:text-slate-500 border-t border-slate-100 dark:border-white/[0.06] pt-2 mt-0.5">
+                                <span className="truncate">
+                                  {log.userName || "System"} · {log.userEmail || "no email"}
+                                </span>
+                              </div>
+                            </motion.div>
+                          </SwipeToDeleteItem>
                         );
                       })}
                     </div>
@@ -5630,53 +5725,56 @@ export function Admin() {
             )}
           </div>
 
-          {showClearLogsConfirm && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-              <motion.div
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                onClick={() => setShowClearLogsConfirm(false)}
-                className="absolute inset-0 bg-slate-950/60 backdrop-blur-md"
-              />
-              <motion.div
-                initial={{ scale: 0.94, opacity: 0, y: 8 }}
-                animate={{ scale: 1, opacity: 1, y: 0 }}
-                exit={{ scale: 0.94, opacity: 0, y: 8 }}
-                className="glass-panel relative p-6 max-w-sm w-full text-center rounded-[28px]"
-              >
-                <div className="w-14 h-14 rounded-full bg-[#f9dedc] dark:bg-rose-500/20 text-rose-600 dark:text-rose-400 flex items-center justify-center mx-auto mb-4">
-                  <Trash2 size={24} />
-                </div>
-                <h3 className="text-lg font-black text-slate-900 dark:text-white mb-1.5">
-                  Clear Activity Logs?
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mb-6 leading-relaxed">
-                  All audit history will be permanently removed.
-                </p>
-                <div className="flex gap-2.5">
-                  <button
-                    onClick={() => setShowClearLogsConfirm(false)}
-                    className="flex-1 py-3 bg-[#ece6f0] hover:bg-[#e2dce7] dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold rounded-full text-xs transition-all active:scale-95 cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    onClick={handleClearAllLogs}
-                    className="flex-1 py-3 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-full text-xs shadow-md shadow-rose-600/25 transition-all active:scale-95 flex items-center justify-center gap-2 cursor-pointer"
-                    disabled={clearingLogs}
-                  >
-                    {clearingLogs ? (
-                      <M3CircularProgress size={16} strokeWidth={4} />
-                    ) : (
-                      "Clear Logs"
-                    )}
-                  </button>
-                </div>
-              </motion.div>
-            </div>
-          )}
-          {renderActionFeedbackPortal()}
+          <AnimatePresence>
+            {showClearLogsConfirm && (
+              <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+                <motion.div
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.16 }}
+                  onClick={() => setShowClearLogsConfirm(false)}
+                  className="absolute inset-0 bg-slate-950/60 backdrop-blur-md"
+                />
+                <motion.div
+                  initial={{ scale: 0.92, opacity: 0, y: 12 }}
+                  animate={{ scale: 1, opacity: 1, y: 0 }}
+                  exit={{ scale: 0.92, opacity: 0, y: 12 }}
+                  transition={{ type: "spring", stiffness: 460, damping: 30, mass: 0.68 }}
+                  className="glass-panel relative z-10 p-6 max-w-sm w-full text-center rounded-[28px] transform-gpu"
+                >
+                  <div className="w-14 h-14 rounded-full bg-[#f9dedc] dark:bg-rose-500/20 text-rose-600 dark:text-rose-400 flex items-center justify-center mx-auto mb-4">
+                    <Trash2 size={24} />
+                  </div>
+                  <h3 className="text-lg font-black text-slate-900 dark:text-white mb-1.5">
+                    Clear Activity Logs?
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mb-6 leading-relaxed">
+                    All audit history will be permanently removed.
+                  </p>
+                  <div className="flex gap-2.5">
+                    <button
+                      onClick={() => setShowClearLogsConfirm(false)}
+                      className="flex-1 py-3 bg-[#ece6f0] hover:bg-[#e2dce7] dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold rounded-full text-xs transition-all active:scale-95 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      onClick={handleClearAllLogs}
+                      className="flex-1 py-3 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-full text-xs shadow-md shadow-rose-600/25 transition-all active:scale-95 flex items-center justify-center gap-2 cursor-pointer"
+                      disabled={clearingLogs}
+                    >
+                      {clearingLogs ? (
+                        <M3CircularProgress size={16} strokeWidth={4} />
+                      ) : (
+                        "Clear Logs"
+                      )}
+                    </button>
+                  </div>
+                </motion.div>
+              </div>
+            )}
+          </AnimatePresence>
           <style>{"#bottom-nav-container { display: none !important; } #app-scroll-container { padding-bottom: calc(2.25rem + env(safe-area-inset-bottom)) !important; }"}</style>
         </motion.div>
       );
@@ -5699,10 +5797,10 @@ export function Admin() {
       return (
         <motion.div
           key="admin-accounts-view"
-          initial={{ opacity: 0, y: 8, scale: 0.992 }}
+          initial={{ opacity: 0, y: 10, scale: 0.99 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={{ opacity: 0, y: -4, scale: 0.992, transition: { duration: 0.11, ease: [0.32, 0, 0.67, 0] } }}
-          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+          exit={{ opacity: 0, y: -6, scale: 0.99, transition: { duration: 0.14, ease: [0.32, 0, 0.67, 0] } }}
+          transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
           className="min-h-full flex flex-col pb-4 px-4 pt-12 w-full max-w-lg mx-auto [overflow-anchor:none] transform-gpu"
         >
           {/* Header */}
@@ -5770,8 +5868,9 @@ export function Admin() {
                 initial={{ opacity: 0, y: 12, scale: 0.96 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 whileHover={{ y: -2, scale: 1.015 }}
+                whileTap={{ scale: 0.985 }}
                 transition={{ type: "spring", stiffness: 460, damping: 30, delay: 0.04 }}
-                className="p-4 rounded-[24px] bg-[#f3edf7]/90 dark:bg-[#1b1f2b]/95 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-1 shadow-2xs"
+                className="p-4 rounded-[24px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-1 shadow-2xs transform-gpu"
               >
                 <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-500 dark:text-slate-400">
                   Total Registered
@@ -5787,8 +5886,9 @@ export function Admin() {
                 initial={{ opacity: 0, y: 12, scale: 0.96 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 whileHover={{ y: -2, scale: 1.015 }}
+                whileTap={{ scale: 0.985 }}
                 transition={{ type: "spring", stiffness: 460, damping: 30, delay: 0.08 }}
-                className="p-4 rounded-[24px] bg-[#f3edf7]/90 dark:bg-[#1b1f2b]/95 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-1 shadow-2xs"
+                className="p-4 rounded-[24px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-1 shadow-2xs transform-gpu"
               >
                 <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-500 dark:text-slate-400">
                   Blocked / Locked
@@ -5810,7 +5910,12 @@ export function Admin() {
           </motion.header>
 
           {/* Material 3 Search Bar */}
-          <div className="relative mb-5 shrink-0">
+          <motion.div
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ type: "spring", stiffness: 460, damping: 32, delay: 0.06 }}
+            className="relative mb-5 shrink-0"
+          >
             <span className="absolute inset-y-0 left-0 flex items-center pl-4 pointer-events-none text-slate-400 dark:text-slate-500">
               <Search size={16} />
             </span>
@@ -5829,7 +5934,7 @@ export function Admin() {
                 <X size={16} />
               </button>
             )}
-          </div>
+          </motion.div>
 
           <M3RefreshIndicator
             active={accountsLoading || isRefreshingAccounts}
@@ -5856,7 +5961,7 @@ export function Admin() {
             ) : accountsLoading && accounts.length === 0 ? (
               <div
                 key="accounts-loading-state"
-                className="py-20 flex-1 flex flex-col items-center justify-center bg-white dark:bg-[#1b1f2b] border border-slate-200/75 dark:border-white/[0.07] rounded-[28px] shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none"
+                className="py-20 flex-1 flex flex-col items-center justify-center glass-card"
               >
                 <div className="w-14 h-14 rounded-full bg-[#e8def8]/70 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center mb-4 shadow-sm">
                   <M3CircularProgress size={28} strokeWidth={4} />
@@ -5868,7 +5973,7 @@ export function Admin() {
             ) : filteredAccounts.length === 0 ? (
               <div
                 key="accounts-empty-state"
-                className="text-center py-16 bg-white dark:bg-[#1b1f2b] border border-slate-200/75 dark:border-white/[0.07] rounded-[28px] p-6 flex-1 flex flex-col items-center justify-center shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none"
+                className="text-center py-16 glass-card p-6 flex-1 flex flex-col items-center justify-center"
               >
                 <div className="w-12 h-12 rounded-full bg-[#ece6f0] dark:bg-slate-800 flex items-center justify-center mx-auto mb-3 text-slate-500 dark:text-slate-400">
                   <User size={20} />
@@ -5909,6 +6014,7 @@ export function Admin() {
                       initial={{ opacity: 0, y: 16, scale: 0.965 }}
                       animate={{ opacity: 1, y: 0, scale: 1 }}
                       whileHover={{ y: -2 }}
+                      whileTap={{ scale: 0.985 }}
                       transition={{
                         type: "spring",
                         stiffness: 440,
@@ -5916,7 +6022,7 @@ export function Admin() {
                         mass: 0.65,
                         delay: Math.min(idx * 0.035, 0.22),
                       }}
-                      className={`p-4 sm:p-5 bg-white dark:bg-[#1b1f2b] rounded-[28px] flex flex-col gap-3.5 overflow-hidden border shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none ${
+                      className={`p-4 sm:p-5 bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 rounded-[28px] flex flex-col gap-3.5 overflow-hidden border shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none transform-gpu ${
                         isBlocked
                           ? "border-rose-500/35 dark:border-rose-500/30"
                           : "border-slate-200/80 dark:border-white/[0.08]"
@@ -6501,7 +6607,6 @@ export function Admin() {
               );
             })()}
           </AnimatePresence>
-          {renderActionFeedbackPortal()}
           <style>{"#bottom-nav-container { display: none !important; } #app-scroll-container { padding-bottom: calc(2.25rem + env(safe-area-inset-bottom)) !important; }"}</style>
         </motion.div>
       );
@@ -6531,10 +6636,10 @@ export function Admin() {
       return (
         <motion.div
           key="admin-product-costs-view"
-          initial={{ opacity: 0, y: 8, scale: 0.992 }}
+          initial={{ opacity: 0, y: 10, scale: 0.99 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={{ opacity: 0, y: -4, scale: 0.992, transition: { duration: 0.11, ease: [0.32, 0, 0.67, 0] } }}
-          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+          exit={{ opacity: 0, y: -6, scale: 0.99, transition: { duration: 0.14, ease: [0.32, 0, 0.67, 0] } }}
+          transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
           className="min-h-full flex flex-col pb-6 px-4 pt-10 w-full max-w-lg mx-auto [overflow-anchor:none] transform-gpu"
         >
           {/* Clean Single-Line Header */}
@@ -6591,8 +6696,9 @@ export function Admin() {
                 initial={{ opacity: 0, y: 12, scale: 0.96 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 whileHover={{ y: -2, scale: 1.015 }}
+                whileTap={{ scale: 0.985 }}
                 transition={{ type: "spring", stiffness: 460, damping: 30, delay: 0.04 }}
-                className="p-3.5 rounded-[22px] bg-[#f3edf7]/90 dark:bg-[#1b1f2b]/95 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-0.5"
+                className="p-3.5 rounded-[22px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-0.5 transform-gpu"
               >
                 <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-500 dark:text-slate-400">
                   Price Saved
@@ -6610,8 +6716,9 @@ export function Admin() {
                 initial={{ opacity: 0, y: 12, scale: 0.96 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 whileHover={{ y: -2, scale: 1.015 }}
+                whileTap={{ scale: 0.985 }}
                 transition={{ type: "spring", stiffness: 460, damping: 30, delay: 0.08 }}
-                className="p-3.5 rounded-[22px] bg-[#f3edf7]/90 dark:bg-[#1b1f2b]/95 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-0.5"
+                className="p-3.5 rounded-[22px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-0.5 transform-gpu"
               >
                 <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-500 dark:text-slate-400">
                   Needs Buy Price
@@ -6635,7 +6742,12 @@ export function Admin() {
           </motion.header>
 
           {/* Search Bar */}
-          <div className="relative mb-3.5 shrink-0">
+          <motion.div
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ type: "spring", stiffness: 460, damping: 32, delay: 0.05 }}
+            className="relative mb-3.5 shrink-0"
+          >
             <span className="absolute inset-y-0 left-0 flex items-center pl-4 pointer-events-none text-slate-400 dark:text-slate-500">
               <Search size={16} />
             </span>
@@ -6655,10 +6767,13 @@ export function Admin() {
                 <X size={16} />
               </button>
             )}
-          </div>
+          </motion.div>
 
           {/* Segmented Filter Bar */}
-          <div
+          <motion.div
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ type: "spring", stiffness: 460, damping: 32, delay: 0.09 }}
             onPointerDown={(e) => {
               segDragRef.current = { startX: e.clientX, dragged: false };
             }}
@@ -6748,14 +6863,14 @@ export function Admin() {
                 </button>
               );
             })}
-          </div>
+          </motion.div>
 
           {/* Stable height & scroll-anchor-isolated Product Buy Price Cards container */}
           <div className="flex-1 flex flex-col min-h-[320px] [overflow-anchor:none]">
             {filteredCostProducts.length === 0 ? (
               <div
                 key="cost-empty-state"
-                className="bg-white dark:bg-[#1b1f2b] border border-slate-200/75 dark:border-white/[0.07] rounded-[28px] py-14 px-6 text-center flex-1 flex flex-col items-center justify-center gap-2 shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none"
+                className="glass-card py-14 px-6 text-center flex-1 flex flex-col items-center justify-center gap-2"
               >
                 <Package size={42} className="text-slate-300 dark:text-slate-600 mb-1" />
                 <p className="text-base font-bold text-slate-800 dark:text-slate-200">
@@ -6823,6 +6938,7 @@ export function Admin() {
                       initial={{ opacity: 0, y: 16, scale: 0.965 }}
                       animate={{ opacity: 1, y: 0, scale: 1 }}
                       whileHover={{ y: -2 }}
+                      whileTap={{ scale: 0.985 }}
                       transition={{
                         type: "spring",
                         stiffness: 440,
@@ -6830,7 +6946,7 @@ export function Admin() {
                         mass: 0.65,
                         delay: Math.min(idx * 0.03, 0.22),
                       }}
-                      className="bg-white dark:bg-[#1b1f2b] p-4 rounded-[24px] flex flex-col gap-3.5 border border-slate-200/80 dark:border-white/[0.08] shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none"
+                      className="bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 p-4 rounded-[24px] flex flex-col gap-3.5 border border-slate-200/80 dark:border-white/[0.08] shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none transform-gpu"
                     >
                       {/* Top Section: Thumbnail + Full-Width Name, MRP/Stock & Profit Pill (never truncates stock count) */}
                       <div className="flex items-start gap-3">
@@ -6968,7 +7084,6 @@ export function Admin() {
             )}
           </div>
 
-          {renderActionFeedbackPortal()}
           <style>{"#bottom-nav-container { display: none !important; } #app-scroll-container { padding-bottom: calc(2.25rem + env(safe-area-inset-bottom)) !important; }"}</style>
         </motion.div>
       );
@@ -6977,15 +7092,15 @@ export function Admin() {
     return (
       <motion.div
         key="admin-dashboard-view"
-        initial={{ opacity: 0, y: 8, scale: 0.992 }}
+        initial={{ opacity: 0, y: 10, scale: 0.99 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
         exit={{
           opacity: 0,
-          y: -4,
-          scale: 0.992,
-          transition: { duration: 0.11, ease: [0.32, 0, 0.67, 0] },
+          y: -6,
+          scale: 0.99,
+          transition: { duration: 0.14, ease: [0.32, 0, 0.67, 0] },
         }}
-        transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+        transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
         className="pb-2 px-4 pt-12 max-w-lg mx-auto transform-gpu"
       >
         <motion.header
@@ -7029,7 +7144,7 @@ export function Admin() {
               triggerHaptic("heavy");
               setIsAIAssistantOpen(true);
             }}
-            className="w-full relative overflow-hidden p-6 rounded-[2rem] bg-gradient-to-br from-indigo-500/10 via-purple-500/10 to-pink-500/10 border-2 border-indigo-500/30 dark:border-indigo-400/30 shadow-lg shadow-indigo-500/5 hover:border-indigo-500 dark:hover:border-indigo-400 transition-colors flex items-center gap-5 text-left group cursor-pointer"
+            className="w-full relative overflow-hidden p-6 rounded-[2rem] bg-gradient-to-br from-indigo-500/10 via-purple-500/10 to-pink-500/10 active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] border-2 border-indigo-500/30 dark:border-indigo-400/30 shadow-lg shadow-indigo-500/5 hover:border-indigo-500 dark:hover:border-indigo-400 transition-[background-color,border-color,box-shadow] duration-150 flex items-center gap-5 text-left group cursor-pointer transform-gpu"
           >
             <div className="absolute top-0 right-0 w-32 h-32 bg-gradient-to-bl from-indigo-500/20 via-purple-500/10 to-transparent rounded-bl-full pointer-events-none blur-xl" />
             
@@ -7380,7 +7495,7 @@ export function Admin() {
               setDeleteConfMode("products");
               setDangerConfirmText("");
             }}
-            className="w-full h-[112px] p-6 flex items-center gap-6 group border border-red-500/25 bg-red-500/[0.04] dark:bg-red-500/[0.06] hover:bg-red-500/[0.08] hover:border-red-500 transition-colors rounded-[1.5rem] shadow-sm shadow-red-500/5 hover:shadow-red-500/10 cursor-pointer"
+            className="w-full h-[112px] p-6 flex items-center gap-6 group border border-red-500/25 bg-red-500/[0.04] dark:bg-red-500/[0.06] hover:bg-red-500/[0.08] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] hover:border-red-500 transition-[background-color,border-color,box-shadow] duration-150 rounded-[1.5rem] shadow-sm shadow-red-500/5 hover:shadow-red-500/10 cursor-pointer transform-gpu"
           >
             <div className="w-16 h-16 shrink-0 rounded-2xl bg-red-100 dark:bg-red-500/20 flex items-center justify-center text-red-600 dark:text-red-400 group-hover:scale-110 group-hover:rotate-3 transition-transform duration-300 shadow-inner">
               <Trash2 size={32} />
@@ -8095,8 +8210,6 @@ export function Admin() {
 
           </AnimatePresence>
 
-          {renderActionFeedbackPortal()}
-
           <AdminAIAssistant
             isOpen={isAIAssistantOpen}
             onClose={() => setIsAIAssistantOpen(false)}
@@ -8111,21 +8224,27 @@ export function Admin() {
         )}
       </motion.div>
     );
-  }
+          }
 
-  // Not authenticated
-  return (
-    <AdminPinLoginScreen
-      isAdmin={isAdmin}
-      failedAttempts={failedAttempts}
-      lockedByAdmin={lockedByAdmin}
-      pin={pin}
-      error={error}
-      success={success}
-      onExitAdmin={handleExitAdmin}
-      onNavigateHome={() => navigate("/")}
-      onPinInput={handlePinInput}
-      onBackspace={handleBackspace}
-    />
+          // Not authenticated
+          return (
+            <AdminPinLoginScreen
+              key="admin-pin-login-view"
+              isAdmin={isAdmin}
+              failedAttempts={failedAttempts}
+              lockedByAdmin={lockedByAdmin}
+              pin={pin}
+              error={error}
+              success={success}
+              onExitAdmin={handleExitAdmin}
+              onNavigateHome={() => navigate("/")}
+              onPinInput={handlePinInput}
+              onBackspace={handleBackspace}
+            />
+          );
+        })()}
+      </AnimatePresence>
+      {renderActionFeedbackPortal()}
+    </>
   );
 }

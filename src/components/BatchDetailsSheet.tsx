@@ -145,13 +145,6 @@ export function BatchDetailsSheet({
         }
       ).stockBatches;
       setDraftBatches(seeded);
-      if (
-        frozen &&
-        onUpdateBatches &&
-        (!product.stockBatches || product.stockBatches.length === 0)
-      ) {
-        onUpdateBatches(product, seeded, true);
-      }
     } else {
       setDraftBatches([]);
     }
@@ -179,7 +172,7 @@ export function BatchDetailsSheet({
             exit={perf ? undefined : { opacity: 0 }}
             transition={perf ? { duration: 0 } : SHEET_BACKDROP_TRANSITION}
             onClick={onClose}
-            className="absolute inset-0 bg-slate-900/45 dark:bg-slate-950/70 backdrop-blur-md transform-gpu"
+            className="absolute inset-0 bg-slate-900/60 dark:bg-slate-950/78 transform-gpu will-change-[opacity]"
           />
           <motion.div
             key="batch-sheet-panel"

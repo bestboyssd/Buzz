@@ -41,7 +41,9 @@ import {
   pullCloudflareEvents,
   startCloudflareEventStream,
   getUnifiedEventCursor,
+  getOrSeedUserInstallBaselineTs,
   shouldDisplayInAppBroadcast,
+  EVENT_EXPIRY_TTL_MS,
 } from "./lib/cloudflareEvents";
 import { triggerHaptic } from "./lib/haptics";
 import {
@@ -529,7 +531,10 @@ function AppContent() {
     );
 
     const deviceId = getDeviceId();
-    const userIsAdmin = Boolean(isRealAdmin);
+    const userCreatedAt = user?.metadata?.creationTime
+      ? new Date(user.metadata.creationTime).getTime()
+      : 0;
+    const installBaselineTs = getOrSeedUserInstallBaselineTs(currentUid, userCreatedAt);
     const getLatestDismissedTs = () =>
       parseInt(localStorage.getItem(getDismissedBroadcastKey(currentUid)) || "0", 10);
 
@@ -543,6 +548,14 @@ function AppContent() {
         }
         const data = docSnap.data();
         const ts = Number(data?.timestamp) || 0;
+        const now = Date.now();
+        // Automatically purge broadcast notifications older than 1 day (24 hours)
+        if (!ts || now - ts >= EVENT_EXPIRY_TTL_MS) {
+          setBroadcastNotification(null);
+          deleteDoc(broadcastDocRef).catch(() => {});
+          return;
+        }
+
         const dismissedTs = getLatestDismissedTs();
         if (
           !shouldDisplayInAppBroadcast(data, {
@@ -551,26 +564,26 @@ function AppContent() {
             isAdmin,
             isRealAdmin,
             dismissedTs,
+            userCreatedAt,
+            installBaselineTs,
+            now,
           })
         ) {
           setBroadcastNotification(null);
           const ackDevices = Array.isArray(data?.acknowledgedDevices) ? data.acknowledgedDevices : [];
           const ackUids = Array.isArray(data?.acknowledgedBy) ? data.acknowledgedBy : [];
-          const isLegacyAck = !data?.senderDeviceId && ackUids.includes(currentUid);
-          if (ts > 0 && (ts <= dismissedTs || (deviceId && ackDevices.includes(deviceId)) || isLegacyAck)) {
+          if (
+            ts > 0 &&
+            (ts <= dismissedTs ||
+              (deviceId && ackDevices.includes(deviceId)) ||
+              ackUids.includes(currentUid))
+          ) {
             markNativeAlertHandled("broadcast", `admin_broadcast_${ts}`, ts);
           }
           return;
         }
 
-        // Keep in-app announcement modal synced; if Cloudflare WebSocket slept past it, trigger catch-up pull too
         setBroadcastNotification(data);
-        if (!wasNativeAlertHandled("broadcast", `admin_broadcast_${ts}`, ts)) {
-          pullCloudflareEvents(currentUid, userIsAdmin, {
-            isRealAdmin: Boolean(isRealAdmin),
-            email: user?.email || "",
-          }).catch(() => {});
-        }
       },
       (err) => {
         console.warn("Broadcast notification listener error bypassed", err);
@@ -599,6 +612,8 @@ function AppContent() {
           isAdmin,
           isRealAdmin,
           dismissedTs: getLatestDismissedTs(),
+          userCreatedAt,
+          installBaselineTs,
         })
       ) {
         return;
@@ -614,7 +629,7 @@ function AppContent() {
       unsubBroadcast();
       window.removeEventListener("buzzBroadcastEvent", handleCloudflareBroadcast);
     };
-  }, [user?.uid, user?.email, isAdmin, isRealAdmin]);
+  }, [user?.uid, user?.email, user?.metadata?.creationTime, isAdmin, isRealAdmin]);
 
   const handleDismissBroadcastNotification = (notifObj: any) => {
     const ts = Number(notifObj?.timestamp) || Date.now();
@@ -626,7 +641,10 @@ function AppContent() {
       localStorage.setItem(getDismissedBroadcastKey(user.uid), ts.toString());
       setDoc(
         doc(db, "settings", "admin_broadcast_notification"),
-        { acknowledgedDevices: arrayUnion(deviceId) },
+        {
+          acknowledgedDevices: arrayUnion(deviceId),
+          acknowledgedBy: arrayUnion(user.uid),
+        },
         { merge: true }
       ).catch(() => {});
     }
@@ -860,9 +878,13 @@ function AppContent() {
   useEffect(() => {
     if (loading || !user?.uid) return;
     const userIsAdmin = Boolean(isRealAdmin);
+    const userCreatedAt = user?.metadata?.creationTime
+      ? new Date(user.metadata.creationTime).getTime()
+      : 0;
     const clientOptions = {
       isRealAdmin: Boolean(isRealAdmin),
       email: user.email || "",
+      userCreatedAt,
     };
     const stopStream = startCloudflareEventStream(user.uid, userIsAdmin, clientOptions);
 

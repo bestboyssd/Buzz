@@ -515,16 +515,16 @@ export function Home() {
                     }
                   }
                 }}
-                className={`group/card flex flex-col justify-between relative overflow-hidden text-slate-800 dark:text-slate-200 transition-[background-color,box-shadow] duration-200 rounded-[1.75rem] border select-none transform-gpu ${
+                className={`group/card flex flex-col justify-between relative overflow-hidden text-slate-800 dark:text-slate-200 transition-[background-color,border-color,box-shadow] duration-150 rounded-[1.75rem] border select-none transform-gpu ${
                   isOutOfStock
-                    ? "cursor-not-allowed bg-white dark:bg-slate-900 border-slate-200/80 dark:border-slate-800/90"
+                    ? "cursor-not-allowed bg-white dark:bg-[#1b1f2b] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] border-slate-200/80 dark:border-slate-800/90"
                     : quantityInCart > 0
-                    ? `border-indigo-500 dark:border-indigo-500/90 bg-white dark:bg-slate-900 shadow-md shadow-indigo-500/10 ring-1 ring-indigo-500/30 ${
+                    ? `border-indigo-500 dark:border-indigo-500/90 bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] shadow-md shadow-indigo-500/10 ring-1 ring-indigo-500/30 ${
                         isMaxAdded ? "cursor-not-allowed" : "cursor-pointer"
                       }`
                     : isMaxAdded
-                    ? "cursor-not-allowed border-amber-300/80 dark:border-amber-500/40 bg-white dark:bg-slate-900 shadow-xs"
-                    : "border-slate-200/80 dark:border-slate-800/90 bg-white dark:bg-slate-900 shadow-xs hover:shadow-md hover:border-slate-300 dark:hover:border-slate-700 cursor-pointer"
+                    ? "cursor-not-allowed border-amber-300/80 dark:border-amber-500/40 bg-white dark:bg-[#1b1f2b] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] shadow-xs"
+                    : "border-slate-200/80 dark:border-slate-800/90 bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] shadow-xs hover:shadow-md hover:border-slate-300 dark:hover:border-slate-700 cursor-pointer"
                 }`}
               >
                 <div className="p-2 pb-0">

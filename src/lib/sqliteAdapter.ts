@@ -171,11 +171,16 @@ function hydrateProductRow(row: any): Product {
 }
 
 function computeProductSignature(p: Product): string {
-  const imgLen = typeof p.image === "string" ? p.image.length : p.image ? 1 : 0;
+  const imgStr = typeof p.image === "string" ? p.image : "";
+  const imgSig = imgStr ? `${imgStr.length}:${imgStr.slice(-32)}` : p.image ? "1" : "0";
   const batchSig = Array.isArray(p.stockBatches)
     ? p.stockBatches.map((b) => `${b.id}:${b.remainingQty}:${b.expiresAt || 0}`).join(",")
     : "";
-  return `${p.id}|${p.name || ""}|${Number(p.price) || 0}|${Number(p.stock) || 0}|${p.category || ""}|${Number(p.soldCount) || 0}|${p.unitMode || "piece"}|${Number(p.packSize) || 1}|${p.trackBatches ? 1 : 0}|${batchSig}|${Number(p.updatedAt || p.createdAt) || 0}|${imgLen}`;
+  const costBatchSig = Array.isArray(p.costBatches)
+    ? p.costBatches.map((b) => `${b.id}:${b.remainingQty}:${b.costPrice}`).join(",")
+    : "";
+  const costSig = p.costPrice !== undefined && !isNaN(Number(p.costPrice)) ? Number(p.costPrice) : "";
+  return `${p.id}|${p.name || ""}|${Number(p.price) || 0}|${costSig}|${costBatchSig}|${Number(p.stock) || 0}|${p.category || ""}|${Number(p.soldCount) || 0}|${p.unitMode || "piece"}|${Number(p.packSize) || 1}|${p.trackBatches ? 1 : 0}|${batchSig}|${Number(p.updatedAt || p.createdAt) || 0}|${imgSig}`;
 }
 
 /**
@@ -326,45 +331,38 @@ export async function sqliteSaveProduct(product: Product): Promise<void> {
 
   try {
     let mergedProduct: Product = product;
-    const needsMerge =
-      !product.name ||
-      product.price === undefined ||
-      product.image === undefined ||
-      product.category === undefined;
+    try {
+      let existingRow: Product | undefined;
+      if (Capacitor.isNativePlatform() && dbInstance) {
+        const existingRes = await dbInstance.query(
+          `SELECT * FROM products WHERE id = ? LIMIT 1;`,
+          [product.id]
+        );
+        existingRow = existingRes.values?.[0]
+          ? hydrateProductRow(existingRes.values[0])
+          : undefined;
+      } else {
+        existingRow = await webDb.products.get(product.id);
+      }
 
-    if (needsMerge) {
-      try {
-        if (Capacitor.isNativePlatform() && dbInstance) {
-          const existingRes = await dbInstance.query(
-            `SELECT * FROM products WHERE id = ? LIMIT 1;`,
-            [product.id]
-          );
-          const existingRow = existingRes.values?.[0]
-            ? hydrateProductRow(existingRes.values[0])
-            : undefined;
-          if (existingRow) {
-            mergedProduct = { ...existingRow, ...product };
-          }
-        } else {
-          const existingWeb = await webDb.products.get(product.id);
-          if (existingWeb) {
-            mergedProduct = { ...existingWeb, ...product };
+      if (!existingRow) {
+        const raw = localStorage.getItem("local_products_fallback");
+        if (raw) {
+          const arr = JSON.parse(raw);
+          if (Array.isArray(arr)) {
+            existingRow = arr.find((p: any) => p && p.id === product.id);
           }
         }
-        if (mergedProduct === product) {
-          const raw = localStorage.getItem("local_products_fallback");
-          if (raw) {
-            const arr = JSON.parse(raw);
-            if (Array.isArray(arr)) {
-              const found = arr.find((p: any) => p && p.id === product.id);
-              if (found) {
-                mergedProduct = { ...found, ...product };
-              }
-            }
-          }
-        }
-      } catch {}
-    }
+      }
+
+      if (existingRow) {
+        mergedProduct = {
+          ...existingRow,
+          ...product,
+          image: product.image !== undefined ? product.image : existingRow.image,
+        };
+      }
+    } catch {}
 
     if (Capacitor.isNativePlatform() && dbInstance) {
       const img = typeof mergedProduct.image === "string" ? mergedProduct.image : "";

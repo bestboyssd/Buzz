@@ -520,8 +520,82 @@ export const checkoutNewBill = async (
     return newBillRef.id;
 };
 
-export const deleteBill = async (id: string) => {
+const removeDeletedBillFromLocalCachesAndZReport = (billId: string, explicitCostId?: string): string | undefined => {
+    let discoveredLinkedCostId = explicitCostId;
+    let deletedBillDate = 0;
+    let deletedBillTotal = 0;
+    let deletedWasUdhar = false;
+
+    try {
+        const rawBills = localStorage.getItem('local_bills_fallback');
+        if (rawBills) {
+            const parsed = JSON.parse(rawBills);
+            if (Array.isArray(parsed)) {
+                const match = parsed.find((b: any) => b && b.id === billId);
+                if (match) {
+                    if (!discoveredLinkedCostId && match.linkedOtherCostId) {
+                        discoveredLinkedCostId = String(match.linkedOtherCostId);
+                    }
+                    deletedBillDate = Number(match.date) || 0;
+                    deletedBillTotal = Number(match.total) || 0;
+                    deletedWasUdhar = Boolean(match.isUdhar || match.status === 'on_udhar');
+                }
+                const remaining = parsed.filter((b: any) => b && b.id !== billId);
+                localStorage.setItem('local_bills_fallback', JSON.stringify(remaining));
+            }
+        }
+    } catch {}
+
+    // If an Udhar bill was deleted, also scrub its stale Udhar total from cached Z-Report snapshots
+    if (deletedWasUdhar && deletedBillDate > 0) {
+        try {
+            const d = new Date(deletedBillDate);
+            if (!isNaN(d.getTime())) {
+                const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+                const rawZ = localStorage.getItem('local_z_reports_fallback');
+                if (rawZ) {
+                    const zList = JSON.parse(rawZ);
+                    if (Array.isArray(zList)) {
+                        let changed = false;
+                        const updatedZ = zList.map((entry: any) => {
+                            const entryDate = String(entry?.date || entry?.targetIsoDate || '');
+                            if (entryDate === iso && Number(entry?.udharBillsCount) > 0) {
+                                changed = true;
+                                const nextCount = Math.max(0, (Number(entry.udharBillsCount) || 0) - 1);
+                                const nextTotal =
+                                    nextCount === 0
+                                        ? 0
+                                        : Math.max(0, (Number(entry.udharBillsTotal) || 0) - deletedBillTotal);
+                                return {
+                                    ...entry,
+                                    udharBillsCount: nextCount,
+                                    udharBillsTotal: nextTotal,
+                                };
+                            }
+                            return entry;
+                        });
+                        if (changed) {
+                            localStorage.setItem('local_z_reports_fallback', JSON.stringify(updatedZ));
+                            window.dispatchEvent(new CustomEvent('zReportsUpdated', { detail: updatedZ }));
+                            setDoc(
+                                doc(db, 'settings', 'z_reports_snapshot'),
+                                { reports: updatedZ, updatedAt: Date.now() },
+                                { merge: true }
+                            ).catch(() => {});
+                        }
+                    }
+                }
+            }
+        } catch {}
+    }
+
+    return discoveredLinkedCostId;
+};
+
+export const deleteBill = async (id: string, linkedOtherCostId?: string) => {
+    const resolvedCostId = removeDeletedBillFromLocalCachesAndZReport(id, linkedOtherCostId);
     removeOfflinePendingBill(id);
+    removeUdhaarOtherCost(id, resolvedCostId).catch(() => {});
     sqliteDeleteBill(id).catch(() => {});
     window.dispatchEvent(new CustomEvent('offlineBillRejected', { detail: { billId: id } }));
     await commitOfflineReady(
@@ -531,14 +605,23 @@ export const deleteBill = async (id: string) => {
     );
 };
 
-export const deleteBillAndRestoreStock = async (billId: string, items: BillItem[]) => {
+export const deleteBillAndRestoreStock = async (
+    billId: string,
+    items: BillItem[],
+    linkedOtherCostId?: string
+) => {
     try {
         const billRef = doc(db, 'bills', billId);
         const pendingQueue = getOfflinePendingBills();
-        const wasPendingOffline = pendingQueue.some((b) => b.id === billId);
+        const pendingMatch = pendingQueue.find((b) => b.id === billId);
+        const wasPendingOffline = Boolean(pendingMatch);
+        const resolvedCostId = removeDeletedBillFromLocalCachesAndZReport(
+            billId,
+            linkedOtherCostId || pendingMatch?.linkedOtherCostId
+        );
 
         removeOfflinePendingBill(billId);
-        removeUdhaarOtherCost(billId).catch(() => {});
+        removeUdhaarOtherCost(billId, resolvedCostId).catch(() => {});
         sqliteDeleteBill(billId).catch(() => {});
         window.dispatchEvent(new CustomEvent('offlineBillRejected', { detail: { billId } }));
 
@@ -820,7 +903,7 @@ export const settleHoldBill = async (bill: Bill): Promise<Bill> => {
             pendingQueue.map((b) => (b.id === billId ? settledBill : b))
         );
     } else {
-        await Promise.race([
+        await commitOfflineReady(
             setDoc(
                 doc(db, 'bills', billId),
                 {
@@ -833,9 +916,10 @@ export const settleHoldBill = async (bill: Bill): Promise<Bill> => {
                     costCategory: '',
                 },
                 { merge: true }
-            ).catch((e) => console.warn('Failed settling Udhar bill:', e)),
-            new Promise<void>((resolve) => setTimeout(resolve, 1500)),
-        ]);
+            ),
+            `bills/${billId}`,
+            OperationType.UPDATE
+        );
     }
 
     await sqliteSaveBill(settledBill).catch(() => {});
@@ -896,12 +980,11 @@ export const saveBillUdhaarDetails = async (
             pendingQueue.map((b) => (b.id === billId ? updatedBill : b))
         );
     } else {
-        await Promise.race([
-            setDoc(doc(db, 'bills', billId), firestorePayload, { merge: true }).catch((e) =>
-                console.warn('Failed updating bill Udhar details:', e)
-            ),
-            new Promise<void>((resolve) => setTimeout(resolve, 1500)),
-        ]);
+        await commitOfflineReady(
+            setDoc(doc(db, 'bills', billId), firestorePayload, { merge: true }),
+            `bills/${billId}`,
+            OperationType.UPDATE
+        );
     }
 
     await sqliteSaveBill(updatedBill).catch(() => {});
@@ -1127,30 +1210,34 @@ export const updateBill = async (
             pendingQueue.map((b) => (b.id === billId ? { ...b, ...updatedBillObj } : b))
         );
     } else {
-        setDoc(
-            billRef,
-            {
-                items: newItems,
-                total: clampedTotal,
-                status: 'completed',
-                isUdhar: isHold,
-                date: finalBillDate,
-                updatedAt: now,
-                ...(preservedUserId ? { userId: preservedUserId } : {}),
-                ...(preservedUserName ? { userName: preservedUserName } : {}),
-                ...(preservedUserEmail ? { userEmail: preservedUserEmail } : {}),
-                ...(holdOptions !== undefined
-                    ? {
-                          customerName: custName,
-                          customerPhone: custPhone,
-                          udhaarNote,
-                          linkedOtherCostId: linkedCostId || '',
-                          costCategory: resolvedCostCategory || '',
-                      }
-                    : {}),
-            },
-            { merge: true }
-        ).catch((e) => console.warn('Failed updating bill doc:', e));
+        await commitOfflineReady(
+            setDoc(
+                billRef,
+                {
+                    items: newItems,
+                    total: clampedTotal,
+                    status: 'completed',
+                    isUdhar: isHold,
+                    date: finalBillDate,
+                    updatedAt: now,
+                    ...(preservedUserId ? { userId: preservedUserId } : {}),
+                    ...(preservedUserName ? { userName: preservedUserName } : {}),
+                    ...(preservedUserEmail ? { userEmail: preservedUserEmail } : {}),
+                    ...(holdOptions !== undefined
+                        ? {
+                              customerName: custName,
+                              customerPhone: custPhone,
+                              udhaarNote,
+                              linkedOtherCostId: linkedCostId || '',
+                              costCategory: resolvedCostCategory || '',
+                          }
+                        : {}),
+                },
+                { merge: true }
+            ),
+            `bills/${billId}`,
+            OperationType.UPDATE
+        );
     }
 
     sqliteSaveBill(updatedBillObj).catch(() => {});
@@ -1169,6 +1256,7 @@ export const updateBill = async (
 
     if (isPendingOffline) return;
 
+    const editStockTransitions: StockTransitionInput[] = [];
     for (const [productId, diffs] of Object.entries(stockDiffs)) {
         if (diffs.stockDiff === 0 && diffs.soldCountDiff === 0) continue;
         if (deletedIds.has(productId)) continue;
@@ -1228,8 +1316,20 @@ export const updateBill = async (
                     updatedAt: now,
                 };
                 saveLocalCostBatchesEntry(productId, updatedProduct.name, nextBatches);
-                setDoc(productRef, updatedProduct).catch(() => {});
+                await commitOfflineReady(
+                    setDoc(productRef, updatedProduct),
+                    `products/${productId}`,
+                    OperationType.UPDATE
+                );
                 sqliteSaveProduct({ ...updatedProduct, id: productId }).catch(() => {});
+                if (diffs.stockDiff < 0) {
+                    editStockTransitions.push({
+                        productId,
+                        productName: updatedProduct.name,
+                        prevStock: currentStock,
+                        nextStock: updatedProduct.stock,
+                    });
+                }
                 window.dispatchEvent(
                     new CustomEvent('offlineStockAdjust', {
                         detail: [
@@ -1247,5 +1347,8 @@ export const updateBill = async (
         } catch (prodErr) {
             console.warn(`Could not adjust stock for product ${productId} during bill edit:`, prodErr);
         }
+    }
+    if (editStockTransitions.length > 0) {
+        publishStockTransitionAlerts(editStockTransitions).catch(() => {});
     }
 };

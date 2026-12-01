@@ -333,7 +333,11 @@ export function BillReceiptModal({
     }
     triggerHaptic('success');
 
-    deleteBillAndRestoreStock(liveBill.id, liveBill.items).catch((err) => {
+    deleteBillAndRestoreStock(
+      liveBill.id,
+      liveBill.items,
+      liveBill.linkedOtherCostId
+    ).catch((err) => {
       console.error('Failed to delete bill in background:', err);
     });
 

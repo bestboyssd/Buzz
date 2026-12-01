@@ -31,6 +31,7 @@ Live Worker URL: `https://buzz-ai.dassusuman2009.workers.dev`
    - `filterEventsForClient` & `normalizeServerEvent` now strictly enforce `isRealAdmin === true` (`realAdminsOnly: true`) for Daily Z-Report (`digest`), nightly backups (`backup`), security lockout/break-in alerts (`security`), buy-cost reminders (`buy_cost_reminder`, `buy_cost_set`), and `targetAudience: "admins"` notifications — so normal users NEVER receive Z-Report or admin notifications even if an older client passes `role=admin` with `isRealAdmin=false`.
    - `runDailyMorningReminders` now includes pre-existing catalog products without a `createdAt` timestamp in `overdueBuyCost` so the missing buy-cost count matches Admin → Buy Prices.
    - `collectBatchExpiryEvents(products, businessDate, nowMs)` triggers after **6 days** on a 10-day Frozen batch (`EXPIRY_WARNING_DAYS = 4`, i.e., `daysLeft <= 4`), evaluates each restock batch independently by `batch.id`, includes the **exact remaining quantity in pieces** (packet system completely removed), and has **all Lot Number text completely removed**.
+   - `GET /api/profile/photo?uid=<uid>` & `POST /api/profile/photo` backed by `BuzzNotificationHub` Durable Object storage (`this.ctx.storage`, key `profile_photo:<uid>`) + KV backup (`BUZZ_EVENTS_KV`), providing zero-latency cloud profile photo persistence and conflict-free timestamp resolution (`customPhotoUpdatedAt`) alongside Firestore.
    - `/api/health` returns `"version": "1.4.0"`.
 
 3. Verify the Worker secret `GEMINI_API_KEY` is set:
@@ -79,6 +80,12 @@ Live Worker URL: `https://buzz-ai.dassusuman2009.workers.dev`
       ```
       MUST return `{"ok":true,"summary":...}` (including `expiryAlertCount`).
 
+   d) Profile Photo Durable Object backup endpoint check:
+      ```bash
+      curl -s "https://buzz-ai.dassusuman2009.workers.dev/api/profile/photo?uid=health_test_uid"
+      ```
+      MUST return `{"ok":true,"uid":"health_test_uid","photoURL":null,"updatedAt":0}`.
+
 =====================================================================
 STEP 2 — BUILD WEB BUNDLE & SYNC CAPACITOR ANDROID PROJECT
 =====================================================================
@@ -94,13 +101,17 @@ From the repository root:
 
 2. Confirm `android/app/google-services.json` is present and untruncated (`project_id: "buzz-8521"`, required for native Android Google Sign-In).
 
-3. Sync updated web assets and native Java files into Android:
+3. Verify `android/app/src/main/AndroidManifest.xml` has Android Auto-Backup disabled so uninstalling and reinstalling the APK never restores stale WebView `localStorage` or old cached profile pictures:
+   - `android:allowBackup="false"`
+   - `android:fullBackupContent="false"`
+
+4. Sync updated web assets and native Java files into Android:
    ```bash
    npx cap sync android
    node scripts/patch-capacitor-android.mjs
    ```
 
-4. Verify the updated native Android files are present:
+5. Verify the updated native Android files are present:
    - `android/app/src/main/java/com/smartrooti/billing/MainActivity.java` (exports `syncAuthIdentity` for background worker auth headers + native notification delivery + SmartRooti 80mm thermal print bridge)
    - `android/app/src/main/java/com/smartrooti/billing/BuzzNotificationWorker.java` (reads `uid`, `role`, `isRealAdmin` from `BuzzNativeAlertPrefs` so background OS notifications pass server role filtering + supports `expiry_reminder` kind)
    - `android/app/src/main/java/com/smartrooti/billing/BuzzRealtimeSyncService.java` (instant reconnect catch-up)
@@ -124,7 +135,7 @@ STEP 4 — PUBLISH TO GITHUB & GITHUB RELEASES (`v1.4.0`)
    ```bash
    git status
    git add .
-   git commit -m "Buzz v1.4.0: Remove lot numbers, auto 10-day per-batch frozen expiry, 6-day elapsed quantity expiry alerts, clickable batch sheet, in-app notification banner & native worker auth sync"
+   git commit -m "Buzz v1.4.0: Redesign See Batches modal, fix Google login & Android reinstall profile photo overwrite, link profile photo to Cloudflare DO, harden offline SQLite sync, restore tactile whitish card press highlight & water-smooth Admin animations"
    git push origin main
    ```
 
@@ -138,10 +149,15 @@ STEP 4 — PUBLISH TO GITHUB & GITHUB RELEASES (`v1.4.0`)
 =====================================================================
 WHAT WAS UPDATED IN v1.4.0 (SUMMARY FOR RELEASE NOTES)
 =====================================================================
-- Completely removed Lot Numbers from all screens, forms, POS badges, and notifications.
-- Automatic 10-Day Frozen Expiry (no toggle button on Frozen items): creating a Frozen product automatically creates Batch 1 with a 10-day expiry.
-- Clicking the bottom-right expiry/batch button on any product card in Stock opens the "Batch & 10-Day Expiry" sheet (with Added Date, Standard Expiry Date calendar picker, 10d shelf life badge, and +10d Std / +7d / +15d / +30d quick buttons).
-- Independent Per-Restock Batches: adding stock from "Add Stock" creates a separate batch on the same product with its own added date and its own 10-day expiry without overwriting earlier batches; sales deduct earliest-expiring batches first (FEFO).
-- 6-Day Elapsed (4 Days Left) Quantity Expiry Notifications: after 6 days pass on a 10-day batch (4 days remaining), Cloudflare `BuzzNotificationHub` triggers an expiry notification showing the exact remaining quantity in that batch that is going to expire.
-- Fixed in-app notifications after installing on Android & Web (added animated `InAppNotificationBanner`, fixed native `AndroidExporter.showNotification` execution order, and synced `uid`/`role`/`isRealAdmin` to `BuzzNotificationWorker.java`).
+- Redesigned "See Batches" Sheet (`ProductBatchModal`): clean top-to-bottom FIFO batch ledger with 3-metric overview strip (Total Stock, Active Batches, Next Expiry), progress bar & shelf-life visual timeline per batch, and "Change Dates" button completely removed so added/expiry dates are read-only and tamper-free.
+- Fixed Profile Picture Revert Bug on Reinstall & Google Sign-In (`AuthContext.tsx` + `AndroidManifest.xml` + `cloudflare-worker/buzz-ai.mjs`):
+  - Google Sign-In no longer blindly overwrites `users/{uid}.photoURL` with Google's default avatar when `customPhotoUpdatedAt` exists in Firestore or Cloudflare Durable Object (`GET/POST /api/profile/photo`).
+  - Disabled Android Auto-Backup (`android:allowBackup="false"`, `android:fullBackupContent="false"`) so uninstalling and reinstalling the APK never restores stale WebView `localStorage` over newer cloud data.
+- Hardened Direct Online Sync & Offline SQLite Cache (`firestoreWriteGuard.ts`, `billCheckoutOps.ts`, `ProductsContext.tsx`, `OtherCostsContext.tsx`, `sqliteAdapter.ts`):
+  - Raised online commit window to 10s (`commitOfflineReady`) across all product, bill, udhaar, and cost writes so online changes upload directly to Firestore before resolving.
+  - Fixed `sqliteSaveProduct` to always merge partial product updates with the existing SQLite/IndexedDB row so editing a product never wipes `costPrice`, `costBatches`, `stockBatches`, or `soldCount`.
+  - Fixed `computeProductSignature` to include `costPrice`, `costBatches`, and the tail of `image` so buy-price edits and photo updates never get skipped by SQLite diffing.
+- Restored Tactile Whitish Surface Press Highlight & Water-Smooth Animations (`index.css`, `Home.tsx`, `Products.tsx`, `Checkout.tsx`, `History.tsx`, `OtherCosts.tsx`, `AllBills.tsx`, `Analytics.tsx`, `Admin.tsx`):
+  - Restored the subtle whitish press highlight (`hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c]`) across all cards and rows in POS, Stock, Checkout, Activity, Analytics, and Admin.
+  - Wrapped all Admin panel sub-views (`Buy Prices`, `User Accounts`, `Sync Conflicts`, `Activity Logs`, `Reset PIN`, `Dashboard`, and `PIN Login`) in `<AnimatePresence mode="wait">` with staggered water-flow spring transitions.
 ```
