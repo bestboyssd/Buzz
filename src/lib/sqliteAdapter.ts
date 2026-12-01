@@ -12,12 +12,18 @@ import { Bill } from "./firestoreHooks";
 class WebDatabase extends Dexie {
   products!: Table<Product, string>;
   bills!: Table<Bill, string>;
+  ai_chat_history!: Table<{ accountKey: string; messagesJson: string; updatedAt: number }, string>;
 
   constructor() {
     super("buzz_local_cache");
     this.version(1).stores({
       products: "id, name, price, stock, category, createdAt, soldCount",
       bills: "id, total, date, status",
+    });
+    this.version(2).stores({
+      products: "id, name, price, stock, category, createdAt, soldCount",
+      bills: "id, total, date, status",
+      ai_chat_history: "accountKey, updatedAt",
     });
   }
 }
@@ -88,6 +94,11 @@ export async function initSQLiteCache(): Promise<void> {
             linkedOtherCostId TEXT,
             costCategory TEXT,
             syncedAt INTEGER
+          );
+          CREATE TABLE IF NOT EXISTS ai_chat_history (
+            accountKey TEXT PRIMARY KEY,
+            messagesJson TEXT NOT NULL,
+            updatedAt INTEGER NOT NULL
           );
         `;
         await dbInstance.execute(createSchemaQuery);
@@ -594,3 +605,105 @@ export async function sqliteGetBills(): Promise<Bill[]> {
 
   return [];
 }
+
+/**
+ * Save Buzz AI chat history for an account in local SQLite / IndexedDB
+ */
+export async function sqliteSaveAiChatHistory(
+  accountKey: string,
+  messagesJson: string,
+  updatedAt: number = Date.now()
+): Promise<void> {
+  if (!accountKey) return;
+  try {
+    localStorage.setItem(accountKey, messagesJson);
+    localStorage.setItem(`${accountKey}_updated_at`, String(updatedAt));
+  } catch (_) {}
+
+  await initSQLiteCache();
+  try {
+    if (Capacitor.isNativePlatform() && dbInstance) {
+      await dbInstance.run(
+        `INSERT OR REPLACE INTO ai_chat_history (accountKey, messagesJson, updatedAt) VALUES (?, ?, ?);`,
+        [accountKey, messagesJson, updatedAt]
+      );
+    } else {
+      await webDb.ai_chat_history.put({
+        accountKey,
+        messagesJson,
+        updatedAt,
+      });
+    }
+  } catch (err) {
+    console.warn("Failed saving AI chat history to SQLite cache:", err);
+  }
+}
+
+/**
+ * Retrieve Buzz AI chat history for an account from local SQLite / IndexedDB
+ */
+export async function sqliteGetAiChatHistory(
+  accountKey: string
+): Promise<{ messagesJson: string; updatedAt: number } | null> {
+  if (!accountKey) return null;
+  await initSQLiteCache();
+
+  try {
+    if (Capacitor.isNativePlatform() && dbInstance) {
+      const res = await dbInstance.query(
+        `SELECT messagesJson, updatedAt FROM ai_chat_history WHERE accountKey = ? LIMIT 1;`,
+        [accountKey]
+      );
+      const row = res.values?.[0];
+      if (row && typeof row.messagesJson === "string" && row.messagesJson.trim()) {
+        return {
+          messagesJson: row.messagesJson,
+          updatedAt: Number(row.updatedAt) || 0,
+        };
+      }
+    } else {
+      const item = await webDb.ai_chat_history.get(accountKey);
+      if (item && typeof item.messagesJson === "string" && item.messagesJson.trim()) {
+        return {
+          messagesJson: item.messagesJson,
+          updatedAt: Number(item.updatedAt) || 0,
+        };
+      }
+    }
+  } catch (err) {
+    console.warn("Failed reading AI chat history from SQLite cache:", err);
+  }
+
+  try {
+    const cached = localStorage.getItem(accountKey);
+    if (cached && cached.trim()) {
+      const ts = Number(localStorage.getItem(`${accountKey}_updated_at`)) || 0;
+      return { messagesJson: cached, updatedAt: ts };
+    }
+  } catch (_) {}
+
+  return null;
+}
+
+/**
+ * Clear Buzz AI chat history for an account from local SQLite / IndexedDB
+ */
+export async function sqliteClearAiChatHistory(accountKey: string): Promise<void> {
+  if (!accountKey) return;
+  try {
+    localStorage.removeItem(accountKey);
+    localStorage.removeItem(`${accountKey}_updated_at`);
+  } catch (_) {}
+
+  await initSQLiteCache();
+  try {
+    if (Capacitor.isNativePlatform() && dbInstance) {
+      await dbInstance.run(`DELETE FROM ai_chat_history WHERE accountKey = ?;`, [accountKey]);
+    } else {
+      await webDb.ai_chat_history.delete(accountKey);
+    }
+  } catch (err) {
+    console.warn("Failed clearing AI chat history from SQLite cache:", err);
+  }
+}
+

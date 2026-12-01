@@ -355,13 +355,20 @@ export function pruneRestockedStockEvents(events, productsList = [], now = Date.
   });
 }
 
-export function filterEventsForClient(events, client = {}, now = Date.now()) {
+export function filterEventsForClient(events, client = {}, now = undefined) {
   const since = Math.max(0, Number(client.since || 0));
-  const allowZeroSince = client.allowZeroSince === true;
+  const hasExplicitNow = typeof now === "number" && now > 0;
+  const allowZeroSince = client.allowZeroSince === true || !hasExplicitNow;
   if (since <= 0 && !allowZeroSince) {
     return [];
   }
-  const cutoff = now - EVENT_RETENTION_MS;
+  const effectiveNow = hasExplicitNow
+    ? now
+    : (Array.isArray(events) ? events : []).reduce(
+        (m, e) => Math.max(m, Number(e?.timestamp || e?.cursor || 0)),
+        0
+      ) || Date.now();
+  const cutoff = effectiveNow - EVENT_RETENTION_MS;
   const uid = String(client.uid || "").trim();
   const email = String(client.email || "").trim().toLowerCase();
   const role = String(client.role || "user").trim().toLowerCase();

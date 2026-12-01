@@ -32,6 +32,7 @@ Live Worker URL: `https://buzz-ai.dassusuman2009.workers.dev`
    - `runDailyMorningReminders` now includes pre-existing catalog products without a `createdAt` timestamp in `overdueBuyCost` so the missing buy-cost count matches Admin → Buy Prices.
    - `collectBatchExpiryEvents(products, businessDate, nowMs)` triggers after **6 days** on a 10-day Frozen batch (`EXPIRY_WARNING_DAYS = 4`, i.e., `daysLeft <= 4`), evaluates each restock batch independently by `batch.id`, includes the **exact remaining quantity in pieces** (packet system completely removed), and has **all Lot Number text completely removed**.
    - `GET /api/profile/photo?uid=<uid>` & `POST /api/profile/photo` backed by `BuzzNotificationHub` Durable Object storage (`this.ctx.storage`, key `profile_photo:<uid>`) + KV backup (`BUZZ_EVENTS_KV`), providing zero-latency cloud profile photo persistence and conflict-free timestamp resolution (`customPhotoUpdatedAt`) alongside Firestore.
+   - `EVENT_RETENTION_MS = 24 * 60 * 60 * 1000` (strict 24-hour / 1-day auto-expiry on all server notifications including broadcasts) + `pruneRestockedStockEvents` (`POST /prune-stock` invoked automatically on `/api/store/sync` and `appendEventsToState` superseding older stock alerts per `productId`) + `since <= 0` returning `events: []` so new users and reinstalled apps NEVER receive a historical notification shower or stale "Out of Stock" alerts for restocked items (like Luchi).
    - `/api/health` returns `"version": "1.4.0"`.
 
 3. Verify the Worker secret `GEMINI_API_KEY` is set:
@@ -113,7 +114,7 @@ From the repository root:
 
 5. Verify the updated native Android files are present:
    - `android/app/src/main/java/com/smartrooti/billing/MainActivity.java` (exports `syncAuthIdentity` for background worker auth headers + native notification delivery + SmartRooti 80mm thermal print bridge)
-   - `android/app/src/main/java/com/smartrooti/billing/BuzzNotificationWorker.java` (reads `uid`, `role`, `isRealAdmin` from `BuzzNativeAlertPrefs` so background OS notifications pass server role filtering + supports `expiry_reminder` kind)
+   - `android/app/src/main/java/com/smartrooti/billing/BuzzNotificationWorker.java` (seeds `last_cf_cursor = now` and `install_baseline_ts` on login/reinstall and enforces 24-hour event expiry so background pulls never replay historical alerts)
    - `android/app/src/main/java/com/smartrooti/billing/BuzzRealtimeSyncService.java` (instant reconnect catch-up)
 
 =====================================================================
@@ -135,7 +136,7 @@ STEP 4 — PUBLISH TO GITHUB & GITHUB RELEASES (`v1.4.0`)
    ```bash
    git status
    git add .
-   git commit -m "Buzz v1.4.0: Redesign See Batches modal, fix Google login & Android reinstall profile photo overwrite, link profile photo to Cloudflare DO, harden offline SQLite sync, restore tactile whitish card press highlight & water-smooth Admin animations"
+   git commit -m "Buzz v1.4.0: 24h broadcast & notification expiry, prevent reinstall/new-user notification shower & stale restocked alerts, swipe-to-delete activity, sync Buzz AI chat history to Firestore & SQLite, fix See Batches background flicker, and auto-remove Udhar amount on bill delete"
    git push origin main
    ```
 
@@ -149,15 +150,16 @@ STEP 4 — PUBLISH TO GITHUB & GITHUB RELEASES (`v1.4.0`)
 =====================================================================
 WHAT WAS UPDATED IN v1.4.0 (SUMMARY FOR RELEASE NOTES)
 =====================================================================
-- Redesigned "See Batches" Sheet (`ProductBatchModal`): clean top-to-bottom FIFO batch ledger with 3-metric overview strip (Total Stock, Active Batches, Next Expiry), progress bar & shelf-life visual timeline per batch, and "Change Dates" button completely removed so added/expiry dates are read-only and tamper-free.
-- Fixed Profile Picture Revert Bug on Reinstall & Google Sign-In (`AuthContext.tsx` + `AndroidManifest.xml` + `cloudflare-worker/buzz-ai.mjs`):
-  - Google Sign-In no longer blindly overwrites `users/{uid}.photoURL` with Google's default avatar when `customPhotoUpdatedAt` exists in Firestore or Cloudflare Durable Object (`GET/POST /api/profile/photo`).
-  - Disabled Android Auto-Backup (`android:allowBackup="false"`, `android:fullBackupContent="false"`) so uninstalling and reinstalling the APK never restores stale WebView `localStorage` over newer cloud data.
-- Hardened Direct Online Sync & Offline SQLite Cache (`firestoreWriteGuard.ts`, `billCheckoutOps.ts`, `ProductsContext.tsx`, `OtherCostsContext.tsx`, `sqliteAdapter.ts`):
-  - Raised online commit window to 10s (`commitOfflineReady`) across all product, bill, udhaar, and cost writes so online changes upload directly to Firestore before resolving.
-  - Fixed `sqliteSaveProduct` to always merge partial product updates with the existing SQLite/IndexedDB row so editing a product never wipes `costPrice`, `costBatches`, `stockBatches`, or `soldCount`.
-  - Fixed `computeProductSignature` to include `costPrice`, `costBatches`, and the tail of `image` so buy-price edits and photo updates never get skipped by SQLite diffing.
-- Restored Tactile Whitish Surface Press Highlight & Water-Smooth Animations (`index.css`, `Home.tsx`, `Products.tsx`, `Checkout.tsx`, `History.tsx`, `OtherCosts.tsx`, `AllBills.tsx`, `Analytics.tsx`, `Admin.tsx`):
-  - Restored the subtle whitish press highlight (`hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c]`) across all cards and rows in POS, Stock, Checkout, Activity, Analytics, and Admin.
-  - Wrapped all Admin panel sub-views (`Buy Prices`, `User Accounts`, `Sync Conflicts`, `Activity Logs`, `Reset PIN`, `Dashboard`, and `PIN Login`) in `<AnimatePresence mode="wait">` with staggered water-flow spring transitions.
+- 24-Hour Broadcast Auto-Expiry & Anti-Shower Notification Guard (`cloudflare-worker/buzz-ai.mjs`, `cloudflareEvents.ts`, `BuzzNotificationWorker.java`, `sw-notifications.js`, `App.tsx`):
+  - All broadcast and server notifications now strictly expire after 24 hours (1 day) on both Cloudflare Durable Object storage and Firestore (`settings/admin_broadcast_notification` auto-deletes once > 24h old).
+  - Fresh installs, app reinstalls, and newly signed-in users seed an immediate baseline cursor (`since <= 0` returns `[]` on the server) and record `acknowledgedBy: arrayUnion(user.uid)`, preventing historical notification showers or stale "Out of Stock" notifications for products (like Luchi) that were already restocked.
+- Smooth Right-to-Left Swipe-to-Delete on Activity & Bills (`SwipeToDeleteItem.tsx`, `History.tsx`, `Admin.tsx`, `AllBills.tsx`):
+  - Swiping right-to-left on activity rows and bills reveals a crimson delete pill with threshold haptic feedback and smoothly slides and collapses the deleted item.
+- Cloud-Synced Buzz AI Chat History & Offline SQLite Fix (`AdminAIAssistant.tsx`, `sqliteAdapter.ts`):
+  - Fixed the account-switch `useEffect` race condition that wiped local AI chat history when transitioning from guest to authenticated user.
+  - Linked Buzz AI chat history to both native SQLite / IndexedDB (`ai_chat_history` table) and Firestore (`settings/ai_chat_history_<uid>`) so the same account sees the same conversation across devices and reinstalls.
+- Fixed "See Batches" Background Flicker (`Products.tsx`, `BatchDetailsSheet.tsx`):
+  - Stopped `pointerdown` propagation on the "See batches" pill and removed the automatic background product context mutation on sheet open so background product cards never re-render or flicker while the modal opens.
+- Automatic Udhar Amount Removal on Bill Delete (`billCheckoutOps.ts`, `costBatchUtils.ts`, `BillReceiptModal.tsx`, `OtherCosts.tsx`, `Analytics.tsx`):
+  - Deleting an Udhar bill now automatically deletes its linked `other_costs` document (by deterministic ID, explicit `linkedOtherCostId`, and `linkedBillId` query), purges any orphaned Udhar cost entries in `OtherCosts.tsx`, and clears stale Udhar totals from the Z-Report snapshot.
 ```

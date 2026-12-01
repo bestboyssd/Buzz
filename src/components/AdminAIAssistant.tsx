@@ -63,6 +63,9 @@ import {
   sqliteDeleteBill,
   sqliteClearProducts,
   sqliteClearBills,
+  sqliteSaveAiChatHistory,
+  sqliteGetAiChatHistory,
+  sqliteClearAiChatHistory,
 } from "../lib/sqliteAdapter";
 import {
   collection,
@@ -258,24 +261,141 @@ export function AdminAIAssistant({
     return [];
   });
 
-  // Switch chat conversation when logged-in account changes
+  // Track which accountKey is currently hydrated so switching accounts (e.g. guest -> uid)
+  // never wipes out the target account's offline or cloud chat history before hydration completes.
+  const hydratedAccountKeyRef = useRef<string>("");
+  const lastRemoteSignatureRef = useRef<string>("");
+  const lastClearedAtRef = useRef<number>(0);
+
+  const cloudChatDocId = useMemo(() => {
+    if (user?.uid) return `ai_chat_history_${user.uid}`;
+    if (user?.email) {
+      return `ai_chat_history_${user.email.toLowerCase().replace(/[^a-z0-9]/g, "_")}`;
+    }
+    return "";
+  }, [user?.uid, user?.email]);
+
+  // Switch chat conversation & hydrate from localStorage + SQLite/IndexedDB when logged-in account changes
   useEffect(() => {
+    let cancelled = false;
+    hydratedAccountKeyRef.current = "";
+
+    let loadedSync = false;
     try {
       const cached = localStorage.getItem(currentAccountKey);
       if (cached) {
         const parsed = JSON.parse(cached);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          setMessages(sanitizeCachedMessages(parsed));
-          return;
+        if (Array.isArray(parsed)) {
+          const sanitized = sanitizeCachedMessages(parsed);
+          setMessages(sanitized);
+          loadedSync = sanitized.length > 0;
         }
       }
     } catch (e) {}
-    setMessages([]);
+
+    if (!loadedSync) {
+      setMessages([]);
+    }
+
+    sqliteGetAiChatHistory(currentAccountKey)
+      .then((res) => {
+        if (cancelled) return;
+        if (res && res.messagesJson) {
+          try {
+            const parsed = JSON.parse(res.messagesJson);
+            if (Array.isArray(parsed)) {
+              const sanitized = sanitizeCachedMessages(parsed);
+              setMessages((prev) => {
+                if (prev.some((m) => m.isStreaming)) return prev;
+                if (sanitized.length >= prev.length) {
+                  try {
+                    localStorage.setItem(currentAccountKey, JSON.stringify(sanitized));
+                  } catch {}
+                  return sanitized;
+                }
+                return prev;
+              });
+            }
+          } catch {}
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) {
+          hydratedAccountKeyRef.current = currentAccountKey;
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [currentAccountKey]);
 
-  // Persist non-streaming messages to localStorage (keeping compressed media on recent turns so images stay clickable & in AI memory)
+  // Real-time Firestore sync so the same account sees the exact same Buzz AI chat history across devices & reinstalls
   useEffect(() => {
-    if (!currentAccountKey) return;
+    if (!cloudChatDocId) return;
+    const chatDocRef = doc(db, "settings", cloudChatDocId);
+    const unsub = onSnapshot(
+      chatDocRef,
+      (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data() || {};
+        const remoteClearedAt = Number(data.clearedAt) || 0;
+        if (remoteClearedAt > lastClearedAtRef.current) {
+          lastClearedAtRef.current = remoteClearedAt;
+        }
+        const remoteRaw = Array.isArray(data.messages) ? data.messages : [];
+        const remoteSanitized = sanitizeCachedMessages(remoteRaw);
+        const remoteSig = JSON.stringify(
+          remoteSanitized.map((m) => `${m.id}:${m.role}:${(m.content || "").length}`)
+        );
+        lastRemoteSignatureRef.current = remoteSig;
+
+        setMessages((prev) => {
+          // Do not interrupt an actively streaming response on this device
+          if (prev.some((m) => m.isStreaming)) return prev;
+
+          if (remoteSanitized.length === 0) {
+            if (remoteClearedAt > 0 && prev.length > 0) {
+              sqliteClearAiChatHistory(currentAccountKey).catch(() => {});
+              return [];
+            }
+            return prev;
+          }
+
+          // Preserve local high-res attachment previews where the cloud copy stripped heavy base64 payloads
+          const localById = new Map<string, ChatMessage>();
+          for (const loc of prev) {
+            if (loc?.id) localById.set(loc.id, loc);
+          }
+          const merged = remoteSanitized.map((rem) => {
+            const loc = localById.get(rem.id);
+            if (loc && loc.attachments && loc.attachments.length > 0 && (!rem.attachments || rem.attachments.length === 0)) {
+              return { ...rem, attachments: loc.attachments };
+            }
+            return rem;
+          });
+
+          const localSig = JSON.stringify(
+            prev.map((m) => `${m.id}:${m.role}:${(m.content || "").length}`)
+          );
+          if (localSig === remoteSig) return prev;
+
+          const serialized = JSON.stringify(merged);
+          sqliteSaveAiChatHistory(currentAccountKey, serialized, Number(data.updatedAt) || Date.now()).catch(() => {});
+          return merged;
+        });
+      },
+      () => {}
+    );
+    return () => unsub();
+  }, [cloudChatDocId, currentAccountKey]);
+
+  // Persist non-streaming messages to localStorage, SQLite/IndexedDB, and Firestore
+  useEffect(() => {
+    if (!currentAccountKey || hydratedAccountKeyRef.current !== currentAccountKey) return;
+    if (messages.some((m) => m.isStreaming)) return;
+
     try {
       const nonStreaming = messages.filter((m) => !m.isStreaming).slice(-30);
       if (nonStreaming.length > 0) {
@@ -297,7 +417,6 @@ export function AdminAIAssistant({
               ...m,
               attachments: m.attachments.map((a) => ({
                 ...a,
-                // Avoid storing duplicate base64 or large raw video buffers in localStorage
                 dataBase64:
                   a.kind === "video" || a.previewUrl?.startsWith("data:") ? "" : a.dataBase64,
               })),
@@ -312,10 +431,14 @@ export function AdminAIAssistant({
             })),
           };
         });
+
+        const nowTs = Date.now();
+        let serializedLocal = "";
         try {
-          localStorage.setItem(currentAccountKey, JSON.stringify(forStorage));
+          serializedLocal = JSON.stringify(forStorage);
+          localStorage.setItem(currentAccountKey, serializedLocal);
+          localStorage.setItem(`${currentAccountKey}_updated_at`, String(nowTs));
         } catch {
-          // Quota fallback: strip base64 from storage copy if browser storage is nearly full
           const lightCopy = nonStreaming.map((m) =>
             m.attachments
               ? {
@@ -324,13 +447,91 @@ export function AdminAIAssistant({
                 }
               : m
           );
-          localStorage.setItem(currentAccountKey, JSON.stringify(lightCopy));
+          serializedLocal = JSON.stringify(lightCopy);
+          try {
+            localStorage.setItem(currentAccountKey, serializedLocal);
+            localStorage.setItem(`${currentAccountKey}_updated_at`, String(nowTs));
+          } catch {}
         }
-      } else {
-        localStorage.removeItem(currentAccountKey);
+
+        if (serializedLocal) {
+          sqliteSaveAiChatHistory(currentAccountKey, serializedLocal, nowTs).catch(() => {});
+        }
+
+        // Sync to Firestore (strip large base64 buffers so the Firestore document stays compact & well under 1MB)
+        if (cloudChatDocId) {
+          const currentSig = JSON.stringify(
+            nonStreaming.map((m) => `${m.id}:${m.role}:${(m.content || "").length}`)
+          );
+          if (currentSig !== lastRemoteSignatureRef.current) {
+            lastRemoteSignatureRef.current = currentSig;
+            const cloudMessages = nonStreaming.map((m) => {
+              const rawMsg = m as Record<string, any>;
+              const cleanMsg: Record<string, any> = {
+                id: m.id,
+                role: m.role,
+                content: m.content || "",
+                timestamp: m.timestamp || nowTs,
+              };
+              if (m.thought) cleanMsg.thought = m.thought;
+              if (typeof rawMsg.thoughtDuration === "number") cleanMsg.thoughtDuration = rawMsg.thoughtDuration;
+              if (typeof rawMsg.thoughtTimeSec === "number") cleanMsg.thoughtTimeSec = rawMsg.thoughtTimeSec;
+              if (m.action) cleanMsg.action = m.action;
+              if (rawMsg.actionStatus) cleanMsg.actionStatus = rawMsg.actionStatus;
+              if (rawMsg.actionExecuted) cleanMsg.actionExecuted = rawMsg.actionExecuted;
+              if (rawMsg.quotedText) cleanMsg.quotedText = rawMsg.quotedText;
+              if (rawMsg.replyTo) {
+                cleanMsg.replyTo = {
+                  id: rawMsg.replyTo.id,
+                  role: rawMsg.replyTo.role,
+                  snippet: rawMsg.replyTo.snippet || "",
+                };
+              }
+              if (Array.isArray(m.attachments) && m.attachments.length > 0) {
+                // Keep compact image data URLs (< 90KB) on recent 2 messages so thumbnails sync across devices too
+                const compactAtts = m.attachments
+                  .map((a) => {
+                    const rawAtt = a as Record<string, any>;
+                    const pUrl =
+                      typeof a.previewUrl === "string" &&
+                      a.previewUrl.startsWith("data:image/") &&
+                      a.previewUrl.length < 90000
+                        ? a.previewUrl
+                        : "";
+                    if (!pUrl) return null;
+                    return {
+                      id: a.id,
+                      kind: a.kind,
+                      mimeType: a.mimeType,
+                      name: rawAtt.name || rawAtt.fileName || "image.jpg",
+                      previewUrl: pUrl,
+                      dataBase64: "",
+                    };
+                  })
+                  .filter(Boolean);
+                if (compactAtts.length > 0) {
+                  cleanMsg.attachments = compactAtts;
+                }
+              }
+              return cleanMsg;
+            });
+
+            setDoc(
+              doc(db, "settings", cloudChatDocId),
+              {
+                accountKey: currentAccountKey,
+                uid: user?.uid || "",
+                email: user?.email || "",
+                messages: cloudMessages,
+                updatedAt: nowTs,
+              },
+              { merge: true }
+            ).catch(() => {});
+          }
+        }
       }
     } catch (e) {}
-  }, [messages, currentAccountKey]);
+  }, [messages, currentAccountKey, cloudChatDocId, user?.uid, user?.email]);
 
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
@@ -3277,9 +3478,13 @@ export function AdminAIAssistant({
       }
     } catch {}
 
-    // Clear localStorage keys only for the active account chat & cached media (preserve other accounts on shared device)
+    // Clear localStorage & SQLite keys only for the active account chat & cached media (preserve other accounts on shared device)
+    const clearedTs = Date.now();
+    lastClearedAtRef.current = clearedTs;
+    lastRemoteSignatureRef.current = "[]";
     try {
       localStorage.removeItem(currentAccountKey);
+      localStorage.removeItem(`${currentAccountKey}_updated_at`);
       const keysToRemove: string[] = [];
       for (let i = 0; i < localStorage.length; i++) {
         const k = localStorage.key(i);
@@ -3289,6 +3494,23 @@ export function AdminAIAssistant({
       }
       keysToRemove.forEach((k) => localStorage.removeItem(k));
     } catch (e) {}
+    sqliteClearAiChatHistory(currentAccountKey).catch(() => {});
+
+    // Clear cloud chat history for this account in Firestore so all synced devices clear too
+    if (cloudChatDocId) {
+      setDoc(
+        doc(db, "settings", cloudChatDocId),
+        {
+          accountKey: currentAccountKey,
+          uid: user?.uid || "",
+          email: user?.email || "",
+          messages: [],
+          clearedAt: clearedTs,
+          updatedAt: clearedTs,
+        },
+        { merge: true }
+      ).catch(() => {});
+    }
 
     // Delete any temporary AI RPC or media documents from Firestore settings collection & backend
     getDocs(collection(db, "settings"))

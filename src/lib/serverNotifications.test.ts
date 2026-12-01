@@ -5,10 +5,15 @@ import {
   normalizeServerEvent,
   appendEventsToState,
   filterEventsForClient,
+  pruneRestockedStockEvents,
   classifyStockDrop,
 } from "../../cloudflare-worker/buzz-ai.mjs";
 import { getDeterministicNotificationId } from "./utils";
-import { mapEventKindToNativeKind } from "./cloudflareEvents";
+import {
+  mapEventKindToNativeKind,
+  shouldDisplayInAppBroadcast,
+  isStaleOrRestockedStockEvent,
+} from "./cloudflareEvents";
 
 describe("Server-side Notification Hub (Cloudflare BuzzNotificationHub)", () => {
   it("normalizes canonical keys identically across stock, broadcast, security, conflict, digest, and reminders", () => {
@@ -83,6 +88,8 @@ describe("Server-side Notification Hub (Cloudflare BuzzNotificationHub)", () => 
       now + 4 * 60 * 1000
     );
     assert.equal(later.added.length, 1);
+    // And the older buffered stock event for p1 is superseded so only 1 remains
+    assert.equal(later.nextStore.events.length, 1);
   });
 
   it("deduplicates broadcasts, security alerts, and daily reminders for a full 24 hours", () => {
@@ -185,73 +192,246 @@ describe("Server-side Notification Hub (Cloudflare BuzzNotificationHub)", () => 
 
     const events = nextStore.events;
 
+    // 0. Fresh install / new user initial seed (since=0) returns EMPTY array to prevent notification shower
+    assert.deepEqual(
+      filterEventsForClient(
+        events,
+        {
+          since: 0,
+          uid: "new_user",
+          email: "new@shop.com",
+          role: "user",
+          isRealAdmin: false,
+          deviceId: "dev_new",
+        },
+        now + 10
+      ),
+      []
+    );
+
     // 1. Real Admin on a separate phone sees: stock, security, bcast_admins, conflict, buycost (NOT bcast_users)
-    const realAdminEvents = filterEventsForClient(events, {
-      since: 0,
-      uid: "admin2",
-      email: "owner2@shop.com",
-      role: "superadmin",
-      isRealAdmin: true,
-      deviceId: "dev_admin2",
-    }).map((e) => e.id);
+    const realAdminEvents = filterEventsForClient(
+      events,
+      {
+        since: 1,
+        uid: "admin2",
+        email: "owner2@shop.com",
+        role: "superadmin",
+        isRealAdmin: true,
+        deviceId: "dev_admin2",
+      },
+      now + 10
+    ).map((e) => e.id);
     assert.deepEqual(realAdminEvents, ["stock_1", "sec_1", "bcast_admins", "conflict_1", "buycost_1"]);
 
     // 2. Non-real admin (even if role="admin" with isRealAdmin=false) is treated strictly as a normal user
     //    and NEVER receives security, digest, bcast_admins, or buy_cost_reminder
-    const tempAdminEvents = filterEventsForClient(events, {
-      since: 0,
-      uid: "temp_admin",
-      email: "temp@shop.com",
-      role: "admin",
-      isRealAdmin: false,
-      deviceId: "dev_temp",
-    }).map((e) => e.id);
+    const tempAdminEvents = filterEventsForClient(
+      events,
+      {
+        since: 1,
+        uid: "temp_admin",
+        email: "temp@shop.com",
+        role: "admin",
+        isRealAdmin: false,
+        deviceId: "dev_temp",
+      },
+      now + 10
+    ).map((e) => e.id);
     assert.deepEqual(tempAdminEvents, ["stock_1", "bcast_users"]);
 
     // 3. Real Admin who was the sender of bcast_admins does NOT receive their own broadcast
-    const senderAdminEvents = filterEventsForClient(events, {
-      since: 0,
-      uid: "admin1",
-      email: "owner1@shop.com",
-      role: "superadmin",
-      isRealAdmin: true,
-      deviceId: "dev_admin1",
-    }).map((e) => e.id);
+    const senderAdminEvents = filterEventsForClient(
+      events,
+      {
+        since: 1,
+        uid: "admin1",
+        email: "owner1@shop.com",
+        role: "superadmin",
+        isRealAdmin: true,
+        deviceId: "dev_admin1",
+      },
+      now + 10
+    ).map((e) => e.id);
     assert.ok(!senderAdminEvents.includes("bcast_admins"));
     assert.ok(senderAdminEvents.includes("sec_1"));
 
     // 4. Intruder device NEVER receives security alert even if signed in as real admin later on same device
-    const intruderDeviceEvents = filterEventsForClient(events, {
-      since: 0,
-      uid: "admin2",
-      email: "owner2@shop.com",
-      role: "superadmin",
-      isRealAdmin: true,
-      deviceId: "dev_intruder",
-    }).map((e) => e.id);
+    const intruderDeviceEvents = filterEventsForClient(
+      events,
+      {
+        since: 1,
+        uid: "admin2",
+        email: "owner2@shop.com",
+        role: "superadmin",
+        isRealAdmin: true,
+        deviceId: "dev_intruder",
+      },
+      now + 10
+    ).map((e) => e.id);
     assert.ok(!intruderDeviceEvents.includes("sec_1"));
 
     // 5. Staff1 (normal user) receives ONLY stock_1 and bcast_users — NEVER conflict_1, security, bcast_admins, or buycost
-    const staff1Events = filterEventsForClient(events, {
-      since: 0,
-      uid: "staff1",
-      email: "staff1@shop.com",
-      role: "user",
-      isRealAdmin: false,
-      deviceId: "dev_staff1",
-    }).map((e) => e.id);
+    const staff1Events = filterEventsForClient(
+      events,
+      {
+        since: 1,
+        uid: "staff1",
+        email: "staff1@shop.com",
+        role: "user",
+        isRealAdmin: false,
+        deviceId: "dev_staff1",
+      },
+      now + 10
+    ).map((e) => e.id);
     assert.deepEqual(staff1Events, ["stock_1", "bcast_users"]);
 
     // 6. Staff2 (different staff member) receives stock_1 and bcast_users, NOT staff1's conflict
-    const staff2Events = filterEventsForClient(events, {
-      since: 0,
-      uid: "staff2",
-      email: "staff2@shop.com",
-      role: "user",
-      isRealAdmin: false,
-      deviceId: "dev_staff2",
-    }).map((e) => e.id);
+    const staff2Events = filterEventsForClient(
+      events,
+      {
+        since: 1,
+        uid: "staff2",
+        email: "staff2@shop.com",
+        role: "user",
+        isRealAdmin: false,
+        deviceId: "dev_staff2",
+      },
+      now + 10
+    ).map((e) => e.id);
     assert.deepEqual(staff2Events, ["stock_1", "bcast_users"]);
+
+    // 7. After 1 day (24 hours), ALL events automatically expire and disappear from server pulls
+    const afterOneDay = filterEventsForClient(
+      events,
+      {
+        since: 1,
+        uid: "admin2",
+        email: "owner2@shop.com",
+        role: "superadmin",
+        isRealAdmin: true,
+        deviceId: "dev_admin2",
+      },
+      now + 24 * 60 * 60 * 1000 + 100
+    );
+    assert.deepEqual(afterOneDay, []);
+  });
+
+  it("prunes stale Out-of-Stock alerts when a product (like Luchi) has already been restocked", () => {
+    const now = 1700000000000;
+    const events = [
+      {
+        id: "stock_luchi_0",
+        kind: "stock",
+        severity: "out_of_stock",
+        title: "🚫 Out of Stock Alert",
+        body: '"Luchi" just ran out of stock (0 left)!',
+        productId: "prod_luchi",
+        productName: "Luchi",
+        stock: 0,
+        timestamp: now,
+        cursor: now,
+      },
+      {
+        id: "bcast_1",
+        kind: "broadcast",
+        title: "🔔 Shop Update",
+        body: "Luchi restocked!",
+        timestamp: now,
+        cursor: now + 1,
+      },
+    ];
+
+    const pruned = pruneRestockedStockEvents(
+      events,
+      [{ id: "prod_luchi", name: "Luchi", stock: 25 }],
+      now + 1000
+    );
+    assert.equal(pruned.length, 1);
+    assert.equal(pruned[0].id, "bcast_1");
+
+    // Client-side guard also suppresses stale out-of-stock events when local catalog shows Luchi is in stock
+    (globalThis as any).localStorage = {
+      getItem(k: string) {
+        if (k === "local_products_fallback") {
+          return JSON.stringify([{ id: "prod_luchi", name: "Luchi", stock: 25 }]);
+        }
+        return null;
+      },
+    };
+    assert.equal(
+      isStaleOrRestockedStockEvent({
+        id: "stock_luchi_0",
+        kind: "stock",
+        severity: "out_of_stock",
+        title: "🚫 Out of Stock Alert",
+        body: '"Luchi" just ran out of stock (0 left)!',
+        productId: "prod_luchi",
+        productName: "Luchi",
+        stock: 0,
+        timestamp: Date.now(),
+      }),
+      true
+    );
+  });
+
+  it("suppresses in-app broadcast modal after 24 hours, on new user signup, or after reinstall when already acknowledged", () => {
+    const now = Date.now();
+    // 1. Broadcast older than 24 hours -> automatically gone
+    assert.equal(
+      shouldDisplayInAppBroadcast(
+        {
+          timestamp: now - 25 * 60 * 60 * 1000,
+          targetAudience: "all",
+        },
+        {
+          uid: "u1",
+          deviceId: "dev_reinstalled",
+          isAdmin: false,
+          dismissedTs: 0,
+          now,
+        }
+      ),
+      false
+    );
+
+    // 2. Broadcast already acknowledged by user uid on previous install -> suppressed on reinstall
+    assert.equal(
+      shouldDisplayInAppBroadcast(
+        {
+          timestamp: now - 60 * 1000,
+          targetAudience: "all",
+          acknowledgedBy: ["u1"],
+        },
+        {
+          uid: "u1",
+          deviceId: "dev_new_phone",
+          isAdmin: false,
+          dismissedTs: 0,
+          now,
+        }
+      ),
+      false
+    );
+
+    // 3. New user created AFTER the broadcast was sent -> suppressed
+    assert.equal(
+      shouldDisplayInAppBroadcast(
+        {
+          timestamp: now - 10 * 60 * 1000,
+          targetAudience: "all",
+        },
+        {
+          uid: "new_u2",
+          deviceId: "dev_u2",
+          isAdmin: false,
+          dismissedTs: 0,
+          userCreatedAt: now - 2 * 60 * 1000,
+          now,
+        }
+      ),
+      false
+    );
   });
 
   it("maps digest and reminder kinds distinctly without overwriting broadcast timestamps", () => {
@@ -282,3 +462,4 @@ describe("Server-side Notification Hub (Cloudflare BuzzNotificationHub)", () => 
     assert.equal(classifyStockDrop(5, 0), "out_of_stock");
   });
 });
+
