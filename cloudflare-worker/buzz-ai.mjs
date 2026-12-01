@@ -208,6 +208,8 @@ export function normalizeServerEvent(item, now = Date.now()) {
     kind === "security" ||
     kind === "buy_cost_reminder" ||
     kind === "buy_cost_set" ||
+    kind === "expiry_reminder" ||
+    kind === "conflict" ||
     kind === "account_governance";
   if (realAdminsOnly) {
     targetAudience = "admins";
@@ -337,15 +339,25 @@ export function filterEventsForClient(events, client = {}) {
       evId.startsWith("daily_digest_") ||
       evId.startsWith("security_") ||
       evId.startsWith("unset_buy_cost_") ||
+      evId.startsWith("buy_cost_set_") ||
+      evId.startsWith("expiry_") ||
       evId.startsWith("backup_") ||
+      evId.startsWith("offline_conflict_") ||
+      evId.startsWith("conflict_") ||
+      evId.startsWith("account_governance_") ||
       canonicalKey.startsWith("digest_") ||
       canonicalKey.startsWith("daily_digest_") ||
       canonicalKey.startsWith("security_") ||
       canonicalKey.startsWith("unset_buy_cost_") ||
-      canonicalKey.startsWith("backup_");
+      canonicalKey.startsWith("buy_cost_set_") ||
+      canonicalKey.startsWith("expiry_") ||
+      canonicalKey.startsWith("backup_") ||
+      canonicalKey.startsWith("offline_conflict_") ||
+      canonicalKey.startsWith("conflict_") ||
+      canonicalKey.startsWith("account_governance_");
 
-    // Strict security & real-admin enforcement: Z-Report (digest), backups, security alerts, and buy-cost reminders
-    // NEVER go to normal users, even if an older client passes role=admin without isRealAdmin=true.
+    // Strict security & real-admin enforcement: Z-Report (digest), backups, security alerts,
+    // buy-cost alerts, expiry alerts, conflict alerts, and governance events NEVER go to normal users.
     if (
       ev.realAdminsOnly === true ||
       hasAdminOnlyPrefix ||
@@ -354,9 +366,23 @@ export function filterEventsForClient(events, client = {}) {
       kind === "security" ||
       kind === "buy_cost_reminder" ||
       kind === "buy_cost_set" ||
+      kind === "expiry_reminder" ||
+      kind === "conflict" ||
       kind === "account_governance"
     ) {
       if (!isRealAdmin) return false;
+    }
+
+    // Strict fail-closed allowlist for non-admins: ONLY low/out-of-stock alerts ("stock", "stock_reminder")
+    // and broadcasts explicitly sent for all/users ("broadcast" with targetAudience "all" or "users").
+    if (!isRealAdmin) {
+      const isAllowedStockAlert =
+        (kind === "stock" || kind === "stock_reminder") && evAudience !== "admins";
+      const isAllowedBroadcast =
+        kind === "broadcast" && (evAudience === "all" || evAudience === "users");
+      if (!isAllowedStockAlert && !isAllowedBroadcast) {
+        return false;
+      }
     }
 
     // Normal-user-only alerts never reach real admins
@@ -380,12 +406,8 @@ export function filterEventsForClient(events, client = {}) {
       }
     }
 
-    // Conflict alerts go to real admins AND the bill's creator (targetUid)
     if (kind === "conflict") {
-      if (isRealAdmin) return true;
-      if (uid && ev.targetUid && ev.targetUid === uid) return true;
-      if (uid && ev.sourceUid && ev.sourceUid === uid) return true;
-      return false;
+      return isRealAdmin;
     }
 
     // Audience checks for all other event kinds
@@ -1400,7 +1422,8 @@ export function collectBatchExpiryEvents(products, now = Date.now(), businessDat
         batchId: batchIdRaw,
         expiringQty: rem,
         stock: rem,
-        targetAudience: "all",
+        targetAudience: "admins",
+        realAdminsOnly: true,
         excludeOriginator: false,
         sourceUid: "cloudflare_cron",
         sourceDeviceId: "cloudflare_cron",

@@ -377,7 +377,7 @@ function AppContent() {
     const unsubscribe = onSnapshot(
       collection(db, "sync_conflicts"),
       (snapshot) => {
-        const userCanSeeAll = Boolean(isRealAdmin || isAdmin);
+        const userCanSeeAll = Boolean(isRealAdmin);
         const dismissedIds = readIdSet(dismissedKey);
 
         const activeRelevant: SyncConflictRecord[] = [];
@@ -448,7 +448,7 @@ function AppContent() {
     syncNativeNotificationContext(
       user?.uid || "",
       user?.email || "",
-      Boolean(isAdmin),
+      Boolean(isRealAdmin),
       Boolean(isRealAdmin),
       getDeviceId()
     );
@@ -529,7 +529,7 @@ function AppContent() {
     );
 
     const deviceId = getDeviceId();
-    const userIsAdmin = Boolean(isRealAdmin || isAdmin);
+    const userIsAdmin = Boolean(isRealAdmin);
     const getLatestDismissedTs = () =>
       parseInt(localStorage.getItem(getDismissedBroadcastKey(currentUid)) || "0", 10);
 
@@ -859,7 +859,7 @@ function AppContent() {
   // Real-time WebSocket push (<30ms) + instant offline-to-online reconnect catch-up (SINGLE delivery channel)
   useEffect(() => {
     if (loading || !user?.uid) return;
-    const userIsAdmin = Boolean(isAdmin || isRealAdmin);
+    const userIsAdmin = Boolean(isRealAdmin);
     const clientOptions = {
       isRealAdmin: Boolean(isRealAdmin),
       email: user.email || "",

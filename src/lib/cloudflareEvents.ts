@@ -460,12 +460,22 @@ export function doesCloudflareEventMatchClient(
     evId.startsWith("daily_digest_") ||
     evId.startsWith("security_") ||
     evId.startsWith("unset_buy_cost_") ||
+    evId.startsWith("buy_cost_set_") ||
+    evId.startsWith("expiry_") ||
     evId.startsWith("backup_") ||
+    evId.startsWith("offline_conflict_") ||
+    evId.startsWith("conflict_") ||
+    evId.startsWith("account_governance_") ||
     canonicalKey.startsWith("digest_") ||
     canonicalKey.startsWith("daily_digest_") ||
     canonicalKey.startsWith("security_") ||
     canonicalKey.startsWith("unset_buy_cost_") ||
-    canonicalKey.startsWith("backup_");
+    canonicalKey.startsWith("buy_cost_set_") ||
+    canonicalKey.startsWith("expiry_") ||
+    canonicalKey.startsWith("backup_") ||
+    canonicalKey.startsWith("offline_conflict_") ||
+    canonicalKey.startsWith("conflict_") ||
+    canonicalKey.startsWith("account_governance_");
 
   const realAdminsOnly =
     ev.realAdminsOnly === true ||
@@ -475,6 +485,8 @@ export function doesCloudflareEventMatchClient(
     kind === "security" ||
     kind === "buy_cost_reminder" ||
     kind === "buy_cost_set" ||
+    kind === "expiry_reminder" ||
+    kind === "conflict" ||
     kind === "account_governance";
 
   const effectiveAudience =
@@ -485,6 +497,17 @@ export function doesCloudflareEventMatchClient(
         : "all";
 
   if (realAdminsOnly && !isRealAdmin) return false;
+
+  // Fail-closed allowlist for non-admins: ONLY low/out-of-stock notifications ("stock", "stock_reminder")
+  // and broadcasts sent for all/users ("broadcast" with targetAudience "all" or "users").
+  if (!isRealAdmin) {
+    const isAllowedStockAlert =
+      (kind === "stock" || kind === "stock_reminder") && effectiveAudience !== "admins";
+    const isAllowedBroadcast =
+      kind === "broadcast" && (effectiveAudience === "all" || effectiveAudience === "users");
+    if (!isAllowedStockAlert && !isAllowedBroadcast) return false;
+  }
+
   if (effectiveAudience === "users" && isRealAdmin) return false;
 
   if (kind === "security") {
@@ -503,10 +526,7 @@ export function doesCloudflareEventMatchClient(
   }
 
   if (kind === "conflict") {
-    if (isRealAdmin) return true;
-    if (uid && ev.targetUid && ev.targetUid === uid) return true;
-    if (uid && ev.sourceUid && ev.sourceUid === uid) return true;
-    return false;
+    return isRealAdmin;
   }
 
   if (effectiveAudience === "admins" && !isRealAdmin) return false;
@@ -548,7 +568,7 @@ export function shouldDisplayInAppBroadcast(
   }
 
   const target = String(data.targetAudience || "all").trim().toLowerCase();
-  const userIsAdmin = Boolean(client.isRealAdmin || client.isAdmin);
+  const userIsAdmin = Boolean(client.isRealAdmin);
   if (target === "admins" && !userIsAdmin) return false;
   if (target === "users" && userIsAdmin) return false;
 

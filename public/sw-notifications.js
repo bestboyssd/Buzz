@@ -133,12 +133,22 @@ async function checkBackgroundNotifications() {
         evId.startsWith("daily_digest_") ||
         evId.startsWith("security_") ||
         evId.startsWith("unset_buy_cost_") ||
+        evId.startsWith("buy_cost_set_") ||
+        evId.startsWith("expiry_") ||
         evId.startsWith("backup_") ||
+        evId.startsWith("offline_conflict_") ||
+        evId.startsWith("conflict_") ||
+        evId.startsWith("account_governance_") ||
         canonical.startsWith("digest_") ||
         canonical.startsWith("daily_digest_") ||
         canonical.startsWith("security_") ||
         canonical.startsWith("unset_buy_cost_") ||
-        canonical.startsWith("backup_");
+        canonical.startsWith("buy_cost_set_") ||
+        canonical.startsWith("expiry_") ||
+        canonical.startsWith("backup_") ||
+        canonical.startsWith("offline_conflict_") ||
+        canonical.startsWith("conflict_") ||
+        canonical.startsWith("account_governance_");
       const realAdminsOnly =
         ev.realAdminsOnly === true ||
         hasAdminOnlyPrefix ||
@@ -147,16 +157,18 @@ async function checkBackgroundNotifications() {
         kind === "security" ||
         kind === "buy_cost_reminder" ||
         kind === "buy_cost_set" ||
+        kind === "expiry_reminder" ||
+        kind === "conflict" ||
         kind === "account_governance";
       if (realAdminsOnly && !isRealAdmin) continue;
-      if (targetAudience === "admins" && !isRealAdmin) {
-        if (
-          kind !== "conflict" ||
-          !(uid && (ev.targetUid === uid || ev.sourceUid === uid))
-        ) {
-          continue;
-        }
+      if (!isRealAdmin) {
+        const isAllowedStockAlert =
+          (kind === "stock" || kind === "stock_reminder") && targetAudience !== "admins";
+        const isAllowedBroadcast =
+          kind === "broadcast" && (targetAudience === "all" || targetAudience === "users");
+        if (!isAllowedStockAlert && !isAllowedBroadcast) continue;
       }
+      if (targetAudience === "admins" && !isRealAdmin) continue;
       if (targetAudience === "users" && isRealAdmin) continue;
       if (kind === "security") {
         if (uid && ev.sourceUid && ev.sourceUid === uid) continue;

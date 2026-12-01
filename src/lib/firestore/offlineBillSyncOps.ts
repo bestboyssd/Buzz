@@ -339,6 +339,7 @@ export const syncOfflinePendingBills = async (): Promise<void> => {
                         body: conflictRecord.reason,
                         canonicalKey: `offline_conflict_${conflictId}`,
                         targetAudience: 'admins',
+                        realAdminsOnly: true,
                         targetUid: conflictRecord.userId || undefined,
                         excludeOriginator: false,
                         sourceUid: conflictRecord.userId || undefined,

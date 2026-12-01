@@ -477,12 +477,22 @@ public class BuzzNotificationWorker extends Worker {
                 || evId.startsWith("daily_digest_")
                 || evId.startsWith("security_")
                 || evId.startsWith("unset_buy_cost_")
+                || evId.startsWith("buy_cost_set_")
+                || evId.startsWith("expiry_")
                 || evId.startsWith("backup_")
+                || evId.startsWith("offline_conflict_")
+                || evId.startsWith("conflict_")
+                || evId.startsWith("account_governance_")
                 || canonicalKey.startsWith("digest_")
                 || canonicalKey.startsWith("daily_digest_")
                 || canonicalKey.startsWith("security_")
                 || canonicalKey.startsWith("unset_buy_cost_")
-                || canonicalKey.startsWith("backup_");
+                || canonicalKey.startsWith("buy_cost_set_")
+                || canonicalKey.startsWith("expiry_")
+                || canonicalKey.startsWith("backup_")
+                || canonicalKey.startsWith("offline_conflict_")
+                || canonicalKey.startsWith("conflict_")
+                || canonicalKey.startsWith("account_governance_");
         boolean realAdminsOnly = ev.optBoolean("realAdminsOnly", false)
                 || hasAdminOnlyPrefix
                 || "digest".equals(rawKind)
@@ -490,9 +500,22 @@ public class BuzzNotificationWorker extends Worker {
                 || "security".equals(rawKind)
                 || "buy_cost_reminder".equals(rawKind)
                 || "buy_cost_set".equals(rawKind)
+                || "expiry_reminder".equals(rawKind)
+                || "conflict".equals(rawKind)
                 || "account_governance".equals(rawKind);
         if (realAdminsOnly && !isRealAdmin) {
             return false;
+        }
+        if (!isRealAdmin) {
+            boolean isAllowedStockAlert =
+                    ("stock".equals(rawKind) || "stock_reminder".equals(rawKind))
+                            && !"admins".equals(targetAudience);
+            boolean isAllowedBroadcast =
+                    "broadcast".equals(rawKind)
+                            && ("all".equals(targetAudience) || "users".equals(targetAudience));
+            if (!isAllowedStockAlert && !isAllowedBroadcast) {
+                return false;
+            }
         }
         if ("users".equals(targetAudience) && isRealAdmin) {
             return false;
@@ -501,7 +524,6 @@ public class BuzzNotificationWorker extends Worker {
         String sourceUid = ev.optString("sourceUid", "").trim();
         String sourceEmail = ev.optString("sourceEmail", "").trim().toLowerCase(Locale.US);
         String sourceDeviceId = ev.optString("sourceDeviceId", "").trim();
-        String targetUid = ev.optString("targetUid", "").trim();
 
         if ("security".equals(rawKind)) {
             if (!uid.isEmpty() && uid.equals(sourceUid)) return false;
@@ -519,8 +541,7 @@ public class BuzzNotificationWorker extends Worker {
         }
 
         if ("conflict".equals(rawKind)) {
-            if (isRealAdmin) return true;
-            return !uid.isEmpty() && (uid.equals(targetUid) || uid.equals(sourceUid));
+            return isRealAdmin;
         }
 
         if ("admins".equals(targetAudience) && !isRealAdmin) {

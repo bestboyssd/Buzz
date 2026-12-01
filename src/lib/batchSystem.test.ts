@@ -183,6 +183,8 @@ describe("v1.4.0 Lot-Free Per-Batch 10-Day Frozen Expiry & 6-Day Quantity Alert 
     assert.equal(eventsOnDay6.length, 1);
     const alertEv = eventsOnDay6[0];
     assert.equal(alertEv.kind, "expiry_reminder");
+    assert.equal(alertEv.targetAudience, "admins");
+    assert.equal(alertEv.realAdminsOnly, true);
     assert.equal(alertEv.expiringQty, 70);
     assert.equal(alertEv.title.includes("4d"), true);
     assert.equal(alertEv.title.includes("70 pcs"), true);
@@ -229,7 +231,7 @@ describe("v1.4.0 Lot-Free Per-Batch 10-Day Frozen Expiry & 6-Day Quantity Alert 
 });
 
 describe("v1.4.0 Strict Notification Role & Audience Isolation & Bengali ASR Guard", () => {
-  it("prevents Z-Report digest, security, backup, buy-cost, and admin-only events from reaching normal users even if role=admin with isRealAdmin=false", () => {
+  it("restricts normal users strictly to low/out-of-stock alerts and user/all broadcasts, blocking all admin/expiry/conflict/unknown notifications", () => {
     const rawEvents = [
       normalizeServerEvent({ id: "sec_1", kind: "security", title: "Sec", body: "Lock", timestamp: 1000 }, 1000),
       normalizeServerEvent({ id: "dig_1", kind: "digest", title: "Digest", body: "Z-Report", timestamp: 1001 }, 1001),
@@ -239,6 +241,10 @@ describe("v1.4.0 Strict Notification Role & Audience Isolation & Bengali ASR Gua
       normalizeServerEvent({ id: "bc_user", kind: "broadcast", title: "Users Only", body: "U", targetAudience: "users", sourceUid: "u_sender", sourceDeviceId: "dev_sender", timestamp: 1005 }, 1005),
       normalizeServerEvent({ id: "bc_all", kind: "broadcast", title: "Everyone", body: "All", targetAudience: "all", sourceUid: "u_sender", sourceDeviceId: "dev_sender", timestamp: 1006 }, 1006),
       normalizeServerEvent({ id: "exp_1", kind: "expiry_reminder", title: "Expiry", body: "Soon", targetAudience: "all", timestamp: 1007 }, 1007),
+      normalizeServerEvent({ id: "stk_1", kind: "stock", severity: "low_stock", title: "Low Stock", body: "2 left", targetAudience: "all", timestamp: 1008 }, 1008),
+      normalizeServerEvent({ id: "stk_rem_1", kind: "stock_reminder", title: "Out of Stock", body: "0 left", targetAudience: "all", timestamp: 1009 }, 1009),
+      normalizeServerEvent({ id: "cfl_1", kind: "conflict", title: "Conflict", body: "Offline conflict", targetUid: "u_normal", sourceUid: "u_normal", timestamp: 1010 }, 1010),
+      normalizeServerEvent({ id: "custom_1", kind: "audit_report", title: "Custom Admin", body: "Internal", targetAudience: "all", timestamp: 1011 }, 1011),
     ]
       .filter(Boolean)
       .map((ev, idx) => ({ ...ev!, cursor: idx + 10 }));
@@ -250,10 +256,10 @@ describe("v1.4.0 Strict Notification Role & Audience Isolation & Bengali ASR Gua
       deviceId: "dev_normal",
       since: 0,
     }).map((e: any) => e.id);
-    assert.deepEqual(normalUserIds, ["bc_user", "bc_all", "exp_1"]);
+    assert.deepEqual(normalUserIds, ["bc_user", "bc_all", "stk_1", "stk_rem_1"]);
 
     // Even if an old phone or PIN-unlocked non-admin passes role="admin" with isRealAdmin=false,
-    // Z-Report (dig_1), security (sec_1), backup (bak_1), buy_cost (buy_1), and bc_admin are strictly blocked!
+    // ALL admin/expiry/conflict/custom alerts remain strictly blocked!
     const pinUnlockedNonAdminIds = filterEventsForClient(rawEvents, {
       uid: "u_staff",
       role: "admin",
@@ -261,7 +267,7 @@ describe("v1.4.0 Strict Notification Role & Audience Isolation & Bengali ASR Gua
       deviceId: "dev_staff",
       since: 0,
     }).map((e: any) => e.id);
-    assert.deepEqual(pinUnlockedNonAdminIds, ["bc_user", "bc_all", "exp_1"]);
+    assert.deepEqual(pinUnlockedNonAdminIds, ["bc_user", "bc_all", "stk_1", "stk_rem_1"]);
 
     const realAdminIds = filterEventsForClient(rawEvents, {
       uid: "u_sender",
@@ -274,6 +280,8 @@ describe("v1.4.0 Strict Notification Role & Audience Isolation & Bengali ASR Gua
     assert.equal(realAdminIds.includes("bc_admin"), true);
     assert.equal(realAdminIds.includes("dig_1"), true);
     assert.equal(realAdminIds.includes("buy_1"), true);
+    assert.equal(realAdminIds.includes("exp_1"), true);
+    assert.equal(realAdminIds.includes("cfl_1"), true);
 
     const senderDeviceIds = filterEventsForClient(rawEvents, {
       uid: "u_sender",
@@ -284,27 +292,31 @@ describe("v1.4.0 Strict Notification Role & Audience Isolation & Bengali ASR Gua
     }).map((e: any) => e.id);
     assert.equal(senderDeviceIds.includes("bc_all"), false);
 
-    const adminBcast = rawEvents.find((e: any) => e.id === "bc_admin")!;
-    const digestEvent = rawEvents.find((e: any) => e.id === "dig_1")!;
     const userBcast = rawEvents.find((e: any) => e.id === "bc_user")!;
-    assert.equal(
-      doesCloudflareEventMatchClient(adminBcast as any, {
-        uid: "u_normal",
-        isAdmin: true,
-        isRealAdmin: false,
-        deviceId: "dev_normal",
-      }),
-      false
-    );
-    assert.equal(
-      doesCloudflareEventMatchClient(digestEvent as any, {
-        uid: "u_normal",
-        isAdmin: true,
-        isRealAdmin: false,
-        deviceId: "dev_normal",
-      }),
-      false
-    );
+    for (const restrictedId of ["bc_admin", "dig_1", "exp_1", "cfl_1", "custom_1"]) {
+      const restrictedEvent = rawEvents.find((e: any) => e.id === restrictedId)!;
+      assert.equal(
+        doesCloudflareEventMatchClient(restrictedEvent as any, {
+          uid: "u_normal",
+          isAdmin: true,
+          isRealAdmin: false,
+          deviceId: "dev_normal",
+        }),
+        false
+      );
+    }
+    for (const allowedId of ["bc_user", "bc_all", "stk_1", "stk_rem_1"]) {
+      const allowedEvent = rawEvents.find((e: any) => e.id === allowedId)!;
+      assert.equal(
+        doesCloudflareEventMatchClient(allowedEvent as any, {
+          uid: "u_normal",
+          isAdmin: false,
+          isRealAdmin: false,
+          deviceId: "dev_normal",
+        }),
+        true
+      );
+    }
     assert.equal(
       doesCloudflareEventMatchClient(userBcast as any, {
         uid: "u_admin",

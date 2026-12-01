@@ -231,8 +231,7 @@ describe("Server-side Notification Hub (Cloudflare BuzzNotificationHub)", () => 
     }).map((e) => e.id);
     assert.ok(!intruderDeviceEvents.includes("sec_1"));
 
-    // 5. Staff1 (who created the conflicting offline bill & billed stock to 0) receives:
-    //    stock_1 (once from server!), bcast_users, conflict_1 — NEVER security, bcast_admins, or buycost
+    // 5. Staff1 (normal user) receives ONLY stock_1 and bcast_users — NEVER conflict_1, security, bcast_admins, or buycost
     const staff1Events = filterEventsForClient(events, {
       since: 0,
       uid: "staff1",
@@ -241,7 +240,7 @@ describe("Server-side Notification Hub (Cloudflare BuzzNotificationHub)", () => 
       isRealAdmin: false,
       deviceId: "dev_staff1",
     }).map((e) => e.id);
-    assert.deepEqual(staff1Events, ["stock_1", "bcast_users", "conflict_1"]);
+    assert.deepEqual(staff1Events, ["stock_1", "bcast_users"]);
 
     // 6. Staff2 (different staff member) receives stock_1 and bcast_users, NOT staff1's conflict
     const staff2Events = filterEventsForClient(events, {
