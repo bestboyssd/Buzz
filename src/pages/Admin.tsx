@@ -573,7 +573,13 @@ export function Admin() {
     list.sort((a, b) => {
       if (user && (a.uid === user.uid || a.allUids?.includes(user.uid))) return -1;
       if (user && (b.uid === user.uid || b.allUids?.includes(user.uid))) return 1;
-      return (b.updatedAt || 0) - (a.updatedAt || 0);
+      if (Boolean(a.isAdmin) !== Boolean(b.isAdmin)) {
+        return a.isAdmin ? -1 : 1;
+      }
+      const nameA = String(a.displayName || a.email || "").trim().toLowerCase();
+      const nameB = String(b.displayName || b.email || "").trim().toLowerCase();
+      if (nameA !== nameB) return nameA.localeCompare(nameB);
+      return String(a.uid || "").localeCompare(String(b.uid || ""));
     });
     return list;
   };
@@ -825,6 +831,14 @@ export function Admin() {
     const parsed = trimmed === "" ? 0 : parseFloat(trimmed);
     if (isNaN(parsed) || parsed < 0 || parsed > MAX_BILL_AMOUNT) {
       triggerHaptic("error");
+      return;
+    }
+    const currentFifo = getProductFifoStatus(product);
+    const currentBaseline =
+      currentFifo.nextUnitCost > 0
+        ? currentFifo.nextUnitCost
+        : currentFifo.activeUnitCost;
+    if (currentBaseline > 0 && Math.abs(parsed - currentBaseline) < 1e-6) {
       return;
     }
     triggerHaptic("medium");
@@ -1213,11 +1227,10 @@ export function Admin() {
       ).padStart(2, "0")}`;
     };
 
-    // App-wide non-bill items (shift outlays/expenses) use 1:00 AM business day cutoff
+    // App-wide non-bill items (shift outlays/expenses) use 12:00 AM midnight business day cutoff
     const toAppShiftIsoDate = (rawTs: any): string | null => {
-      const raw = new Date(Number(rawTs) || rawTs);
-      if (isNaN(raw.getTime())) return null;
-      const d = new Date(raw.getTime() - 60 * 60 * 1000);
+      const d = new Date(Number(rawTs) || rawTs);
+      if (isNaN(d.getTime())) return null;
       return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
         d.getDate()
       ).padStart(2, "0")}`;
@@ -2915,7 +2928,9 @@ export function Admin() {
       );
       return;
     }
-    const targetAccount = accounts.find((a) => a.uid === uid);
+    const targetAccount = accounts.find(
+      (a) => a.uid === uid || Boolean(a.allUids?.includes(uid))
+    );
     if (targetAccount?.isBlocked) {
       setActionErrorMessage(
         "Action Denied: Blocked accounts cannot be unlocked or locked until unblocked."
@@ -2932,7 +2947,9 @@ export function Admin() {
 
       setAccounts((prev) => {
         const nextList = prev.map((a) =>
-          a.uid === uid ? { ...a, failedCount: 0, lockedByAdmin: false } : a
+          a.uid === uid || targetUids.includes(a.uid) || Boolean(a.allUids?.some((id: string) => targetUids.includes(id)))
+            ? { ...a, failedCount: 0, lockedByAdmin: false }
+            : a
         );
         try {
           localStorage.setItem("admin_cached_accounts", JSON.stringify(nextList));
@@ -2980,7 +2997,9 @@ export function Admin() {
       );
       return;
     }
-    const targetAccount = accounts.find((a) => a.uid === uid);
+    const targetAccount = accounts.find(
+      (a) => a.uid === uid || Boolean(a.allUids?.includes(uid))
+    );
     if (
       uid === user?.uid ||
       targetAccount?.allUids?.includes(user?.uid) ||
@@ -3007,7 +3026,9 @@ export function Admin() {
 
       setAccounts((prev) => {
         const nextList = prev.map((a) =>
-          a.uid === uid ? { ...a, failedCount: 3, lockedByAdmin: true } : a
+          a.uid === uid || targetUids.includes(a.uid) || Boolean(a.allUids?.some((id: string) => targetUids.includes(id)))
+            ? { ...a, failedCount: 3, lockedByAdmin: true }
+            : a
         );
         try {
           localStorage.setItem("admin_cached_accounts", JSON.stringify(nextList));
@@ -3060,7 +3081,9 @@ export function Admin() {
           "Action Denied: Temporary PIN sessions cannot permanently modify Administrator roles."
         );
       }
-      const targetAccount = accounts.find((a) => a.uid === uid);
+      const targetAccount = accounts.find(
+        (a) => a.uid === uid || Boolean(a.allUids?.includes(uid))
+      );
       if (
         (uid === user?.uid || targetAccount?.allUids?.includes(user?.uid)) &&
         currentIsAdmin
@@ -3077,7 +3100,7 @@ export function Admin() {
       // Immediately update local accounts list and cache
       setAccounts((prev) => {
         const nextList = prev.map((acc) =>
-          acc.uid === uid
+          acc.uid === uid || targetUids.includes(acc.uid) || Boolean(acc.allUids?.some((id: string) => targetUids.includes(id)))
             ? {
                 ...acc,
                 isAdmin: newIsAdmin,
@@ -3204,7 +3227,7 @@ export function Admin() {
 
       setAccounts((prev) => {
         const nextList = prev.map((a) =>
-          a.uid === targetAccount.uid
+          a.uid === targetAccount.uid || targetUids.includes(a.uid) || Boolean(a.allUids?.some((id: string) => targetUids.includes(id)))
             ? {
                 ...a,
                 isBlocked: nextBlocked,
@@ -3220,7 +3243,7 @@ export function Admin() {
         return nextList;
       });
       setEditingAccount((prev: any) =>
-        prev && prev.uid === targetAccount.uid
+        prev && (prev.uid === targetAccount.uid || targetUids.includes(prev.uid))
           ? {
               ...prev,
               isBlocked: nextBlocked,
@@ -5207,56 +5230,59 @@ export function Admin() {
             )}
           </div>
 
-          <AnimatePresence>
-            {showClearConflictsConfirm && (
-              <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-                <motion.div
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.16 }}
-                  onClick={() => setShowClearConflictsConfirm(false)}
-                  className="absolute inset-0 bg-slate-950/60 backdrop-blur-md"
-                />
-                <motion.div
-                  initial={{ scale: 0.92, opacity: 0, y: 12 }}
-                  animate={{ scale: 1, opacity: 1, y: 0 }}
-                  exit={{ scale: 0.92, opacity: 0, y: 12 }}
-                  transition={{ type: "spring", stiffness: 460, damping: 30, mass: 0.68 }}
-                  className="glass-panel relative z-10 p-6 max-w-sm w-full text-center rounded-[28px] transform-gpu"
-                >
-                  <div className="w-14 h-14 rounded-full bg-[#f9dedc] dark:bg-rose-500/20 text-rose-600 dark:text-rose-400 flex items-center justify-center mx-auto mb-4">
-                    <Trash2 size={24} />
-                  </div>
-                  <h3 className="text-lg font-black text-slate-900 dark:text-white mb-1.5">
-                    Clear Sync Conflicts?
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mb-6 leading-relaxed">
-                    All recorded offline sync conflict logs will be permanently removed.
-                  </p>
-                  <div className="flex gap-2.5">
-                    <button
-                      onClick={() => setShowClearConflictsConfirm(false)}
-                      className="flex-1 py-3 bg-[#ece6f0] hover:bg-[#e2dce7] dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold rounded-full text-xs transition-all active:scale-95 cursor-pointer"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      onClick={handleClearAllConflicts}
-                      className="flex-1 py-3 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-full text-xs shadow-md shadow-rose-600/25 transition-all active:scale-95 flex items-center justify-center gap-2 cursor-pointer"
-                      disabled={clearingConflicts}
-                    >
-                      {clearingConflicts ? (
-                        <M3CircularProgress size={16} strokeWidth={4} />
-                      ) : (
-                        "Clear All"
-                      )}
-                    </button>
-                  </div>
-                </motion.div>
-              </div>
-            )}
-          </AnimatePresence>
+          {createPortal(
+            <AnimatePresence>
+              {showClearConflictsConfirm && (
+                <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
+                  <motion.div
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: 0.16 }}
+                    onClick={() => setShowClearConflictsConfirm(false)}
+                    className="absolute inset-0 bg-slate-950/65 backdrop-blur-md"
+                  />
+                  <motion.div
+                    initial={{ scale: 0.92, opacity: 0, y: 12 }}
+                    animate={{ scale: 1, opacity: 1, y: 0 }}
+                    exit={{ scale: 0.92, opacity: 0, y: 12 }}
+                    transition={{ type: "spring", stiffness: 460, damping: 30, mass: 0.68 }}
+                    className="glass-panel relative z-10 p-6 max-w-sm w-full text-center rounded-[28px] transform-gpu"
+                  >
+                    <div className="w-14 h-14 rounded-full bg-[#f9dedc] dark:bg-rose-500/20 text-rose-600 dark:text-rose-400 flex items-center justify-center mx-auto mb-4">
+                      <Trash2 size={24} />
+                    </div>
+                    <h3 className="text-lg font-black text-slate-900 dark:text-white mb-1.5">
+                      Clear Sync Conflicts?
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mb-6 leading-relaxed">
+                      All recorded offline sync conflict logs will be permanently removed.
+                    </p>
+                    <div className="flex gap-2.5">
+                      <button
+                        onClick={() => setShowClearConflictsConfirm(false)}
+                        className="flex-1 py-3 bg-[#ece6f0] hover:bg-[#e2dce7] dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold rounded-full text-xs transition-all active:scale-95 cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        onClick={handleClearAllConflicts}
+                        className="flex-1 py-3 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-full text-xs shadow-md shadow-rose-600/25 transition-all active:scale-95 flex items-center justify-center gap-2 cursor-pointer"
+                        disabled={clearingConflicts}
+                      >
+                        {clearingConflicts ? (
+                          <M3CircularProgress size={16} strokeWidth={4} />
+                        ) : (
+                          "Clear All"
+                        )}
+                      </button>
+                    </div>
+                  </motion.div>
+                </div>
+              )}
+            </AnimatePresence>,
+            document.body
+          )}
           <style>{"#bottom-nav-container { display: none !important; } #app-scroll-container { padding-bottom: calc(2.25rem + env(safe-area-inset-bottom)) !important; }"}</style>
         </motion.div>
       );
@@ -5724,56 +5750,59 @@ export function Admin() {
             )}
           </div>
 
-          <AnimatePresence>
-            {showClearLogsConfirm && (
-              <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-                <motion.div
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.16 }}
-                  onClick={() => setShowClearLogsConfirm(false)}
-                  className="absolute inset-0 bg-slate-950/60 backdrop-blur-md"
-                />
-                <motion.div
-                  initial={{ scale: 0.92, opacity: 0, y: 12 }}
-                  animate={{ scale: 1, opacity: 1, y: 0 }}
-                  exit={{ scale: 0.92, opacity: 0, y: 12 }}
-                  transition={{ type: "spring", stiffness: 460, damping: 30, mass: 0.68 }}
-                  className="glass-panel relative z-10 p-6 max-w-sm w-full text-center rounded-[28px] transform-gpu"
-                >
-                  <div className="w-14 h-14 rounded-full bg-[#f9dedc] dark:bg-rose-500/20 text-rose-600 dark:text-rose-400 flex items-center justify-center mx-auto mb-4">
-                    <Trash2 size={24} />
-                  </div>
-                  <h3 className="text-lg font-black text-slate-900 dark:text-white mb-1.5">
-                    Clear Activity Logs?
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mb-6 leading-relaxed">
-                    All audit history will be permanently removed.
-                  </p>
-                  <div className="flex gap-2.5">
-                    <button
-                      onClick={() => setShowClearLogsConfirm(false)}
-                      className="flex-1 py-3 bg-[#ece6f0] hover:bg-[#e2dce7] dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold rounded-full text-xs transition-all active:scale-95 cursor-pointer"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      onClick={handleClearAllLogs}
-                      className="flex-1 py-3 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-full text-xs shadow-md shadow-rose-600/25 transition-all active:scale-95 flex items-center justify-center gap-2 cursor-pointer"
-                      disabled={clearingLogs}
-                    >
-                      {clearingLogs ? (
-                        <M3CircularProgress size={16} strokeWidth={4} />
-                      ) : (
-                        "Clear Logs"
-                      )}
-                    </button>
-                  </div>
-                </motion.div>
-              </div>
-            )}
-          </AnimatePresence>
+          {createPortal(
+            <AnimatePresence>
+              {showClearLogsConfirm && (
+                <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
+                  <motion.div
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: 0.16 }}
+                    onClick={() => setShowClearLogsConfirm(false)}
+                    className="absolute inset-0 bg-slate-950/65 backdrop-blur-md"
+                  />
+                  <motion.div
+                    initial={{ scale: 0.92, opacity: 0, y: 12 }}
+                    animate={{ scale: 1, opacity: 1, y: 0 }}
+                    exit={{ scale: 0.92, opacity: 0, y: 12 }}
+                    transition={{ type: "spring", stiffness: 460, damping: 30, mass: 0.68 }}
+                    className="glass-panel relative z-10 p-6 max-w-sm w-full text-center rounded-[28px] transform-gpu"
+                  >
+                    <div className="w-14 h-14 rounded-full bg-[#f9dedc] dark:bg-rose-500/20 text-rose-600 dark:text-rose-400 flex items-center justify-center mx-auto mb-4">
+                      <Trash2 size={24} />
+                    </div>
+                    <h3 className="text-lg font-black text-slate-900 dark:text-white mb-1.5">
+                      Clear Activity Logs?
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mb-6 leading-relaxed">
+                      All audit history will be permanently removed.
+                    </p>
+                    <div className="flex gap-2.5">
+                      <button
+                        onClick={() => setShowClearLogsConfirm(false)}
+                        className="flex-1 py-3 bg-[#ece6f0] hover:bg-[#e2dce7] dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold rounded-full text-xs transition-all active:scale-95 cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        onClick={handleClearAllLogs}
+                        className="flex-1 py-3 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-full text-xs shadow-md shadow-rose-600/25 transition-all active:scale-95 flex items-center justify-center gap-2 cursor-pointer"
+                        disabled={clearingLogs}
+                      >
+                        {clearingLogs ? (
+                          <M3CircularProgress size={16} strokeWidth={4} />
+                        ) : (
+                          "Clear Logs"
+                        )}
+                      </button>
+                    </div>
+                  </motion.div>
+                </div>
+              )}
+            </AnimatePresence>,
+            document.body
+          )}
           <style>{"#bottom-nav-container { display: none !important; } #app-scroll-container { padding-bottom: calc(2.25rem + env(safe-area-inset-bottom)) !important; }"}</style>
         </motion.div>
       );
@@ -5997,30 +6026,31 @@ export function Admin() {
                 {filteredAccounts.map((acc, idx) => {
                   const isBlocked = Boolean(!acc.isAdmin && acc.isBlocked);
                   const isLocked = !acc.isAdmin && !isBlocked && acc.failedCount >= 3;
-                  const isSelfOrOwner =
+                  const isCurrentUser =
                     acc.uid === user?.uid ||
-                    Boolean(user?.uid && acc.allUids?.includes(user.uid)) ||
+                    Boolean(user?.uid && acc.allUids?.includes(user.uid));
+                  const isSelfOrOwner =
+                    isCurrentUser ||
                     String(acc.email || "").trim().toLowerCase() === "suman.das.199972@gmail.com";
                   const isOnline =
                     !isBlocked &&
-                    (acc.uid === user?.uid ||
+                    (isCurrentUser ||
                       (acc.isOnline === true &&
                         Date.now() - (Number(acc.lastActive) || 0) <= 60000));
                   return (
                     <motion.div
                       key={acc.uid || acc.email || `acc_${idx}`}
-                      initial={{ opacity: 0, y: 16, scale: 0.965 }}
+                      initial={{ opacity: 0, y: 12, scale: 0.975 }}
                       animate={{ opacity: 1, y: 0, scale: 1 }}
-                      whileHover={{ y: -2 }}
                       whileTap={{ scale: 0.985 }}
                       transition={{
                         type: "spring",
-                        stiffness: 440,
-                        damping: 30,
+                        stiffness: 460,
+                        damping: 32,
                         mass: 0.65,
-                        delay: Math.min(idx * 0.035, 0.22),
+                        delay: Math.min(idx * 0.025, 0.16),
                       }}
-                      className={`p-4 sm:p-5 bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 rounded-[28px] flex flex-col gap-3.5 overflow-hidden border shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none transform-gpu ${
+                      className={`p-4 sm:p-5 bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 rounded-[28px] flex flex-col gap-3.5 overflow-hidden border shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none ${
                         isBlocked
                           ? "border-rose-500/35 dark:border-rose-500/30"
                           : "border-slate-200/80 dark:border-white/[0.08]"
@@ -6044,7 +6074,7 @@ export function Admin() {
                                   key={`${acc.uid}_${acc.customPhotoURL.length}_${acc.customPhotoURL.slice(-40)}`}
                                   src={acc.customPhotoURL}
                                   alt={acc.displayName}
-                                  className="w-full h-full object-cover absolute inset-0 z-10 transition-opacity duration-200"
+                                  className="w-full h-full object-cover absolute inset-0 z-10 rounded-full"
                                   referrerPolicy="no-referrer"
                                   decoding="async"
                                   onLoad={(e) => {
@@ -6094,7 +6124,7 @@ export function Admin() {
                               <h3 className="font-bold text-slate-900 dark:text-slate-100 truncate text-[15px]">
                                 {acc.displayName}
                               </h3>
-                              {acc.uid === user?.uid && (
+                              {isCurrentUser && (
                                 <span className="px-2 py-0.5 rounded-full bg-[#e8def8] dark:bg-indigo-950/60 text-[9px] font-black tracking-widest text-indigo-700 dark:text-indigo-300 border border-indigo-200/60 dark:border-indigo-800/50">
                                   YOU
                                 </span>
@@ -6106,14 +6136,11 @@ export function Admin() {
 
                             {/* Heartbeat & Status badges */}
                             <div className="mt-1.5 flex items-center gap-2 flex-wrap">
-                              <span className="relative flex h-2 w-2">
+                              <span className="relative flex h-2 w-2 shrink-0">
                                 {isBlocked ? (
                                   <span className="relative inline-flex rounded-full h-2 w-2 bg-rose-500" />
                                 ) : isOnline ? (
-                                  <>
-                                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                                    <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
-                                  </>
+                                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.65)]" />
                                 ) : (
                                   <span className="relative inline-flex rounded-full h-2 w-2 bg-slate-400 dark:bg-slate-500" />
                                 )}
@@ -6149,6 +6176,8 @@ export function Admin() {
                           onClick={() => {
                             if (!isRealAdmin) return;
                             triggerHaptic("light");
+                            setUploadError("");
+                            setUploading(false);
                             setEditingAccount(acc);
                             setEditName(acc.displayName);
                             setEditPhoto(acc.customPhotoURL);
@@ -6236,98 +6265,109 @@ export function Admin() {
             )}
           </div>
 
-          {/* Delete User Account Confirmation Modal */}
-          <AnimatePresence>
-            {accountToDelete && (
-              <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-                <motion.div
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.14 }}
-                  onClick={() => !isDeletingAccount && setAccountToDelete(null)}
-                  className="absolute inset-0 bg-slate-950/65"
-                />
-                <motion.div
-                  initial={{ scale: 0.94, opacity: 0, y: 8 }}
-                  animate={{ scale: 1, opacity: 1, y: 0 }}
-                  exit={{ scale: 0.94, opacity: 0, y: 8 }}
-                  transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-                  className="glass-panel relative z-10 p-6 max-w-sm w-full text-center rounded-[28px] border border-slate-200/80 dark:border-slate-700/60 shadow-2xl"
-                >
-                  <div className="w-14 h-14 rounded-full bg-[#f9dedc] dark:bg-rose-500/20 text-rose-600 dark:text-rose-400 flex items-center justify-center mx-auto mb-4">
-                    <Trash2 size={24} />
+          {/* Portaled Delete & Edit User Account Modals */}
+          {createPortal(
+            <>
+              <AnimatePresence>
+                {accountToDelete && (
+                  <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
+                    <motion.div
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      exit={{ opacity: 0 }}
+                      transition={{ duration: 0.16 }}
+                      onClick={() => !isDeletingAccount && setAccountToDelete(null)}
+                      className="absolute inset-0 bg-slate-950/65 backdrop-blur-md"
+                    />
+                    <motion.div
+                      initial={{ scale: 0.94, opacity: 0, y: 10 }}
+                      animate={{ scale: 1, opacity: 1, y: 0 }}
+                      exit={{ scale: 0.94, opacity: 0, y: 10 }}
+                      transition={{ type: "spring", stiffness: 460, damping: 30, mass: 0.68 }}
+                      className="glass-panel relative z-10 p-6 max-w-sm w-full text-center rounded-[28px] border border-slate-200/80 dark:border-slate-700/60 shadow-2xl transform-gpu"
+                    >
+                      <div className="w-14 h-14 rounded-full bg-[#f9dedc] dark:bg-rose-500/20 text-rose-600 dark:text-rose-400 flex items-center justify-center mx-auto mb-4">
+                        <Trash2 size={24} />
+                      </div>
+                      <h3 className="text-lg font-black text-slate-900 dark:text-white mb-1.5">
+                        Delete User Account?
+                      </h3>
+                      <p className="text-xs font-bold text-slate-700 dark:text-slate-200 truncate px-2">
+                        {accountToDelete.displayName} ({accountToDelete.email})
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-2 mb-6 leading-relaxed">
+                        This account will be permanently deleted from the database. They will be signed out immediately, and can sign in again later if they want to create a brand-new account.
+                      </p>
+                      <div className="flex gap-2.5">
+                        <button
+                          type="button"
+                          disabled={isDeletingAccount}
+                          onClick={() => setAccountToDelete(null)}
+                          className="flex-1 py-3 bg-[#ece6f0] hover:bg-[#e2dce7] dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold rounded-full text-xs transition-all active:scale-95 cursor-pointer disabled:opacity-50"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isDeletingAccount}
+                          onClick={handleDeleteUserAccount}
+                          className="flex-1 py-3 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-full text-xs shadow-md shadow-rose-600/25 transition-all active:scale-95 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                        >
+                          {isDeletingAccount ? (
+                            <M3CircularProgress size={16} strokeWidth={4} />
+                          ) : (
+                            <>
+                              <Trash2 size={14} />
+                              <span>Delete Account</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </motion.div>
                   </div>
-                  <h3 className="text-lg font-black text-slate-900 dark:text-white mb-1.5">
-                    Delete User Account?
-                  </h3>
-                  <p className="text-xs font-bold text-slate-700 dark:text-slate-200 truncate px-2">
-                    {accountToDelete.displayName} ({accountToDelete.email})
-                  </p>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-2 mb-6 leading-relaxed">
-                    This account will be permanently deleted from the database. They will be signed out immediately, and can sign in again later if they want to create a brand-new account.
-                  </p>
-                  <div className="flex gap-2.5">
-                    <button
-                      type="button"
-                      disabled={isDeletingAccount}
-                      onClick={() => setAccountToDelete(null)}
-                      className="flex-1 py-3 bg-[#ece6f0] hover:bg-[#e2dce7] dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold rounded-full text-xs transition-all active:scale-95 cursor-pointer disabled:opacity-50"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isDeletingAccount}
-                      onClick={handleDeleteUserAccount}
-                      className="flex-1 py-3 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-full text-xs shadow-md shadow-rose-600/25 transition-all active:scale-95 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-                    >
-                      {isDeletingAccount ? (
-                        <M3CircularProgress size={16} strokeWidth={4} />
-                      ) : (
-                        <>
-                          <Trash2 size={14} />
-                          <span>Delete Account</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </motion.div>
-              </div>
-            )}
-          </AnimatePresence>
+                )}
+              </AnimatePresence>
 
-          {/* Edit Account Modal with compact, non-scrolling layout */}
-          <AnimatePresence>
-            {editingAccount && (() => {
-              const hasAccountEditChanges =
-                editName.trim().length > 0 &&
-                (editName.trim() !== (editingAccount.displayName || "").trim() ||
-                  (editPhoto || "").trim() !== (editingAccount.customPhotoURL || "").trim() ||
-                  Boolean(editIsAdmin) !== Boolean(editingAccount.isAdmin));
+              {/* Edit Account Modal with compact, non-scrolling layout */}
+              <AnimatePresence>
+                {editingAccount && (() => {
+                  const hasAccountEditChanges =
+                    editName.trim().length > 0 &&
+                    (editName.trim() !== (editingAccount.displayName || "").trim() ||
+                      (editPhoto || "").trim() !== (editingAccount.customPhotoURL || "").trim() ||
+                      Boolean(editIsAdmin) !== Boolean(editingAccount.isAdmin));
 
-              return (
-                <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-                  <motion.div
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0 }}
-                    onClick={() => setEditingAccount(null)}
-                    className="absolute inset-0 bg-slate-950/60 backdrop-blur-md"
-                  />
-                  <motion.div
-                    initial={{ scale: 0.95, y: 15, opacity: 0 }}
-                    animate={{ scale: 1, y: 0, opacity: 1 }}
-                    exit={{ scale: 0.95, y: 15, opacity: 0 }}
-                    transition={{ type: "spring", damping: 25, stiffness: 350, mass: 0.8 }}
-                    className="glass-panel w-full max-w-sm p-5 relative z-10 rounded-[2rem] border border-slate-200/80 dark:border-slate-700/60 shadow-2xl overflow-hidden"
-                  >
-                    <button
-                      onClick={() => setEditingAccount(null)}
-                      className="absolute top-3.5 right-3.5 w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700 transition-all outline-none"
-                    >
-                      <X size={15} />
-                    </button>
+                  return (
+                    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
+                      <motion.div
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        exit={{ opacity: 0 }}
+                        transition={{ duration: 0.18 }}
+                        onClick={() => {
+                          if (isProcessing || uploading) return;
+                          setUploadError("");
+                          setEditingAccount(null);
+                        }}
+                        className="absolute inset-0 bg-slate-950/65 backdrop-blur-md"
+                      />
+                      <motion.div
+                        initial={{ scale: 0.94, y: 14, opacity: 0 }}
+                        animate={{ scale: 1, y: 0, opacity: 1 }}
+                        exit={{ scale: 0.95, y: 10, opacity: 0 }}
+                        transition={{ type: "spring", damping: 30, stiffness: 460, mass: 0.68 }}
+                        className="glass-panel w-full max-w-sm p-5 relative z-10 rounded-[2rem] border border-slate-200/80 dark:border-slate-700/60 shadow-2xl overflow-hidden transform-gpu"
+                      >
+                        <button
+                          onClick={() => {
+                            if (isProcessing || uploading) return;
+                            setUploadError("");
+                            setEditingAccount(null);
+                          }}
+                          className="absolute top-3.5 right-3.5 w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700 transition-all outline-none cursor-pointer"
+                        >
+                          <X size={15} />
+                        </button>
 
                     <div className="text-center mb-3.5">
                       {/* Active photo view with upload triggers and haptic feedback */}
@@ -6539,7 +6579,7 @@ export function Admin() {
                                 {editingAccount.isBlocked ? (
                                   <button
                                     type="button"
-                                    disabled={!isRealAdmin}
+                                    disabled={!isRealAdmin || isProcessing}
                                     onClick={() => handleToggleBlockAccount(editingAccount)}
                                     className="py-2.5 px-2.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 dark:bg-emerald-950/40 dark:hover:bg-emerald-900/50 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 font-extrabold text-[11px] sm:text-xs flex items-center justify-center gap-1.5 whitespace-nowrap active:scale-95 transition-all cursor-pointer disabled:opacity-35 disabled:pointer-events-none"
                                   >
@@ -6549,7 +6589,7 @@ export function Admin() {
                                 ) : (
                                   <button
                                     type="button"
-                                    disabled={!isRealAdmin || Boolean(editingAccount.isAdmin) || editIsAdmin}
+                                    disabled={!isRealAdmin || isProcessing || Boolean(editingAccount.isAdmin) || editIsAdmin}
                                     onClick={() => handleToggleBlockAccount(editingAccount)}
                                     className="py-2.5 px-2.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 dark:bg-amber-950/30 dark:hover:bg-amber-900/40 text-amber-600 dark:text-amber-400 border border-amber-500/25 font-extrabold text-[11px] sm:text-xs flex items-center justify-center gap-1.5 whitespace-nowrap active:scale-95 transition-all cursor-pointer disabled:opacity-35 disabled:pointer-events-none"
                                   >
@@ -6560,10 +6600,11 @@ export function Admin() {
 
                                 <button
                                   type="button"
-                                  disabled={!isRealAdmin || Boolean(editingAccount.isAdmin) || editIsAdmin}
+                                  disabled={!isRealAdmin || isProcessing || Boolean(editingAccount.isAdmin) || editIsAdmin}
                                   onClick={() => {
                                     triggerHaptic("medium");
                                     const target = editingAccount;
+                                    setUploadError("");
                                     setEditingAccount(null);
                                     setAccountToDelete(target);
                                   }}
@@ -6580,12 +6621,18 @@ export function Admin() {
 
                     <div className="grid grid-cols-2 gap-3">
                       <button
-                        onClick={() => setEditingAccount(null)}
-                        className="py-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-extrabold rounded-xl text-xs active:scale-95 transition-all cursor-pointer"
+                        type="button"
+                        disabled={isProcessing || uploading}
+                        onClick={() => {
+                          setUploadError("");
+                          setEditingAccount(null);
+                        }}
+                        className="py-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-extrabold rounded-xl text-xs active:scale-95 transition-all cursor-pointer disabled:opacity-50"
                       >
                         Cancel
                       </button>
                       <button
+                        type="button"
                         disabled={!hasAccountEditChanges || isProcessing || uploading}
                         onClick={handleSaveAccount}
                         className="py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 dark:disabled:bg-slate-800 disabled:text-slate-400 dark:disabled:text-slate-600 text-white font-extrabold rounded-xl text-xs shadow-md shadow-indigo-600/10 disabled:shadow-none active:scale-95 transition-all cursor-pointer disabled:cursor-not-allowed"
@@ -6598,6 +6645,9 @@ export function Admin() {
               );
             })()}
           </AnimatePresence>
+            </>,
+            document.body
+          )}
           <style>{"#bottom-nav-container { display: none !important; } #app-scroll-container { padding-bottom: calc(2.25rem + env(safe-area-inset-bottom)) !important; }"}</style>
         </motion.div>
       );
@@ -6919,28 +6969,32 @@ export function Admin() {
                     hasDraft &&
                     inputVal.trim() !== "" &&
                     !isNaN(numericDraft) &&
-                    numericDraft !== defaultInputCost;
+                    numericDraft >= 0 &&
+                    Math.abs(numericDraft - defaultInputCost) > 1e-6;
                   const isJustSaved = justSavedCostProductId === p.id;
+                  const sellNum = Math.max(0, Number(p.price) || 0);
+                  const activeMargin = sellNum - fifo.activeUnitCost;
+                  const nextPreviewCost = isModified ? numericDraft : fifo.nextUnitCost;
+                  const nextMargin = sellNum - nextPreviewCost;
 
                   return (
                     <motion.div
                       key={pid}
-                      initial={{ opacity: 0, y: 16, scale: 0.965 }}
+                      initial={{ opacity: 0, y: 12, scale: 0.975 }}
                       animate={{ opacity: 1, y: 0, scale: 1 }}
-                      whileHover={{ y: -2 }}
-                      whileTap={{ scale: 0.985 }}
+                      whileTap={{ scale: 0.988 }}
                       transition={{
                         type: "spring",
-                        stiffness: 440,
-                        damping: 30,
+                        stiffness: 460,
+                        damping: 32,
                         mass: 0.65,
-                        delay: Math.min(idx * 0.03, 0.22),
+                        delay: Math.min(idx * 0.025, 0.16),
                       }}
-                      className="bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 p-4 rounded-[24px] flex flex-col gap-3.5 border border-slate-200/80 dark:border-white/[0.08] shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none transform-gpu"
+                      className="bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 p-4 rounded-[24px] flex flex-col gap-3 border border-slate-200/80 dark:border-white/[0.08] shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none"
                     >
-                      {/* Top Section: Thumbnail + Full-Width Name, MRP/Stock & Profit Pill (never truncates stock count) */}
-                      <div className="flex items-start gap-3">
-                        <div className="w-12 h-12 rounded-2xl overflow-hidden shrink-0 bg-slate-100 dark:bg-slate-800 border border-slate-200/60 dark:border-slate-700/60 mt-0.5">
+                      {/* Top Section: Thumbnail + Name & MRP/Stock */}
+                      <div className="flex items-center gap-3">
+                        <div className="w-12 h-12 rounded-2xl overflow-hidden shrink-0 bg-slate-100 dark:bg-slate-800 border border-slate-200/60 dark:border-slate-700/60">
                           {imgUrl ? (
                             <img
                               src={imgUrl}
@@ -6971,82 +7025,112 @@ export function Admin() {
                             <span className="text-slate-300 dark:text-slate-600">•</span>
                             <span>{p.stock} in stock</span>
                           </div>
-                          <div className="mt-2 flex items-center flex-wrap gap-1.5">
-                            {previewCost > 0 ? (
+                        </div>
+                      </div>
+
+                      {/* Unified Cost & Profit Strip (Single source of truth — never duplicates profit twice) */}
+                      {fifo.hasLockedLegacyStock ? (
+                        <div className="rounded-2xl bg-slate-50/90 dark:bg-[#131722] border border-indigo-500/25 dark:border-indigo-400/20 grid grid-cols-2 divide-x divide-slate-200/80 dark:divide-white/[0.07] overflow-hidden">
+                          <div className="px-3.5 py-2.5 min-w-0 flex flex-col justify-between gap-1.5 bg-indigo-500/[0.04] dark:bg-indigo-500/[0.07]">
+                            <div className="flex items-center justify-between gap-1.5">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="w-2 h-2 rounded-full bg-indigo-500 dark:bg-indigo-400 shrink-0 shadow-[0_0_6px_rgba(99,102,241,0.6)]" />
+                                <span className="text-[10px] font-extrabold uppercase tracking-wider text-indigo-600 dark:text-indigo-300 truncate">
+                                  Active Batch
+                                </span>
+                              </div>
+                              <span className="px-1.5 py-0.5 rounded-md bg-indigo-500/10 dark:bg-indigo-500/20 text-[9.5px] font-mono font-bold text-indigo-600 dark:text-indigo-300 shrink-0">
+                                {fifo.lockedLegacyUnits} left
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-1.5 flex-wrap font-mono tabular-nums">
+                              <span className="text-xs font-black text-slate-900 dark:text-white">
+                                Buy ₹{formatPrice(fifo.activeUnitCost)}/u
+                              </span>
                               <span
-                                className={`inline-flex items-center px-2.5 py-0.5 rounded-lg text-[11px] font-mono tabular-nums font-extrabold border ${
-                                  unitProfit > 0
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold border ${
+                                  activeMargin > 0
                                     ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20"
-                                    : unitProfit < 0
+                                    : activeMargin < 0
                                     ? "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20"
                                     : "bg-slate-500/10 text-slate-600 dark:text-slate-300 border-slate-500/20"
                                 }`}
                               >
-                                {unitProfit > 0
-                                  ? `+₹${formatPrice(unitProfit)}/u profit`
-                                  : unitProfit < 0
-                                  ? `-₹${formatPrice(Math.abs(unitProfit))}/u loss`
-                                  : `₹0/u profit`}
+                                {activeMargin >= 0
+                                  ? `+₹${formatPrice(activeMargin)}/u`
+                                  : `-₹${formatPrice(Math.abs(activeMargin))}/u`}
                               </span>
-                            ) : (
-                              <span className="inline-flex items-center px-2.5 py-0.5 rounded-lg text-[11px] font-bold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
-                                No buy price (₹0 profit)
+                            </div>
+                          </div>
+
+                          <div className="px-3.5 py-2.5 min-w-0 flex flex-col justify-between gap-1.5">
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 truncate">
+                                Next Restock
                               </span>
-                            )}
+                              <span className="text-[9.5px] font-semibold text-slate-400 dark:text-slate-500 shrink-0">
+                                Queued
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-1.5 flex-wrap font-mono tabular-nums">
+                              <span className="text-xs font-black text-slate-800 dark:text-slate-200">
+                                Buy ₹{formatPrice(nextPreviewCost)}/u
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold border ${
+                                  nextMargin > 0
+                                    ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20"
+                                    : nextMargin < 0
+                                    ? "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20"
+                                    : "bg-slate-500/10 text-slate-600 dark:text-slate-300 border-slate-500/20"
+                                }`}
+                              >
+                                {nextMargin >= 0
+                                  ? `+₹${formatPrice(nextMargin)}/u`
+                                  : `-₹${formatPrice(Math.abs(nextMargin))}/u`}
+                              </span>
+                            </div>
                           </div>
                         </div>
-                      </div>
-
-                      {/* FIFO Stock-Locked Queue Strip (Active stock vs Next restock cost) */}
-                      {fifo.hasLockedLegacyStock && (() => {
-                        const sellNum = Math.max(0, Number(p.price) || 0);
-                        const activeMargin = sellNum - fifo.activeUnitCost;
-                        const nextMargin = sellNum - fifo.nextUnitCost;
-                        return (
-                          <div className="rounded-xl bg-slate-50/90 dark:bg-indigo-950/30 border border-indigo-500/20 grid grid-cols-2 divide-x divide-indigo-500/15 overflow-hidden">
-                            <div className="px-3 py-2 min-w-0">
-                              <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-300">
-                                <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 shrink-0" />
-                                <span className="truncate">Active • {fifo.lockedLegacyUnits} left</span>
-                              </div>
-                              <div className="mt-1 flex items-baseline gap-1.5 flex-wrap font-mono tabular-nums">
-                                <span className="text-xs font-extrabold text-slate-900 dark:text-white">
-                                  ₹{formatPrice(fifo.activeUnitCost)}/u
-                                </span>
-                                <span
-                                  className={`text-[10px] font-bold ${
-                                    activeMargin >= 0
-                                      ? "text-emerald-600 dark:text-emerald-400"
-                                      : "text-rose-600 dark:text-rose-400"
-                                  }`}
-                                >
-                                  ({activeMargin >= 0 ? `+₹${formatPrice(activeMargin)}` : `-₹${formatPrice(Math.abs(activeMargin))}`}/u)
-                                </span>
-                              </div>
-                            </div>
-
-                            <div className="px-3 py-2 min-w-0">
-                              <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-400">
-                                <span className="truncate">Next Restock</span>
-                              </div>
-                              <div className="mt-1 flex items-baseline gap-1.5 flex-wrap font-mono tabular-nums">
-                                <span className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
-                                  ₹{formatPrice(fifo.nextUnitCost)}/u
-                                </span>
-                                <span
-                                  className={`text-[10px] font-bold ${
-                                    nextMargin >= 0
-                                      ? "text-emerald-600 dark:text-emerald-400"
-                                      : "text-rose-600 dark:text-rose-400"
-                                  }`}
-                                >
-                                  ({nextMargin >= 0 ? `+₹${formatPrice(nextMargin)}` : `-₹${formatPrice(Math.abs(nextMargin))}`}/u)
-                                </span>
-                              </div>
-                            </div>
+                      ) : (
+                        <div className="rounded-2xl px-3.5 py-2.5 bg-slate-50/90 dark:bg-[#131722] border border-slate-200/80 dark:border-white/[0.07] flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                previewCost > 0
+                                  ? "bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.55)]"
+                                  : "bg-amber-500"
+                              }`}
+                            />
+                            <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 truncate">
+                              {previewCost > 0
+                                ? `Active Buy Cost: ₹${formatPrice(previewCost)}/u`
+                                : "Buy price not configured"}
+                            </span>
                           </div>
-                        );
-                      })()}
+                          {previewCost > 0 ? (
+                            <span
+                              className={`inline-flex items-center px-2.5 py-0.5 rounded-lg text-[11px] font-mono tabular-nums font-extrabold border shrink-0 ${
+                                unitProfit > 0
+                                  ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20"
+                                  : unitProfit < 0
+                                  ? "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20"
+                                  : "bg-slate-500/10 text-slate-600 dark:text-slate-300 border-slate-500/20"
+                              }`}
+                            >
+                              {unitProfit > 0
+                                ? `+₹${formatPrice(unitProfit)}/u profit`
+                                : unitProfit < 0
+                                ? `-₹${formatPrice(Math.abs(unitProfit))}/u loss`
+                                : `₹0/u profit`}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-lg text-[10.5px] font-bold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 shrink-0">
+                              ₹0 profit until set
+                            </span>
+                          )}
+                        </div>
+                      )}
 
                       {/* Bottom Row: Permanent Buy Price Input + Save / Update Button */}
                       <div className="flex items-center gap-2.5 pt-2.5 border-t border-slate-200/60 dark:border-white/[0.06]">
@@ -7067,7 +7151,7 @@ export function Admin() {
                               }))
                             }
                             onKeyDown={(e) => {
-                              if (e.key === "Enter" && inputVal.trim() !== "") {
+                              if (e.key === "Enter" && isModified) {
                                 e.currentTarget.blur();
                                 handleSaveProductBuyPrice(p, inputVal);
                               }
@@ -7080,15 +7164,16 @@ export function Admin() {
                           type="button"
                           disabled={
                             savingCostProductId === p.id ||
-                            inputVal.trim() === ""
+                            inputVal.trim() === "" ||
+                            !isModified
                           }
                           onClick={() => handleSaveProductBuyPrice(p, inputVal)}
-                          className={`h-11 px-4 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shrink-0 transition-all active:scale-95 cursor-pointer disabled:cursor-default ${
+                          className={`h-11 px-4 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shrink-0 transition-all active:scale-95 cursor-pointer disabled:cursor-not-allowed ${
                             isJustSaved
                               ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25"
-                              : p.savedCost > 0 && !isModified
-                              ? "bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25"
-                              : "bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white shadow-sm shadow-indigo-600/20"
+                              : isModified
+                              ? "bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm shadow-indigo-600/20"
+                              : "bg-slate-100 dark:bg-slate-800/80 text-slate-400 dark:text-slate-500 border border-slate-200/70 dark:border-white/[0.06] opacity-75"
                           }`}
                         >
                           {savingCostProductId === p.id ? (
@@ -7617,264 +7702,339 @@ export function Admin() {
             </div>
           )}
 
-          {showBroadcastModal && (
-            <motion.div
-              key="admin-broadcast-modal"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1, transition: { duration: 0.22, ease: [0.22, 1, 0.36, 1] } }}
-              exit={{ opacity: 0, transition: { duration: 0.16, ease: [0.4, 0, 1, 1] } }}
-              onClick={() => !sendingBroadcast && setShowBroadcastModal(false)}
-              className="fixed inset-0 z-[100] flex items-center justify-center p-3.5 sm:p-6 bg-slate-950/75 backdrop-blur-md"
-            >
+          {showBroadcastModal && (() => {
+            const activeAccounts = accounts.filter((a) => !a.isBlocked);
+            const totalCount = activeAccounts.length;
+            const adminCount = activeAccounts.filter((a) => a.isAdmin).length;
+            const staffCount = Math.max(0, totalCount - adminCount);
+            const activeTargetMeta =
+              broadcastTarget === "admins"
+                ? { label: "Admins Only", count: adminCount, badge: "Admin role" }
+                : broadcastTarget === "users"
+                ? { label: "Staff Only", count: staffCount, badge: "Staff role" }
+                : { label: "All Accounts", count: totalCount, badge: "Everyone" };
+
+            return (
               <motion.div
-                initial={{ opacity: 0, y: 18, scale: 0.92 }}
-                animate={{
-                  opacity: 1,
-                  y: 0,
-                  scale: 1,
-                  transition: { type: "spring", stiffness: 480, damping: 32, mass: 0.68 },
-                }}
-                exit={{
-                  opacity: 0,
-                  y: 12,
-                  scale: 0.94,
-                  transition: { duration: 0.16, ease: [0.32, 0.72, 0, 1] },
-                }}
-                onClick={(e) => e.stopPropagation()}
-                className="w-full max-w-md bg-white dark:bg-[#0c1222] border border-slate-200/80 dark:border-slate-800/90 rounded-[28px] shadow-2xl flex flex-col overflow-hidden transform-gpu"
+                key="admin-broadcast-modal"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1, transition: { duration: 0.2, ease: [0.22, 1, 0.36, 1] } }}
+                exit={{ opacity: 0, transition: { duration: 0.15, ease: [0.4, 0, 1, 1] } }}
+                onClick={() => !sendingBroadcast && setShowBroadcastModal(false)}
+                className="fixed inset-0 z-[100] flex items-center justify-center p-3.5 sm:p-5 bg-slate-950/75 backdrop-blur-md"
               >
-                {/* Modal Header */}
-                <div className="px-4 py-3.5 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2.5 shrink-0 bg-white/95 dark:bg-[#0c1222]/95 backdrop-blur-xl">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <motion.div
-                      initial={{ scale: 0.8, rotate: -12 }}
-                      animate={{ scale: 1, rotate: 0 }}
-                      transition={{ type: "spring", stiffness: 500, damping: 22 }}
-                      className="w-9 h-9 bg-indigo-500/10 dark:bg-indigo-500/15 border border-indigo-500/25 rounded-xl flex items-center justify-center text-indigo-600 dark:text-indigo-400 shrink-0"
-                    >
-                      <Bell size={17} />
-                    </motion.div>
-                    <div className="min-w-0">
-                      <h3 className="text-[15px] font-extrabold text-slate-900 dark:text-white tracking-tight leading-tight">
-                        Send Notification
-                      </h3>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug truncate">
-                        Broadcast instant alert to other accounts
-                      </p>
-                    </div>
-                  </div>
-                  <motion.button
-                    type="button"
-                    whileHover={{ scale: 1.06, rotate: 90 }}
-                    whileTap={{ scale: 0.9 }}
-                    transition={{ type: "spring", stiffness: 500, damping: 24 }}
-                    onClick={() => setShowBroadcastModal(false)}
-                    disabled={sendingBroadcast}
-                    className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800/90 flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700 hover:text-slate-900 dark:hover:text-white border border-transparent dark:border-slate-700/60 transition-colors shrink-0 cursor-pointer"
-                  >
-                    <X size={15} />
-                  </motion.button>
-                </div>
-
-                <form
-                  onSubmit={handleSendBroadcastNotification}
-                  className="p-4 space-y-3.5 bg-slate-50/50 dark:bg-[#090d19]"
+                <motion.div
+                  initial={{ opacity: 0, y: 16, scale: 0.94 }}
+                  animate={{
+                    opacity: 1,
+                    y: 0,
+                    scale: 1,
+                    transition: { type: "spring", stiffness: 500, damping: 32, mass: 0.65 },
+                  }}
+                  exit={{
+                    opacity: 0,
+                    y: 10,
+                    scale: 0.95,
+                    transition: { duration: 0.15, ease: [0.32, 0.72, 0, 1] },
+                  }}
+                  onClick={(e) => e.stopPropagation()}
+                  className="w-full max-w-[420px] bg-white dark:bg-[#0d1323] border border-slate-200/90 dark:border-white/[0.09] rounded-[28px] shadow-[0_24px_64px_-12px_rgba(0,0,0,0.65)] flex flex-col overflow-hidden transform-gpu"
                 >
-                  {/* Target Audience Selector */}
-                  <div>
-                    <label className="block text-[10.5px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
-                      Target Audience
-                    </label>
-                    <div className="grid grid-cols-3 gap-2">
-                      {[
-                        {
-                          id: "all" as const,
-                          label: "Send to All",
-                          sub: "Every account",
-                          icon: Users,
-                        },
-                        {
-                          id: "admins" as const,
-                          label: "Only Admins",
-                          sub: "Admin role",
-                          icon: Shield,
-                        },
-                        {
-                          id: "users" as const,
-                          label: "Normal Users",
-                          sub: "Staff role",
-                          icon: User,
-                        },
-                      ].map((opt) => {
-                        const Icon = opt.icon;
-                        const active = broadcastTarget === opt.id;
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() => {
-                              triggerHaptic("light");
-                              setBroadcastTarget(opt.id);
-                            }}
-                            className={`p-2.5 rounded-2xl border text-left transition-all flex flex-col justify-between gap-2 min-w-0 cursor-pointer active:scale-[0.98] ${
-                              active
-                                ? "bg-indigo-600/10 dark:bg-indigo-500/15 border-indigo-500 dark:border-indigo-400/70 text-indigo-950 dark:text-white shadow-xs"
-                                : "bg-white dark:bg-slate-900/80 border-slate-200/80 dark:border-slate-800/90 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700"
-                            }`}
-                          >
-                            <div className="flex items-center justify-between w-full">
-                              <div
-                                className={`w-6.5 h-6.5 rounded-lg flex items-center justify-center ${
-                                  active
-                                    ? "bg-indigo-600 text-white shadow-xs shadow-indigo-600/30"
-                                    : "bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400"
-                                }`}
-                              >
-                                <Icon size={13} />
-                              </div>
-                              <span
-                                className={`w-2 h-2 rounded-full transition-transform ${
-                                  active
-                                    ? "bg-indigo-500 dark:bg-indigo-400 scale-100"
-                                    : "bg-slate-300 dark:bg-slate-700 scale-75 opacity-50"
-                                }`}
-                              />
-                            </div>
-                            <div className="min-w-0">
-                              <span className="block text-[11px] font-extrabold tracking-tight leading-snug whitespace-nowrap">
-                                {opt.label}
-                              </span>
-                              <span className="block text-[9.5px] text-slate-500 dark:text-slate-400 font-medium leading-tight mt-0.5 whitespace-nowrap">
-                                {opt.sub}
-                              </span>
-                            </div>
-                          </button>
-                        );
-                      })}
+                  {/* Top Header */}
+                  <div className="px-4 pt-4 pb-3.5 border-b border-slate-100 dark:border-white/[0.06] flex items-center justify-between gap-2.5 shrink-0 bg-gradient-to-b from-indigo-500/[0.05] to-transparent">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <motion.div
+                        initial={{ scale: 0.85, rotate: -10 }}
+                        animate={{ scale: 1, rotate: 0 }}
+                        transition={{ type: "spring", stiffness: 520, damping: 24 }}
+                        className="relative w-10 h-10 rounded-2xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white flex items-center justify-center shadow-md shadow-indigo-500/25 shrink-0"
+                      >
+                        <Bell size={18} className="stroke-[2.2]" />
+                        <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-white dark:ring-[#0d1323]" />
+                      </motion.div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <h3 className="text-[16px] font-black text-slate-900 dark:text-white tracking-tight leading-none">
+                            Send Notification
+                          </h3>
+                          {totalCount > 0 && (
+                            <span className="px-2 py-0.5 rounded-md bg-indigo-500/10 dark:bg-indigo-500/15 border border-indigo-500/20 text-[10px] font-extrabold text-indigo-600 dark:text-indigo-300 font-mono tabular-nums">
+                              {activeTargetMeta.count} {activeTargetMeta.count === 1 ? "acct" : "accts"}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mt-1 leading-none truncate">
+                          Instant real-time alert across connected devices
+                        </p>
+                      </div>
                     </div>
-                  </div>
-
-                  {/* Quick Templates — Full-width proportional row without truncation */}
-                  <div>
-                    <label className="block text-[10.5px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
-                      Quick Templates
-                    </label>
-                    <div className="flex items-center gap-1.5">
-                      {[
-                        {
-                          label: "Stock Update",
-                          title: "Stock Updated",
-                          msg: "New stock items have been updated. Please check inventory before billing.",
-                        },
-                        {
-                          label: "Shift Handover",
-                          title: "Shift Handover",
-                          msg: "Please verify all pending bills and cash counter totals before closing shift.",
-                        },
-                        {
-                          label: "Price Alert",
-                          title: "Price Change Alert",
-                          msg: "Product prices have been revised by Admin. Check updated rates in POS.",
-                        },
-                      ].map((preset) => {
-                        const isSelected = broadcastTitle === preset.title;
-                        return (
-                          <button
-                            key={preset.title}
-                            type="button"
-                            onClick={() => {
-                              triggerHaptic("light");
-                              if (isSelected) {
-                                setBroadcastTitle("");
-                                setBroadcastMessage("");
-                              } else {
-                                setBroadcastTitle(preset.title);
-                                setBroadcastMessage(preset.msg);
-                              }
-                            }}
-                            className={`flex-1 h-8.5 px-2 rounded-xl text-[10.5px] font-bold border transition-all whitespace-nowrap flex items-center justify-center gap-1 cursor-pointer active:scale-95 ${
-                              isSelected
-                                ? "bg-indigo-600/15 dark:bg-indigo-500/20 border-indigo-500/50 text-indigo-700 dark:text-indigo-200"
-                                : "bg-white dark:bg-slate-900/80 border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-indigo-400/50 hover:text-indigo-600 dark:hover:text-indigo-300"
-                            }`}
-                          >
-                            <span>{preset.label}</span>
-                            {isSelected && (
-                              <X size={11} className="shrink-0 opacity-80 hover:opacity-100" />
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Notification Title */}
-                  <div>
-                    <label className="block text-[10.5px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
-                      Title <span className="text-slate-400 dark:text-slate-500 font-normal normal-case">(Optional)</span>
-                    </label>
-                    <input
-                      type="text"
-                      value={broadcastTitle}
-                      onChange={(e) => setBroadcastTitle(e.target.value)}
-                      placeholder="e.g. Store Announcement"
-                      maxLength={60}
-                      className="w-full h-10 px-3.5 rounded-xl bg-white dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-800 text-xs sm:text-sm font-semibold text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500 transition-all"
-                    />
-                  </div>
-
-                  {/* Notification Message */}
-                  <div>
-                    <div className="flex items-center justify-between mb-1.5">
-                      <label className="block text-[10.5px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                        Message
-                      </label>
-                      <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500 tabular-nums">
-                        {broadcastMessage.length}/350
-                      </span>
-                    </div>
-                    <textarea
-                      rows={2}
-                      value={broadcastMessage}
-                      onChange={(e) => setBroadcastMessage(e.target.value)}
-                      placeholder="Write the message to send to other accounts..."
-                      required
-                      maxLength={350}
-                      className="w-full p-3 rounded-xl bg-white dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-800 text-xs sm:text-sm font-medium text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500 transition-all resize-none leading-relaxed"
-                    />
-                  </div>
-
-                  {/* Actions */}
-                  <div className="grid grid-cols-2 gap-2.5 pt-0.5">
-                    <button
+                    <motion.button
                       type="button"
+                      whileHover={{ scale: 1.06 }}
+                      whileTap={{ scale: 0.92 }}
                       onClick={() => setShowBroadcastModal(false)}
                       disabled={sendingBroadcast}
-                      className="h-10 rounded-xl bg-slate-100 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/70 text-slate-700 dark:text-slate-200 font-bold text-xs hover:bg-slate-200/80 dark:hover:bg-slate-700 transition-all active:scale-95 cursor-pointer"
+                      className="w-8 h-8 rounded-full bg-slate-100 dark:bg-white/[0.06] flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-white/[0.12] hover:text-slate-900 dark:hover:text-white transition-colors shrink-0 cursor-pointer"
                     >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={sendingBroadcast || !broadcastMessage.trim()}
-                      className="h-10 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-45 text-white font-bold text-xs shadow-md shadow-indigo-600/25 flex items-center justify-center gap-2 transition-all active:scale-95 cursor-pointer disabled:cursor-not-allowed"
-                    >
-                      <Send size={13} />
-                      <span>
-                        {sendingBroadcast
-                          ? "Sending..."
-                          : broadcastTarget === "admins"
-                          ? "Send to Admins"
-                          : broadcastTarget === "users"
-                          ? "Send to Users"
-                          : "Send to All"}
-                      </span>
-                    </button>
+                      <X size={15} />
+                    </motion.button>
                   </div>
-                </form>
+
+                  <form
+                    onSubmit={handleSendBroadcastNotification}
+                    className="p-4 space-y-3.5"
+                  >
+                    {/* Target Audience Selector */}
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5 px-0.5">
+                        <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-400 dark:text-slate-400">
+                          Target Audience
+                        </span>
+                        <span className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400">
+                          {activeTargetMeta.label} · {activeTargetMeta.badge}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2">
+                        {[
+                          {
+                            id: "all" as const,
+                            label: "All Users",
+                            sub: totalCount > 0 ? `${totalCount} accounts` : "Everyone",
+                            icon: Users,
+                          },
+                          {
+                            id: "admins" as const,
+                            label: "Admins",
+                            sub: totalCount > 0 ? `${adminCount} ${adminCount === 1 ? "admin" : "admins"}` : "Admin role",
+                            icon: Shield,
+                          },
+                          {
+                            id: "users" as const,
+                            label: "Staff Only",
+                            sub: totalCount > 0 ? `${staffCount} staff` : "Staff role",
+                            icon: User,
+                          },
+                        ].map((opt) => {
+                          const Icon = opt.icon;
+                          const active = broadcastTarget === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => {
+                                triggerHaptic("selection");
+                                setBroadcastTarget(opt.id);
+                              }}
+                              className={`relative p-2.5 rounded-2xl border text-left transition-all duration-150 flex flex-col gap-2 min-w-0 cursor-pointer active:scale-[0.97] overflow-hidden ${
+                                active
+                                  ? "bg-indigo-600/[0.12] dark:bg-indigo-500/[0.16] border-indigo-500 dark:border-indigo-400/80 text-slate-900 dark:text-white shadow-sm shadow-indigo-500/10"
+                                  : "bg-slate-50/80 dark:bg-[#131b2e]/80 border-slate-200/80 dark:border-white/[0.07] text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-white/[0.15]"
+                              }`}
+                            >
+                              <div className="flex items-center justify-between w-full">
+                                <div
+                                  className={`w-7 h-7 rounded-xl flex items-center justify-center transition-colors ${
+                                    active
+                                      ? "bg-indigo-600 dark:bg-indigo-500 text-white shadow-xs shadow-indigo-600/30"
+                                      : "bg-slate-200/70 dark:bg-white/[0.06] text-slate-500 dark:text-slate-400"
+                                  }`}
+                                >
+                                  <Icon size={13.5} className="stroke-[2.3]" />
+                                </div>
+                                <div
+                                  className={`w-4 h-4 rounded-full flex items-center justify-center transition-all ${
+                                    active
+                                      ? "bg-indigo-600 dark:bg-indigo-400 text-white dark:text-slate-950 scale-100"
+                                      : "border border-slate-300 dark:border-slate-700 scale-90 opacity-60"
+                                  }`}
+                                >
+                                  {active && <Check size={10} className="stroke-[3]" />}
+                                </div>
+                              </div>
+                              <div className="min-w-0">
+                                <span className="block text-[11.5px] font-extrabold tracking-tight leading-tight truncate">
+                                  {opt.label}
+                                </span>
+                                <span
+                                  className={`block text-[10px] font-semibold leading-tight mt-0.5 truncate ${
+                                    active
+                                      ? "text-indigo-600 dark:text-indigo-300"
+                                      : "text-slate-400 dark:text-slate-500"
+                                  }`}
+                                >
+                                  {opt.sub}
+                                </span>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Quick Templates */}
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5 px-0.5">
+                        <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-400 dark:text-slate-400">
+                          Quick Templates
+                        </span>
+                        {(broadcastTitle || broadcastMessage) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              triggerHaptic("light");
+                              setBroadcastTitle("");
+                              setBroadcastMessage("");
+                            }}
+                            className="text-[10px] font-bold text-slate-400 hover:text-rose-500 dark:hover:text-rose-400 transition-colors cursor-pointer"
+                          >
+                            Clear text
+                          </button>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {[
+                          {
+                            label: "Stock Update",
+                            title: "Stock Updated",
+                            msg: "New stock items have been updated. Please check inventory before billing.",
+                            icon: Package,
+                          },
+                          {
+                            label: "Shift Handover",
+                            title: "Shift Handover",
+                            msg: "Please verify all pending bills and cash counter totals before closing shift.",
+                            icon: Clock,
+                          },
+                          {
+                            label: "Price Alert",
+                            title: "Price Change Alert",
+                            msg: "Product prices have been revised by Admin. Check updated rates in POS.",
+                            icon: IndianRupee,
+                          },
+                        ].map((preset) => {
+                          const PresetIcon = preset.icon;
+                          const isSelected =
+                            broadcastTitle === preset.title && broadcastMessage === preset.msg;
+                          return (
+                            <button
+                              key={preset.title}
+                              type="button"
+                              onClick={() => {
+                                triggerHaptic("selection");
+                                if (isSelected) {
+                                  setBroadcastTitle("");
+                                  setBroadcastMessage("");
+                                } else {
+                                  setBroadcastTitle(preset.title);
+                                  setBroadcastMessage(preset.msg);
+                                }
+                              }}
+                              className={`h-8.5 px-2 rounded-xl text-[10.5px] font-extrabold border transition-all whitespace-nowrap flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 ${
+                                isSelected
+                                  ? "bg-indigo-600 text-white border-indigo-500 shadow-xs shadow-indigo-600/25"
+                                  : "bg-slate-50/80 dark:bg-[#131b2e]/80 border-slate-200/80 dark:border-white/[0.07] text-slate-600 dark:text-slate-300 hover:border-indigo-400/50 hover:text-indigo-600 dark:hover:text-indigo-300"
+                              }`}
+                            >
+                              <PresetIcon size={11.5} className="shrink-0 stroke-[2.3]" />
+                              <span className="truncate">{preset.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Unified Composer Card (Title + Message) */}
+                    <div className="rounded-2xl bg-slate-50/90 dark:bg-[#131b2e]/90 border border-slate-200/90 dark:border-white/[0.08] focus-within:border-indigo-500/80 dark:focus-within:border-indigo-400/70 focus-within:ring-2 focus-within:ring-indigo-500/15 transition-all overflow-hidden">
+                      {/* Title Input Row */}
+                      <div className="px-3.5 pt-2.5 pb-2 border-b border-slate-200/70 dark:border-white/[0.06] flex items-center justify-between gap-2">
+                        <div className="flex-1 min-w-0">
+                          <label className="block text-[9.5px] font-extrabold uppercase tracking-widest text-slate-400 dark:text-slate-400 mb-0.5">
+                            Headline <span className="font-semibold normal-case text-slate-400/80">(Optional)</span>
+                          </label>
+                          <input
+                            type="text"
+                            value={broadcastTitle}
+                            onChange={(e) => setBroadcastTitle(e.target.value)}
+                            placeholder="e.g. Store Announcement"
+                            maxLength={60}
+                            className="w-full bg-transparent text-xs sm:text-[13px] font-bold text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
+                          />
+                        </div>
+                        {broadcastTitle && (
+                          <button
+                            type="button"
+                            onClick={() => setBroadcastTitle("")}
+                            className="w-5 h-5 rounded-full bg-slate-200/70 dark:bg-white/[0.08] flex items-center justify-center text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-white shrink-0 cursor-pointer"
+                          >
+                            <X size={11} />
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Message Textarea Row */}
+                      <div className="px-3.5 pt-2.5 pb-2.5">
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="block text-[9.5px] font-extrabold uppercase tracking-widest text-slate-400 dark:text-slate-400">
+                            Alert Message
+                          </label>
+                          <span
+                            className={`text-[10px] font-mono font-bold tabular-nums ${
+                              broadcastMessage.length >= 320
+                                ? "text-amber-500"
+                                : "text-slate-400 dark:text-slate-500"
+                            }`}
+                          >
+                            {broadcastMessage.length}/350
+                          </span>
+                        </div>
+                        <textarea
+                          rows={3}
+                          value={broadcastMessage}
+                          onChange={(e) => setBroadcastMessage(e.target.value)}
+                          placeholder="Write the alert message that will pop up on recipient devices..."
+                          required
+                          maxLength={350}
+                          className="w-full bg-transparent text-xs sm:text-[13px] font-medium text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none resize-none leading-relaxed"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Action Footer */}
+                    <div className="grid grid-cols-2 gap-2.5 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setShowBroadcastModal(false)}
+                        disabled={sendingBroadcast}
+                        className="h-11 rounded-2xl bg-slate-100 dark:bg-white/[0.06] border border-slate-200/80 dark:border-white/[0.08] text-slate-700 dark:text-slate-200 font-extrabold text-xs hover:bg-slate-200/80 dark:hover:bg-white/[0.11] transition-all active:scale-[0.97] cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={sendingBroadcast || !broadcastMessage.trim()}
+                        className="h-11 rounded-2xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 disabled:from-indigo-600/40 disabled:to-violet-600/40 disabled:opacity-50 text-white font-extrabold text-xs shadow-lg shadow-indigo-600/25 disabled:shadow-none flex items-center justify-center gap-2 transition-all active:scale-[0.97] cursor-pointer disabled:cursor-not-allowed"
+                      >
+                        {sendingBroadcast ? (
+                          <M3CircularProgress size={15} strokeWidth={4} />
+                        ) : (
+                          <Send size={13.5} className="stroke-[2.4]" />
+                        )}
+                        <span>
+                          {sendingBroadcast
+                            ? "Broadcasting..."
+                            : broadcastTarget === "admins"
+                            ? "Send to Admins"
+                            : broadcastTarget === "users"
+                            ? "Send to Staff"
+                            : "Send to All"}
+                        </span>
+                      </button>
+                    </div>
+                  </form>
+                </motion.div>
               </motion.div>
-            </motion.div>
-          )}
+            );
+          })()}
 
           {showBackupModal && (
             <motion.div

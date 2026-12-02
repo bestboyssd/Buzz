@@ -8,7 +8,7 @@
  *   env.BUZZ_NOTIFICATION_HUB  — Cloudflare Durable Object (Authoritative real-time Notification Hub + WebSocket push)
  *
  * Cron Triggers:
- *   "30 19 * * *"              — 1:00 AM IST daily shift close: automated Firestore snapshot backup + Daily Store Digest
+ *   "30 18 * * *"              — 12:00 AM IST daily shift close: automated Firestore snapshot backup + Daily Store Digest
  *   "30 3 * * *"               — 9:00 AM IST daily morning reminders: Out-of-Stock / Low-Stock & Missing Buy-Cost alerts
  *
  * Endpoints:
@@ -1977,8 +1977,10 @@ function getIstDateIso(ms = Date.now()) {
 
 async function runNightlyBackupAndDigest(env, publishDigest = true) {
   const now = Date.now();
-  // Shift close runs at 1:00 AM IST; summarize the business day that just closed (2h earlier is still that IST date)
-  const businessDate = getIstDateIso(now - 2 * 60 * 60 * 1000);
+  // Shift closes at 12:00 AM IST midnight ("30 18 * * *"). When triggered during the 12:00 AM IST midnight hour,
+  // summarize the business day that just closed at 12:00 AM; when triggered manually during the day, summarize today.
+  const istHour = new Date(now + 5.5 * 60 * 60 * 1000).getUTCHours();
+  const businessDate = istHour === 0 ? getIstDateIso(now - 60 * 60 * 1000) : getIstDateIso(now);
   const [products, bills, otherCosts] = await Promise.all([
     fetchStoreCollectionWithFallback(env, "products", STORE_PRODUCTS_KV_KEY),
     fetchStoreCollectionWithFallback(env, "bills", STORE_BILLS_KV_KEY),

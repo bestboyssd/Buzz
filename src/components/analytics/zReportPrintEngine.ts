@@ -307,16 +307,6 @@ export function triggerIsolatedZReportPrint(zReportData: any): boolean {
       color: #444;
       margin-top: 1px;
     }
-    .sig-row {
-      margin-top: 14px;
-      padding-top: 16px;
-      border-top: 1px solid #000;
-      display: flex;
-      justify-content: space-between;
-      font-size: 9.5px;
-      font-weight: 700;
-      color: #222;
-    }
     .footer {
       text-align: center;
       font-size: 9.5px;
@@ -438,11 +428,6 @@ export function triggerIsolatedZReportPrint(zReportData: any): boolean {
         </div>`
       : ''
   }
-
-  <div class="sig-row">
-    <span>Cashier Sign: ________</span>
-    <span>Verified By: ________</span>
-  </div>
 
   <div class="footer">
     <div class="f-brand">SmartRooti POS</div>

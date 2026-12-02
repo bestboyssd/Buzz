@@ -132,7 +132,7 @@ export function OtherCosts() {
             return;
         }
 
-        // Parse date: if matches current business day (up to 1 AM), use current timestamp; otherwise local noon of selected date
+        // Parse date: if matches current business day (up to 12:00 AM midnight), use current timestamp; otherwise local noon of selected date
         const todayBizIso = getAppBusinessIsoDate();
         let parsedDate = Date.now();
         if (dateValue && dateValue !== todayBizIso) {

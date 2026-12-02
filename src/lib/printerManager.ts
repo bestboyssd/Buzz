@@ -284,6 +284,7 @@ export async function sendEscPosToConnectedPrinter(bill: Bill): Promise<boolean>
       '\x1B\x21\x00', // Reset text size
       '\x1B\x45\x00', // Bold OFF
       'OFFICIAL SALES RECEIPT\n',
+      'FSSAI Lic. No.: 22825119000308\n',
       '================================\n',
       '\x1B\x61\x00', // Left align
       `Receipt: #${shortId}   [${statusText}]\n`,
@@ -407,7 +408,7 @@ export async function sendEscPosZReportToConnectedPrinter(zReportData: any): Pro
       lines.push('--------------------------------\n');
     }
 
-    lines.push('\x1B\x61\x01', 'SmartRooti · Shift Closing\nVerified: ______________\n\n\n');
+    lines.push('\x1B\x61\x01', 'SmartRooti · Shift Closing\n\n\n');
 
     const payload = encoder.encode(lines.join(''));
     const chunkSize = 180;

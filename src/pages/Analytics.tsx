@@ -130,7 +130,7 @@ export function Analytics() {
   const [copiedShoppingList, setCopiedShoppingList] = useState(false);
   const [copiedAiAdvice, setCopiedAiAdvice] = useState(false);
 
-  // End-of-Day Shift Closing Summary (Z-Report) State (1:00 AM business day cutoff)
+  // End-of-Day Shift Closing Summary (Z-Report) State (12:00 AM business day cutoff)
   const [isZReportOpen, setIsZReportOpen] = useState(false);
   const [zReportDatePreset, setZReportDatePreset] = useState<'today' | 'yesterday' | 'custom'>('today');
   const [zReportCustomDate, setZReportCustomDate] = useState<string>(() => getAppBusinessIsoDate());
@@ -371,7 +371,7 @@ export function Analytics() {
 
     if (activeTab === '30days') {
       const data: ChartPoint[] = [];
-      // Until 1:00 AM, count as today across the app
+      // Until 12:00 AM midnight, count as today across the app
       const today = getAppBusinessDate();
       today.setHours(0, 0, 0, 0);
 
@@ -474,9 +474,8 @@ export function Analytics() {
 
   // ============================================================================
   // END-OF-DAY SHIFT CLOSING SUMMARY (Z-REPORT) ENGINE
-  // - App-wide "Today" stays active until 1:00 AM (since shop sometimes closes at 12:00 AM).
-  // - Bills use 12:00 AM midnight cutoff (since billing stops ~11:30 PM).
-  // - Shift expenses/outlays count up to 1:00 AM for that shift day.
+  // - App-wide "Today" closes at 12:00 AM midnight (before 12:00 AM = today, >= 12:00 AM = next day).
+  // - Both bills and shift expenses/outlays use the 12:00 AM midnight cutoff.
   // ============================================================================
   const zReportData = useMemo(() => {
     const todayBiz = getAppBusinessDate();
@@ -513,7 +512,7 @@ export function Analytics() {
       999
     ).getTime();
 
-    // App/Shift window for expenses: extends until 1:00 AM after midnight closing
+    // App/Shift window for expenses: 12:00 AM midnight cutoff
     const targetIsoDate = `${targetDay.getFullYear()}-${String(targetDay.getMonth() + 1).padStart(2, '0')}-${String(targetDay.getDate()).padStart(2, '0')}`;
 
     const dateLabel = targetDay.toLocaleDateString(undefined, {
@@ -645,7 +644,7 @@ export function Analytics() {
       const rawDate = c.createdAt || c.date || c.timestamp;
       if (rawDate) {
         const ts = typeof rawDate === 'number' ? rawDate : new Date(rawDate).getTime();
-        // Use 1:00 AM app business day cutoff for expenses/outlays
+        // Use 12:00 AM midnight business day cutoff for expenses/outlays
         if (!isNaN(ts) && getAppBusinessIsoDate(ts) === targetIsoDate) {
           const amt = Number(c.amount) || 0;
           dayOtherCosts += amt;
@@ -3166,7 +3165,7 @@ export function Analytics() {
                             No shop expenses on {zReportData.dateLabel}
                           </p>
                           <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-1">
-                            Any expense added in Other Costs (up to 1:00 AM) is subtracted here.
+                            Any expense added in Other Costs (up to 12:00 AM) is subtracted here.
                           </p>
                         </div>
                       ) : (

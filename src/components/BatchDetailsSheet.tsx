@@ -172,7 +172,7 @@ export function BatchDetailsSheet({
             exit={perf ? undefined : { opacity: 0 }}
             transition={perf ? { duration: 0 } : SHEET_BACKDROP_TRANSITION}
             onClick={onClose}
-            className="absolute inset-0 bg-slate-900/60 dark:bg-slate-950/78 transform-gpu will-change-[opacity]"
+            className="absolute inset-0 bg-slate-900/45 dark:bg-slate-950/70 backdrop-blur-md transform-gpu will-change-[opacity]"
           />
           <motion.div
             key="batch-sheet-panel"
@@ -429,12 +429,27 @@ export function BatchDetailsSheet({
                           ? "bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/25"
                           : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20";
 
+                    const batchBadgeCls =
+                      expStatus.hasExpiry && expStatus.tone === "red"
+                        ? "bg-rose-600 text-white"
+                        : expStatus.hasExpiry && expStatus.tone === "amber"
+                          ? "bg-amber-500 text-white"
+                          : idx === 0
+                            ? "bg-indigo-600 text-white"
+                            : idx % 2 === 1
+                              ? "bg-cyan-600 dark:bg-cyan-500 text-white"
+                              : "bg-emerald-600 dark:bg-emerald-500 text-white";
+
                     const progressFillCls =
                       expStatus.hasExpiry && expStatus.tone === "red"
                         ? "bg-gradient-to-r from-rose-500 to-red-500"
                         : expStatus.hasExpiry && expStatus.tone === "amber"
                           ? "bg-gradient-to-r from-amber-400 to-orange-500"
-                          : "bg-gradient-to-r from-indigo-500 to-violet-500";
+                          : idx === 0
+                            ? "bg-gradient-to-r from-indigo-500 to-violet-500"
+                            : idx % 2 === 1
+                              ? "bg-gradient-to-r from-cyan-500 to-sky-500"
+                              : "bg-gradient-to-r from-emerald-500 to-teal-500";
 
                     return (
                       <div
@@ -444,7 +459,9 @@ export function BatchDetailsSheet({
                         {/* Top Row: Batch Title + FEFO Tag + Status Pill */}
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-2 min-w-0">
-                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-lg bg-indigo-600 text-white text-xs font-bold tracking-tight shadow-xs">
+                            <span
+                              className={`inline-flex items-center px-2.5 py-0.5 rounded-lg text-xs font-bold tracking-tight shadow-xs ${batchBadgeCls}`}
+                            >
                               Batch {idx + 1}
                             </span>
                             {idx === 0 && (

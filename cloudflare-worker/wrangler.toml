@@ -18,7 +18,7 @@ tag = "v1-buzz-notification-hub"
 new_sqlite_classes = ["BuzzNotificationHub"]
 
 # Scheduled Server-Side Jobs:
-#   "30 19 * * *" -> 1:00 AM IST: Nightly Firestore backup + Daily Store Digest notification (Admins)
+#   "30 18 * * *" -> 12:00 AM IST: Nightly Firestore backup + Daily Store Digest notification (Admins)
 #   "30 3 * * *"  -> 9:00 AM IST: Daily Morning Stock Reminder (All) + Missing Buy-Cost Reminder (Real Admins)
 [triggers]
-crons = ["30 19 * * *", "30 3 * * *"]
+crons = ["30 18 * * *", "30 3 * * *"]

@@ -633,7 +633,7 @@ export function useOptimizedTransition(customTransition?: any) {
             duration: 0
         };
     }
-    return customTransition || { duration: 0.22, ease: [0.22, 1, 0.36, 1] as const };
+    return customTransition || { duration: 0.18, ease: [0.22, 1, 0.36, 1] as const };
 }
 
 export function useHardwareAcceleration() {
@@ -644,15 +644,14 @@ export function useHardwareAcceleration() {
 }
 
 /**
- * App-wide Business Day Cutoff (1:00 AM):
- * Because the shop sometimes closes at 12:00 AM midnight, timestamps between
- * 12:00 AM and 12:59:59 AM still count as "Today" (the shift that just ended).
+ * App-wide Business Day Cutoff (12:00 AM Midnight):
+ * Shift closes at 12:00 AM midnight. Timestamps before 12:00 AM count as the
+ * current day, and timestamps at or after 12:00 AM count as the next day.
  */
 export function getAppBusinessDate(input: Date | number | string = new Date()): Date {
     const raw = input instanceof Date ? input : new Date(input);
     const valid = isNaN(raw.getTime()) ? new Date() : raw;
-    // Shift back by 1 hour (3,600,000 ms) so 00:00–00:59 AM stays on the active shift day
-    return new Date(valid.getTime() - 60 * 60 * 1000);
+    return new Date(valid.getTime());
 }
 
 export function getAppBusinessIsoDate(input: Date | number | string = new Date()): string {

@@ -14,6 +14,7 @@ interface SwipeToDeleteItemProps {
   onDelete: () => void;
   onClick?: () => void;
   canDelete?: boolean;
+  confirmBeforeDelete?: boolean;
   onUnauthorizedDelete?: () => void;
   threshold?: number;
   className?: string;
@@ -25,6 +26,7 @@ export function SwipeToDeleteItem({
   onDelete,
   onClick,
   canDelete = true,
+  confirmBeforeDelete = false,
   onUnauthorizedDelete,
   threshold = 88,
   className = "",
@@ -85,6 +87,17 @@ export function SwipeToDeleteItem({
           damping: 34,
         });
         onUnauthorizedDelete?.();
+        return;
+      }
+
+      if (confirmBeforeDelete) {
+        triggerHaptic("heavy");
+        animate(x, 0, {
+          type: "spring",
+          stiffness: 560,
+          damping: 36,
+        });
+        onDelete();
         return;
       }
 

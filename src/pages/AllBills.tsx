@@ -30,11 +30,43 @@ export function AllBills() {
   
   const [search, setSearch] = useState('');
   const [selectedBill, setSelectedBill] = useState<Bill | null>(null);
+  const [confirmingDeleteBillId, setConfirmingDeleteBillId] = useState<string | null>(null);
   const [swipedDeletedIds, setSwipedDeletedIds] = useState<Set<string>>(() => new Set());
   const activeSelectedBill = useMemo(() => {
     if (!selectedBill) return null;
     return bills.find((b) => b.id === selectedBill.id) || selectedBill;
   }, [bills, selectedBill]);
+
+  const handleConfirmSwipeDelete = (bill: Bill) => {
+    if (!bill.id || !isRealAdmin) return;
+    const targetId = bill.id;
+    triggerHaptic('heavy');
+    setConfirmingDeleteBillId(null);
+    setSwipedDeletedIds((prev) => {
+      const next = new Set(prev);
+      next.add(targetId);
+      return next;
+    });
+    if (selectedBill?.id === targetId) {
+      setSelectedBill(null);
+    }
+    deleteBillAndRestoreStock(
+      targetId,
+      bill.items || [],
+      bill.linkedOtherCostId
+    ).catch((err) => {
+      console.error('Failed to delete swiped bill:', err);
+    });
+    if (user) {
+      logActivity(
+        'delete_bill',
+        `Swiped to delete bill #${targetId.slice(-5).toUpperCase()} (Total: ₹${formatPrice(bill.total)}). Restored stock.`,
+        user.uid,
+        user.displayName || 'Admin',
+        user.email || ''
+      ).catch(() => {});
+    }
+  };
 
   const filtered = useMemo(() => {
     const searchLower = search.trim().toLowerCase();
@@ -195,49 +227,28 @@ export function AllBills() {
                   >
                     {group.items.map((bill, idx) => {
                       const perfMode = isPerformanceModeEnabled();
+                      const isConfirmingThisBill = Boolean(bill.id && confirmingDeleteBillId === bill.id);
                       return (
                         <li key={bill.id || `bill_${group.key}_${idx}`} className="list-none">
                           <SwipeToDeleteItem
                             canDelete={Boolean(isRealAdmin && bill.id)}
+                            confirmBeforeDelete={true}
                             roundedClassName="rounded-[24px]"
                             onClick={() => {
+                              if (isConfirmingThisBill) return;
                               triggerHaptic('heavy');
                               setSelectedBill(bill);
                             }}
                             onDelete={() => {
                               if (!bill.id || !isRealAdmin) return;
-                              const targetId = bill.id;
-                              setSwipedDeletedIds((prev) => {
-                                const next = new Set(prev);
-                                next.add(targetId);
-                                return next;
-                              });
-                              if (selectedBill?.id === targetId) {
-                                setSelectedBill(null);
-                              }
-                              deleteBillAndRestoreStock(
-                                targetId,
-                                bill.items || [],
-                                bill.linkedOtherCostId
-                              ).catch((err) => {
-                                console.error('Failed to delete swiped bill:', err);
-                              });
-                              if (user) {
-                                logActivity(
-                                  'delete_bill',
-                                  `Swiped to delete bill #${targetId.slice(-5).toUpperCase()} (Total: ₹${formatPrice(bill.total)}). Restored stock.`,
-                                  user.uid,
-                                  user.displayName || 'Admin',
-                                  user.email || ''
-                                ).catch(() => {});
-                              }
+                              setConfirmingDeleteBillId(bill.id);
                             }}
                           >
                             <motion.div
                               initial={perfMode ? false : { opacity: 0, y: 10, scale: 0.97 }}
                               animate={{ opacity: 1, y: 0, scale: 1 }}
-                              whileHover={perfMode ? undefined : { y: -1.5, scale: 1.005 }}
-                              whileTap={perfMode ? undefined : { scale: 0.985 }}
+                              whileHover={perfMode || isConfirmingThisBill ? undefined : { y: -1.5, scale: 1.005 }}
+                              whileTap={perfMode || isConfirmingThisBill ? undefined : { scale: 0.985 }}
                               transition={
                                 perfMode
                                   ? { duration: 0 }
@@ -249,31 +260,82 @@ export function AllBills() {
                                       delay: Math.min(idx * 0.025, 0.15),
                                     }
                               }
-                              className="glass-card p-4 flex items-center justify-between cursor-pointer group transform-gpu"
+                              className={`glass-card p-4 flex flex-col cursor-pointer group transform-gpu transition-colors ${
+                                isConfirmingThisBill
+                                  ? 'ring-1 ring-red-500/35 dark:ring-red-500/40 bg-red-50/40 dark:bg-red-950/20'
+                                  : ''
+                              }`}
                             >
-                              <div className="flex gap-4 items-center min-w-0">
-                                <div className="w-12 h-12 shrink-0 rounded-2xl bg-indigo-50/80 dark:bg-indigo-500/10 flex items-center justify-center text-indigo-400 group-hover:scale-105 transition-transform text-xs font-bold font-mono">
-                                  #{bill.id?.slice(-5) || '00000'}
-                                </div>
-                                <div className="min-w-0">
-                                  <div className="flex items-center gap-2 flex-wrap">
-                                    <p className="font-medium text-slate-900 dark:text-slate-100">Bill</p>
-                                    {bill.isUdhar && (
-                                      <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-400 text-[10px] font-bold uppercase tracking-wide">On Udhar</span>
-                                    )}
-                                    {bill.status === 'on_hold' && (
-                                      <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-400 text-[10px] font-bold uppercase tracking-wide">On Hold</span>
-                                    )}
-                                    {bill.pendingOfflineSync && (
-                                      <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 text-[10px] font-bold uppercase tracking-wide border border-amber-500/25">Pending Sync</span>
-                                    )}
+                              <div className="flex items-center justify-between w-full">
+                                <div className="flex gap-4 items-center min-w-0">
+                                  <div className="w-12 h-12 shrink-0 rounded-2xl bg-indigo-50/80 dark:bg-indigo-500/10 flex items-center justify-center text-indigo-400 group-hover:scale-105 transition-transform text-xs font-bold font-mono">
+                                    #{bill.id?.slice(-5) || '00000'}
                                   </div>
-                                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                                    {formatDateToDMY(bill.date)} • {new Date(bill.date).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}
-                                  </p>
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                      <p className="font-medium text-slate-900 dark:text-slate-100">Bill</p>
+                                      {bill.isUdhar && (
+                                        <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-400 text-[10px] font-bold uppercase tracking-wide">On Udhar</span>
+                                      )}
+                                      {bill.status === 'on_hold' && (
+                                        <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-400 text-[10px] font-bold uppercase tracking-wide">On Hold</span>
+                                      )}
+                                      {bill.pendingOfflineSync && (
+                                        <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 text-[10px] font-bold uppercase tracking-wide border border-amber-500/25">Pending Sync</span>
+                                      )}
+                                    </div>
+                                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                                      {formatDateToDMY(bill.date)} • {new Date(bill.date).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}
+                                    </p>
+                                  </div>
                                 </div>
+                                <span className="font-bold text-slate-900 dark:text-slate-100 font-mono text-lg shrink-0">₹{formatPrice(bill.total)}</span>
                               </div>
-                              <span className="font-bold text-slate-900 dark:text-slate-100 font-mono text-lg shrink-0">₹{formatPrice(bill.total)}</span>
+
+                              <AnimatePresence initial={false}>
+                                {isConfirmingThisBill && (
+                                  <motion.div
+                                    key="confirm-delete-footer"
+                                    initial={{ opacity: 0, y: 8, scale: 0.98 }}
+                                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                                    exit={{ opacity: 0, y: 6, scale: 0.98 }}
+                                    transition={{ type: 'spring', stiffness: 500, damping: 30 }}
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="mt-3 pt-2.5 border-t border-red-500/20 text-center shrink-0"
+                                  >
+                                    <p className="mb-2.5 text-xs font-bold text-red-600 dark:text-red-400">
+                                      Delete this bill and restore items to stock?
+                                    </p>
+                                    <div className="grid grid-cols-2 gap-2.5">
+                                      <motion.button
+                                        type="button"
+                                        whileHover={{ scale: 1.015 }}
+                                        whileTap={{ scale: 0.96 }}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          triggerHaptic('soft');
+                                          setConfirmingDeleteBillId(null);
+                                        }}
+                                        className="py-2.5 rounded-xl text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-bold transition-colors cursor-pointer"
+                                      >
+                                        Cancel
+                                      </motion.button>
+                                      <motion.button
+                                        type="button"
+                                        whileHover={{ scale: 1.015 }}
+                                        whileTap={{ scale: 0.96 }}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleConfirmSwipeDelete(bill);
+                                        }}
+                                        className="py-2.5 rounded-xl text-white bg-red-600 hover:bg-red-700 text-xs font-bold transition-colors shadow-sm shadow-red-600/20 cursor-pointer"
+                                      >
+                                        Confirm Delete
+                                      </motion.button>
+                                    </div>
+                                  </motion.div>
+                                )}
+                              </AnimatePresence>
                             </motion.div>
                           </SwipeToDeleteItem>
                         </li>

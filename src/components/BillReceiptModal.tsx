@@ -420,34 +420,32 @@ export function BillReceiptModal({
 
       {/* Modal Container */}
       <motion.div
-        initial={perfMode ? false : { scale: 0.9, opacity: 0, y: 24, filter: 'blur(6px)' }}
+        initial={perfMode ? false : { scale: 0.93, opacity: 0, y: 16 }}
         animate={
           perfMode
-            ? { scale: 1, opacity: 1, y: 0, filter: 'blur(0px)' }
+            ? { scale: 1, opacity: 1, y: 0 }
             : {
                 scale: 1,
                 opacity: 1,
                 y: 0,
-                filter: 'blur(0px)',
-                transition: { type: 'spring', stiffness: 480, damping: 32, mass: 0.68 },
+                transition: { type: 'spring', stiffness: 490, damping: 32, mass: 0.66 },
               }
         }
         exit={
           perfMode
             ? undefined
             : {
-                scale: 0.92,
+                scale: 0.94,
                 opacity: 0,
-                y: 16,
-                filter: 'blur(4px)',
-                transition: { duration: 0.18, ease: [0.32, 0.72, 0, 1] },
+                y: 10,
+                transition: { duration: 0.16, ease: [0.32, 0.72, 0, 1] },
               }
         }
         style={{ transformOrigin: 'center center' }}
         className="w-full max-w-md bg-white dark:bg-[#151822] border border-slate-200/90 dark:border-white/[0.08] shadow-2xl relative z-10 max-h-[90vh] overflow-hidden flex flex-col rounded-[2rem] no-print transform-gpu"
       >
         {/* Top Modal Bar */}
-        <div className="px-5 pt-5 pb-3.5 flex justify-between items-center border-b border-slate-100 dark:border-white/[0.06] shrink-0">
+        <div className="px-5 pt-4 pb-3 flex justify-between items-center border-b border-slate-100 dark:border-white/[0.06] shrink-0">
           <div className="flex items-center gap-2.5">
             <motion.div
               initial={{ scale: 0.8, rotate: -8 }}
@@ -483,7 +481,7 @@ export function BillReceiptModal({
         </div>
 
         {/* Body Content: Switches cleanly between Receipt View and Thermal Print Stage */}
-        <div className="flex-1 overflow-y-auto p-5 flex flex-col">
+        <div className="flex-1 overflow-hidden px-4 sm:px-5 pt-3.5 pb-4 flex flex-col">
           <AnimatePresence mode="wait">
             {printStage === 'disconnected' ? (
               <motion.div
@@ -674,10 +672,10 @@ export function BillReceiptModal({
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
                 transition={{ duration: 0.15 }}
-                className="flex flex-col flex-1"
+                className="flex flex-col flex-1 min-h-0"
               >
                 {actionError && (
-                  <div className="mb-4 p-3 rounded-xl bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/20 text-red-600 dark:text-red-400 text-xs font-semibold flex items-center justify-between">
+                  <div className="mb-3 p-2.5 rounded-xl bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/20 text-red-600 dark:text-red-400 text-xs font-semibold flex items-center justify-between shrink-0">
                     <span>{actionError}</span>
                     <button
                       type="button"
@@ -690,9 +688,9 @@ export function BillReceiptModal({
                 )}
 
                 {/* Crisp Paper Receipt Preview Card */}
-                <div className="rounded-2xl bg-slate-50/90 dark:bg-slate-900/80 border border-slate-200/80 dark:border-white/[0.07] p-4 mb-3.5">
-                  <div className="text-center pb-3.5 mb-3.5 border-b border-dashed border-slate-200 dark:border-slate-800">
-                    <div className="flex items-center justify-center gap-1.5 mb-1">
+                <div className="rounded-2xl bg-slate-50/90 dark:bg-slate-900/80 border border-slate-200/80 dark:border-white/[0.07] p-3.5 mb-2.5 flex flex-col min-h-0 shrink">
+                  <div className="text-center pb-2.5 mb-2.5 border-b border-dashed border-slate-200 dark:border-slate-800 shrink-0">
+                    <div className="flex items-center justify-center gap-1.5 mb-0.5">
                       <span
                         className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider ${
                           livePaymentStatus.isUdhar
@@ -715,7 +713,7 @@ export function BillReceiptModal({
                       )}
                     </div>
                     <p
-                      className={`text-3xl font-extrabold font-mono tabular-nums tracking-tight mt-0.5 ${
+                      className={`text-2xl sm:text-3xl font-extrabold font-mono tabular-nums tracking-tight mt-0.5 ${
                         livePaymentStatus.isUdhar
                           ? 'text-amber-600 dark:text-amber-400'
                           : 'text-slate-900 dark:text-white'
@@ -723,7 +721,7 @@ export function BillReceiptModal({
                     >
                       ₹{formatPrice(liveBill.total)}
                     </p>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-1.5">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-1">
                       {formatDateToDMY(liveBill.date)} ·{' '}
                       {new Date(liveBill.date).toLocaleTimeString([], {
                         hour: '2-digit',
@@ -733,7 +731,7 @@ export function BillReceiptModal({
 
                     {livePaymentStatus.isUdhar &&
                       (liveBill.customerName || liveBill.customerPhone || liveBill.udhaarNote) && (
-                        <div className="mt-3 pt-2.5 border-t border-slate-200/70 dark:border-slate-800/80 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs">
+                        <div className="mt-2 pt-2 border-t border-slate-200/70 dark:border-slate-800/80 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs">
                           {liveBill.customerName && (
                             <span className="inline-flex items-center gap-1 font-bold text-slate-800 dark:text-slate-200">
                               <User size={12} className="text-amber-500" />
@@ -759,7 +757,11 @@ export function BillReceiptModal({
                   </div>
 
                   {/* Line Items */}
-                  <div className="space-y-2.5 max-h-44 overflow-y-auto pr-0.5">
+                  <div
+                    className={`space-y-2 overflow-y-auto pr-0.5 ${
+                      showHelp ? 'max-h-24' : 'max-h-36'
+                    }`}
+                  >
                     {(liveBill.items || []).map((item, idx) => (
                       <motion.div
                         key={idx}
@@ -775,7 +777,7 @@ export function BillReceiptModal({
                                 delay: Math.min(idx * 0.035, 0.2),
                               }
                         }
-                        className="flex justify-between items-start gap-3 text-xs py-1 border-b border-slate-200/50 dark:border-white/[0.04] last:border-b-0"
+                        className="flex justify-between items-start gap-3 text-xs py-0.5 border-b border-slate-200/50 dark:border-white/[0.04] last:border-b-0"
                       >
                         <div className="min-w-0">
                           <p className="font-bold text-slate-900 dark:text-slate-100 truncate">
@@ -794,7 +796,7 @@ export function BillReceiptModal({
                 </div>
 
                 {/* Put on Udhar Button Row */}
-                <div className="mb-3.5">
+                <div className="mb-2.5 shrink-0">
                   <div className="flex items-center gap-2">
                     <motion.button
                       type="button"
@@ -831,14 +833,14 @@ export function BillReceiptModal({
                 </div>
 
                 {/* Expandable Bluetooth/Thermal Printer Guide */}
-                <div className="mb-4">
+                <div className="mb-2.5 shrink-0">
                   <button
                     type="button"
                     onClick={() => {
                       triggerHaptic('light');
                       setShowHelp(!showHelp);
                     }}
-                    className="w-full flex items-center justify-between text-left text-xs font-bold text-indigo-600 dark:text-indigo-400 py-1.5 px-1 cursor-pointer"
+                    className="w-full flex items-center justify-between text-left text-xs font-bold text-indigo-600 dark:text-indigo-400 py-1 px-1 cursor-pointer"
                   >
                     <span>How to print to a Bluetooth / Thermal Printer?</span>
                     <ChevronDown
@@ -855,12 +857,12 @@ export function BillReceiptModal({
                         animate={{ height: 'auto', opacity: 1 }}
                         exit={{ height: 0, opacity: 0 }}
                         transition={{ type: 'spring', stiffness: 440, damping: 32 }}
-                        className="overflow-hidden mt-1 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed bg-slate-50 dark:bg-slate-900/90 p-3 rounded-xl border border-slate-200/60 dark:border-slate-800 space-y-1.5"
+                        className="overflow-hidden mt-1 text-[10.5px] text-slate-500 dark:text-slate-400 leading-snug bg-slate-50 dark:bg-slate-900/90 p-2.5 rounded-xl border border-slate-200/60 dark:border-slate-800 space-y-1"
                       >
                         <p className="font-bold text-slate-700 dark:text-slate-300">
                           58mm / 80mm Thermal Printer Setup:
                         </p>
-                        <ol className="list-decimal pl-4 space-y-1">
+                        <ol className="list-decimal pl-4 space-y-0.5">
                           <li>Pair your Bluetooth thermal printer in phone Settings.</li>
                           <li>
                             Install a print service plugin such as{' '}
@@ -890,9 +892,9 @@ export function BillReceiptModal({
                       animate={{ opacity: 1, y: 0, scale: 1 }}
                       exit={{ opacity: 0, y: 6, scale: 0.98 }}
                       transition={{ type: 'spring', stiffness: 500, damping: 30 }}
-                      className="mt-auto pt-3 border-t border-red-500/20 text-center"
+                      className="mt-auto pt-2.5 border-t border-red-500/20 text-center shrink-0"
                     >
-                      <p className="mb-3 text-xs font-bold text-red-600 dark:text-red-400">
+                      <p className="mb-2.5 text-xs font-bold text-red-600 dark:text-red-400">
                         Delete this bill and restore items to stock?
                       </p>
                       <div className="grid grid-cols-2 gap-2.5">
@@ -923,7 +925,7 @@ export function BillReceiptModal({
                       animate={{ opacity: 1, y: 0 }}
                       exit={{ opacity: 0, y: -6 }}
                       transition={{ duration: 0.16 }}
-                      className="mt-auto grid grid-cols-3 gap-2.5 pt-2"
+                      className="mt-auto grid grid-cols-3 gap-2.5 pt-1 shrink-0"
                     >
                       <motion.button
                         type="button"
@@ -992,31 +994,29 @@ export function BillReceiptModal({
               initial={
                 perfMode
                   ? false
-                  : { scale: 0.88, opacity: 0, y: 24, filter: 'blur(6px)' }
+                  : { scale: 0.92, opacity: 0, y: 16 }
               }
               animate={{
                 scale: 1,
                 opacity: 1,
                 y: 0,
-                filter: 'blur(0px)',
                 transition: perfMode
                   ? { duration: 0 }
                   : {
                       type: 'spring',
                       stiffness: 490,
                       damping: 32,
-                      mass: 0.68,
+                      mass: 0.66,
                     },
               }}
               exit={
                 perfMode
                   ? undefined
                   : {
-                      scale: 0.92,
+                      scale: 0.94,
                       opacity: 0,
-                      y: 14,
-                      filter: 'blur(4px)',
-                      transition: { duration: 0.18, ease: [0.32, 0.72, 0, 1] },
+                      y: 10,
+                      transition: { duration: 0.16, ease: [0.32, 0.72, 0, 1] },
                     }
               }
               onClick={(e) => e.stopPropagation()}

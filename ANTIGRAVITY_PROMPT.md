@@ -24,7 +24,7 @@ Live Worker URL: `https://buzz-ai.dassusuman2009.workers.dev`
    - Durable Object: `BUZZ_NOTIFICATION_HUB` -> `class_name = "BuzzNotificationHub"`
      with SQLite migration `tag = "v1-buzz-notification-hub"`, `new_sqlite_classes = ["BuzzNotificationHub"]`
    - Cron triggers:
-     - `"30 19 * * *"` (1:00 AM IST: nightly Firestore backup + Daily Store Digest notification)
+     - `"30 18 * * *"` (12:00 AM IST midnight shift close: nightly Firestore backup + Daily Store Digest notification)
      - `"30 3 * * *"` (9:00 AM IST: morning Out-of-Stock / Low-Stock, Missing Buy-Cost, and Per-Batch 6-Day Elapsed / 4-Days-Left Quantity Expiry reminders)
 
 2. Verify what changed in `cloudflare-worker/buzz-ai.mjs` for `v1.4.0`:
@@ -176,7 +176,15 @@ WHAT WAS UPDATED IN v1.4.0 (SUMMARY FOR RELEASE NOTES)
   - Resolved the PC Web Auth (`tidy-byte-g5xj8`) vs. Android Native Auth (`buzz-8521`) UID split by keying Buzz AI chat history by normalized Google email first (`settings/ai_chat_history_<emailSlug>` + Cloudflare `/api/chat/history`), automatically merging legacy `settings/ai_chat_history_<uid>` conversations from PC and phones into one live thread, and syncing settings across sibling `profile_*` documents.
 - 24-Hour Broadcast Auto-Expiry & Anti-Shower Notification Guard (`cloudflare-worker/buzz-ai.mjs`, `cloudflareEvents.ts`, `BuzzNotificationWorker.java`, `sw-notifications.js`, `App.tsx`):
   - All broadcast and server notifications strictly expire after 24 hours (1 day) on both Cloudflare Durable Object storage and Firestore (`settings/admin_broadcast_notification` auto-deletes once > 24h old).
-- Smooth Right-to-Left Swipe-to-Delete on Admin Activity Logs & All Bills (`SwipeToDeleteItem.tsx`, `Admin.tsx`, `AllBills.tsx`, disabled on `History.tsx` Business Activity so employees cannot accidentally swipe-delete bills).
-- Fixed "See Batches" Background Flicker (`Products.tsx`, `BatchDetailsSheet.tsx`).
+- Smooth Right-to-Left Swipe-to-Delete on Admin Activity Logs & All Bills (`SwipeToDeleteItem.tsx`, `Admin.tsx`, `AllBills.tsx`, disabled on `History.tsx` Business Activity so employees cannot accidentally swipe-delete bills):
+  - Swiping a bill in **All Bills** now snaps back and displays the exact `"Delete this bill and restore items to stock?"` confirmation warning (`Cancel` / `Confirm Delete`) before deleting and restoring stock.
+- Thermal Receipt & Z-Report Print Updates (`receiptHelpers.ts`, `printerManager.ts`, `zReportPrintEngine.ts`):
+  - Printed customer bills (both 58mm/80mm HTML thermal receipts and direct Bluetooth ESC/POS receipts) now display `FSSAI Lic. No.: 22825119000308`.
+  - Removed the `Cashier Sign` / `Verified By` signature sections from the Daily Z-Report printout (HTML and ESC/POS).
+- Admin Panel Buy Prices, Send Notification & User Accounts Polish (`Admin.tsx`):
+  - Unified the Product Buy Prices profit display into a single elevated Cost & Profit strip (eliminating the duplicate profit badge) and disabled the `Update` button until the input buy price differs from the saved buy price.
+  - Redesigned the **Send Notification** modal with a 3-column audience selector, quick message templates, and dynamic CTA button.
+  - Fixed fast-scroll avatar clipping/ping jitter on PC Chrome in **User Accounts** and deduplicated multi-UID accounts by email.
+- Fixed "See Batches" Background Blur & Batch Distribution Colors (`Products.tsx`, `BatchDetailsSheet.tsx`), and removed inner scrolling from the Receipt Details modal (`BillReceiptModal.tsx`).
 - Automatic Udhar Amount Removal on Bill Delete (`billCheckoutOps.ts`, `costBatchUtils.ts`, `BillReceiptModal.tsx`, `OtherCosts.tsx`, `Analytics.tsx`).
 ```

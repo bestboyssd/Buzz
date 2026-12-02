@@ -329,12 +329,20 @@ export function buildThermalReceiptHtml(bill: Bill): string {
       color: #444;
       margin-top: 3px;
     }
+    .fssai {
+      font-size: 9.5px;
+      font-weight: 800;
+      color: #111;
+      margin-top: 4px;
+      letter-spacing: 0.2px;
+    }
   </style>
 </head>
 <body>
   <div class="header">
     <div class="brand">SmartRooti</div>
     <div class="sub-pill">Official Sales Receipt</div>
+    <div class="fssai mono">FSSAI Lic. No.: 22825119000308</div>
   </div>
   <div class="meta-box">
     <div class="meta-top">

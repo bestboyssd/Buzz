@@ -1026,20 +1026,18 @@ export function Checkout() {
               className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/60 dark:bg-slate-950/80 backdrop-blur-md"
             >
               <motion.div
-                initial={{ scale: 0.9, opacity: 0, y: 22, filter: 'blur(6px)' }}
+                initial={{ scale: 0.93, opacity: 0, y: 16 }}
                 animate={{
                   scale: 1,
                   opacity: 1,
                   y: 0,
-                  filter: 'blur(0px)',
-                  transition: { type: 'spring', stiffness: 480, damping: 32, mass: 0.68 },
+                  transition: { type: 'spring', stiffness: 490, damping: 32, mass: 0.66 },
                 }}
                 exit={{
-                  scale: 0.92,
+                  scale: 0.94,
                   opacity: 0,
-                  y: 14,
-                  filter: 'blur(4px)',
-                  transition: { duration: 0.18, ease: [0.32, 0.72, 0, 1] },
+                  y: 10,
+                  transition: { duration: 0.16, ease: [0.32, 0.72, 0, 1] },
                 }}
                 onClick={(e) => e.stopPropagation()}
                 className="w-full max-w-md bg-white dark:bg-[#151822] border border-slate-200/90 dark:border-white/[0.08] p-5 sm:p-6 rounded-[2rem] shadow-2xl relative z-10 max-h-[90vh] overflow-y-auto transform-gpu"
