@@ -4990,7 +4990,6 @@ export function Admin() {
 
                         return (
                           <motion.div
-                            layout="position"
                             key={conflict.id || `conflict_${idx}`}
                             initial={{ opacity: 0, y: 14, scale: 0.97 }}
                             animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -5636,7 +5635,7 @@ export function Admin() {
 
                         return (
                           <SwipeToDeleteItem
-                            key={log.id ? `${log.id}_${idx}` : `log_${idx}`}
+                            key={log.id || `log_${log.timestamp || 0}_${log.eventType || "evt"}_${idx}`}
                             canDelete={Boolean(isRealAdmin && log.id)}
                             roundedClassName="rounded-[24px]"
                             onUnauthorizedDelete={() => {
@@ -6009,8 +6008,7 @@ export function Admin() {
                         Date.now() - (Number(acc.lastActive) || 0) <= 60000));
                   return (
                     <motion.div
-                      layout="position"
-                      key={acc.uid ? `${acc.uid}_${idx}` : `acc_${idx}`}
+                      key={acc.uid || acc.email || `acc_${idx}`}
                       initial={{ opacity: 0, y: 16, scale: 0.965 }}
                       animate={{ opacity: 1, y: 0, scale: 1 }}
                       whileHover={{ y: -2 }}
@@ -6518,22 +6516,15 @@ export function Admin() {
                                 }}
                                 className={`relative w-[52px] h-[32px] shrink-0 rounded-full transition-colors duration-200 flex items-center p-1 cursor-pointer outline-none disabled:opacity-35 disabled:pointer-events-none ${
                                   editIsAdmin
-                                    ? "bg-indigo-600 dark:bg-indigo-400 border-2 border-indigo-600 dark:border-indigo-400 justify-end"
-                                    : "bg-[#e6e0e9] dark:bg-[#2b2930] border-2 border-slate-400 dark:border-slate-500 justify-start"
+                                    ? "bg-indigo-600 dark:bg-indigo-400 border-2 border-indigo-600 dark:border-indigo-400"
+                                    : "bg-[#e6e0e9] dark:bg-[#2b2930] border-2 border-slate-400 dark:border-slate-500"
                                 }`}
                               >
-                                <motion.div
-                                  layout
-                                  transition={{
-                                    type: "spring",
-                                    stiffness: 500,
-                                    damping: 30,
-                                    mass: 0.6,
-                                  }}
-                                  className={`rounded-full shadow-xs ${
+                                <span
+                                  className={`block rounded-full shadow-xs transition-all duration-200 ease-out transform-gpu ${
                                     editIsAdmin
-                                      ? "w-6 h-6 bg-white dark:bg-indigo-950"
-                                      : "w-4 h-4 ml-0.5 bg-slate-600 dark:bg-slate-300"
+                                      ? "w-6 h-6 translate-x-[16px] bg-white dark:bg-indigo-950"
+                                      : "w-4 h-4 translate-x-0.5 bg-slate-600 dark:bg-slate-300"
                                   }`}
                                 />
                               </button>
@@ -6933,7 +6924,6 @@ export function Admin() {
 
                   return (
                     <motion.div
-                      layout="position"
                       key={pid}
                       initial={{ opacity: 0, y: 16, scale: 0.965 }}
                       animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -7234,6 +7224,8 @@ export function Admin() {
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.08 }}
             onClick={() => {
               triggerHaptic("medium");
+              setSearchQuery("");
+              setCostFilter("all");
               setIsViewingProductCosts(true);
             }}
             className="w-full h-[112px] glass-card p-6 flex items-center gap-6 group hover:border-emerald-500/50 cursor-pointer"
@@ -7349,6 +7341,7 @@ export function Admin() {
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.2 }}
             onClick={() => {
               triggerHaptic("medium");
+              setSearchQuery("");
               setIsViewingAccounts(true);
               if (accounts.length === 0) {
                 fetchAccounts();
@@ -7405,6 +7398,8 @@ export function Admin() {
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.26 }}
             onClick={() => {
               triggerHaptic("medium");
+              setSearchQuery("");
+              setConflictFilter("all");
               setIsViewingSyncConflicts(true);
             }}
             className="w-full h-[112px] glass-card p-6 flex items-center gap-6 group hover:border-amber-500/50 relative cursor-pointer"
@@ -7441,6 +7436,8 @@ export function Admin() {
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.29 }}
             onClick={() => {
               triggerHaptic("medium");
+              setSearchQuery("");
+              setActivityFilter("all");
               setIsViewingActivityLogs(true);
             }}
             className="w-full h-[112px] glass-card p-6 flex items-center gap-6 group hover:border-indigo-500/50 cursor-pointer"
@@ -7566,20 +7563,18 @@ export function Admin() {
                 className="absolute inset-0 bg-slate-900/60 backdrop-blur-md"
               />
               <motion.div
-                initial={{ scale: 0.9, opacity: 0, y: 20, filter: "blur(6px)" }}
+                initial={{ scale: 0.92, opacity: 0, y: 16 }}
                 animate={{
                   scale: 1,
                   opacity: 1,
                   y: 0,
-                  filter: "blur(0px)",
                   transition: { type: "spring", stiffness: 480, damping: 32, mass: 0.68 },
                 }}
                 exit={{
-                  scale: 0.92,
+                  scale: 0.94,
                   opacity: 0,
-                  y: 12,
-                  filter: "blur(4px)",
-                  transition: { duration: 0.18, ease: [0.32, 0.72, 0, 1] },
+                  y: 10,
+                  transition: { duration: 0.16, ease: [0.32, 0.72, 0, 1] },
                 }}
                 className="glass-panel w-full max-w-sm p-6 relative z-10 text-center rounded-[2.5rem] transform-gpu"
               >
@@ -7632,20 +7627,18 @@ export function Admin() {
               className="fixed inset-0 z-[100] flex items-center justify-center p-3.5 sm:p-6 bg-slate-950/75 backdrop-blur-md"
             >
               <motion.div
-                initial={{ opacity: 0, y: 24, scale: 0.9, filter: "blur(6px)" }}
+                initial={{ opacity: 0, y: 18, scale: 0.92 }}
                 animate={{
                   opacity: 1,
                   y: 0,
                   scale: 1,
-                  filter: "blur(0px)",
                   transition: { type: "spring", stiffness: 480, damping: 32, mass: 0.68 },
                 }}
                 exit={{
                   opacity: 0,
-                  y: 14,
-                  scale: 0.92,
-                  filter: "blur(4px)",
-                  transition: { duration: 0.18, ease: [0.32, 0.72, 0, 1] },
+                  y: 12,
+                  scale: 0.94,
+                  transition: { duration: 0.16, ease: [0.32, 0.72, 0, 1] },
                 }}
                 onClick={(e) => e.stopPropagation()}
                 className="w-full max-w-md bg-white dark:bg-[#0c1222] border border-slate-200/80 dark:border-slate-800/90 rounded-[28px] shadow-2xl flex flex-col overflow-hidden transform-gpu"
@@ -7893,20 +7886,18 @@ export function Admin() {
               className="fixed inset-0 z-[100] flex items-center justify-center p-3.5 sm:p-6 bg-slate-950/75 backdrop-blur-md"
             >
               <motion.div
-                initial={{ opacity: 0, y: 24, scale: 0.9, filter: "blur(6px)" }}
+                initial={{ opacity: 0, y: 18, scale: 0.92 }}
                 animate={{
                   opacity: 1,
                   y: 0,
                   scale: 1,
-                  filter: "blur(0px)",
                   transition: { type: "spring", stiffness: 480, damping: 32, mass: 0.68 },
                 }}
                 exit={{
                   opacity: 0,
-                  y: 14,
-                  scale: 0.92,
-                  filter: "blur(4px)",
-                  transition: { duration: 0.18, ease: [0.32, 0.72, 0, 1] },
+                  y: 12,
+                  scale: 0.94,
+                  transition: { duration: 0.16, ease: [0.32, 0.72, 0, 1] },
                 }}
                 onClick={(e) => e.stopPropagation()}
                 className="w-full max-w-md bg-white dark:bg-[#0c1222] border border-slate-200/80 dark:border-slate-800/90 rounded-[28px] shadow-2xl flex flex-col max-h-[90dvh] overflow-hidden transform-gpu"
@@ -8115,20 +8106,18 @@ export function Admin() {
                 className="absolute inset-0 bg-slate-900/60 backdrop-blur-md"
               />
               <motion.div
-                initial={{ scale: 0.9, opacity: 0, y: 22, filter: "blur(6px)" }}
+                initial={{ scale: 0.92, opacity: 0, y: 18 }}
                 animate={{
                   scale: 1,
                   opacity: 1,
                   y: 0,
-                  filter: "blur(0px)",
                   transition: { type: "spring", stiffness: 480, damping: 32, mass: 0.68 },
                 }}
                 exit={{
-                  scale: 0.92,
+                  scale: 0.94,
                   opacity: 0,
-                  y: 14,
-                  filter: "blur(4px)",
-                  transition: { duration: 0.18, ease: [0.32, 0.72, 0, 1] },
+                  y: 12,
+                  transition: { duration: 0.16, ease: [0.32, 0.72, 0, 1] },
                 }}
                 className="glass-panel w-full max-w-md p-6 relative z-10 rounded-[2.5rem] transform-gpu"
               >
@@ -8169,7 +8158,21 @@ export function Admin() {
                   className="w-full px-4 py-2.5 rounded-xl border border-red-200 dark:border-red-900 bg-red-500/5 text-center text-sm font-bold tracking-widest text-red-600 uppercase focus:outline-none focus:ring-1 focus:ring-red-500 mb-6"
                 />
 
-                <div className="m3-segmented-track mb-5">
+                <div className="relative grid grid-cols-3 p-1 mb-5 bg-[#ece6f0] dark:bg-[#161922] border border-slate-200/80 dark:border-white/[0.07] rounded-full select-none isolate">
+                  <div
+                    aria-hidden="true"
+                    style={{
+                      width: "calc((100% - 8px) / 3)",
+                      transform: `translate3d(${
+                        Math.max(
+                          0,
+                          (["products", "bills", "other_costs"] as const).indexOf(deleteConfMode)
+                        ) * 100
+                      }%, 0, 0)`,
+                      transition: "transform 240ms cubic-bezier(0.22, 1, 0.36, 1)",
+                    }}
+                    className="absolute top-1 bottom-1 left-1 bg-red-600 rounded-full shadow-xs pointer-events-none transform-gpu will-change-transform"
+                  />
                   {(
                     [
                       { id: "products", label: "Products" },
@@ -8187,24 +8190,12 @@ export function Admin() {
                           setDeleteConfMode(tab.id);
                           setDangerConfirmText("");
                         }}
-                        className={`relative flex-1 min-w-0 min-h-[38px] py-2 px-2 rounded-full text-xs font-bold text-center transition-colors duration-200 outline-none flex items-center justify-center whitespace-nowrap cursor-pointer ${
+                        className={`relative z-10 min-w-0 min-h-[38px] py-2 px-2 rounded-full text-xs font-bold text-center transition-colors duration-200 outline-none flex items-center justify-center whitespace-nowrap cursor-pointer ${
                           active
                             ? "text-white"
                             : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white active:scale-95"
                         }`}
                       >
-                        {active && (
-                          <motion.div
-                            layoutId="adminPurgeModePill"
-                            className="absolute inset-0 bg-red-600 rounded-full shadow-xs"
-                            transition={{
-                              type: "spring",
-                              stiffness: 380,
-                              damping: 28,
-                              mass: 0.7,
-                            }}
-                          />
-                        )}
                         <span className="relative z-10 truncate">{tab.label}</span>
                       </button>
                     );
