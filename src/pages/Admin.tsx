@@ -4375,7 +4375,7 @@ export function Admin() {
 
   return (
     <>
-      <AnimatePresence mode="wait" initial={false}>
+      <AnimatePresence mode="wait">
         {(() => {
           if (effectiveIsAuthenticated) {
             if (isChangingPin) {
@@ -7007,18 +7007,56 @@ export function Admin() {
                         </div>
                       </div>
 
-                      {/* FIFO Stock-Locked Queue Banner (shown when old stock is locked at legacy buy price) */}
-                      {fifo.hasLockedLegacyStock && (
-                        <div className="px-3 py-2 rounded-xl bg-indigo-500/10 dark:bg-indigo-500/15 border border-indigo-500/20 flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
-                          <span className="text-indigo-700 dark:text-indigo-300 font-bold truncate">
-                            First {fifo.lockedLegacyUnits} stock @ ₹{formatPrice(fifo.activeUnitCost)}/u (+₹
-                            {formatPrice(Math.max(0, Number(p.price || 0) - fifo.activeUnitCost))}/u)
-                          </span>
-                          <span className="text-slate-500 dark:text-slate-400 font-semibold shrink-0">
-                            → Next: ₹{formatPrice(fifo.nextUnitCost)}/u
-                          </span>
-                        </div>
-                      )}
+                      {/* FIFO Stock-Locked Queue Strip (Active stock vs Next restock cost) */}
+                      {fifo.hasLockedLegacyStock && (() => {
+                        const sellNum = Math.max(0, Number(p.price) || 0);
+                        const activeMargin = sellNum - fifo.activeUnitCost;
+                        const nextMargin = sellNum - fifo.nextUnitCost;
+                        return (
+                          <div className="rounded-xl bg-slate-50/90 dark:bg-indigo-950/30 border border-indigo-500/20 grid grid-cols-2 divide-x divide-indigo-500/15 overflow-hidden">
+                            <div className="px-3 py-2 min-w-0">
+                              <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-300">
+                                <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 shrink-0" />
+                                <span className="truncate">Active • {fifo.lockedLegacyUnits} left</span>
+                              </div>
+                              <div className="mt-1 flex items-baseline gap-1.5 flex-wrap font-mono tabular-nums">
+                                <span className="text-xs font-extrabold text-slate-900 dark:text-white">
+                                  ₹{formatPrice(fifo.activeUnitCost)}/u
+                                </span>
+                                <span
+                                  className={`text-[10px] font-bold ${
+                                    activeMargin >= 0
+                                      ? "text-emerald-600 dark:text-emerald-400"
+                                      : "text-rose-600 dark:text-rose-400"
+                                  }`}
+                                >
+                                  ({activeMargin >= 0 ? `+₹${formatPrice(activeMargin)}` : `-₹${formatPrice(Math.abs(activeMargin))}`}/u)
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="px-3 py-2 min-w-0">
+                              <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-400">
+                                <span className="truncate">Next Restock</span>
+                              </div>
+                              <div className="mt-1 flex items-baseline gap-1.5 flex-wrap font-mono tabular-nums">
+                                <span className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
+                                  ₹{formatPrice(fifo.nextUnitCost)}/u
+                                </span>
+                                <span
+                                  className={`text-[10px] font-bold ${
+                                    nextMargin >= 0
+                                      ? "text-emerald-600 dark:text-emerald-400"
+                                      : "text-rose-600 dark:text-rose-400"
+                                  }`}
+                                >
+                                  ({nextMargin >= 0 ? `+₹${formatPrice(nextMargin)}` : `-₹${formatPrice(Math.abs(nextMargin))}`}/u)
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })()}
 
                       {/* Bottom Row: Permanent Buy Price Input + Save / Update Button */}
                       <div className="flex items-center gap-2.5 pt-2.5 border-t border-slate-200/60 dark:border-white/[0.06]">

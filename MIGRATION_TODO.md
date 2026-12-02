@@ -18,7 +18,7 @@
 >      2. Commit with a clear message (`git commit -m "..."`).
 >      3. Push the updates to the GitHub repository (`git push origin main`).
 > 7. **🚀 MANDATORY ANTIGRAVITY CLOUDFLARE SERVER & APK DEPLOYMENT DIRECTIVE (`v1.4.0`)** — *See `/ANTIGRAVITY_PROMPT.md` for the ready-to-paste Antigravity deployment checklist*:
->    * [ ] **Redeploy `cloudflare-worker/buzz-ai.mjs` (`v1.4.0`) to Cloudflare (`https://buzz-ai.dassusuman2009.workers.dev`, Account `004b1e645593363772bd49517a72bd63`)**:
+>    * [x] **Redeploy `cloudflare-worker/buzz-ai.mjs` (`v1.4.0`) to Cloudflare (`https://buzz-ai.dassusuman2009.workers.dev`, Account `004b1e645593363772bd49517a72bd63`)**: *(Deployed & verified `v1.4.0`)*
 >      * Includes the new `collectBatchExpiryEvents()` logic (`EXPIRY_WARNING_DAYS = 4`, triggering after 6 days pass on a 10-day Frozen batch, showing exact expiring quantity per batch with zero lot numbers).
 >      * Continues using **ONLY `gemini-3.5-flash-lite`** for `/api/gemini/chat`, `/api/gemini/chat-stream`, `/api/gemini/transcribe`, and `/api/gemini/analyze-media`, and **`gemini-3.8-flash-lite-tts`** (`"Kore"` voice) for `/api/gemini/tts`.
 >    * [ ] **Build & Publish Native Android APK (`Buzz-v1.4.0.apk`) to GitHub Release `v1.4.0`**:
