@@ -18,12 +18,12 @@
 >      2. Commit with a clear message (`git commit -m "..."`).
 >      3. Push the updates to the GitHub repository (`git push origin main`).
 > 7. **🚀 MANDATORY ANTIGRAVITY CLOUDFLARE SERVER & APK DEPLOYMENT DIRECTIVE (`v1.4.0`)** — *See `/ANTIGRAVITY_PROMPT.md` for the ready-to-paste Antigravity deployment checklist*:
->    * [ ] **Redeploy `cloudflare-worker/buzz-ai.mjs` (`v1.4.0`) to Cloudflare (`https://buzz-ai.dassusuman2009.workers.dev`, Account `004b1e645593363772bd49517a72bd63`)**:
+>    * [x] **Redeploy `cloudflare-worker/buzz-ai.mjs` (`v1.4.0`) to Cloudflare (`https://buzz-ai.dassusuman2009.workers.dev`, Account `004b1e645593363772bd49517a72bd63`)**: *(Deployed `f12e2acd-ab86-4ea5-907e-a7ed41d2199e`, crons `30 18 * * *` & `30 3 * * *`, and verified `/api/health`, `/api/events/stats`, `/api/events/ack`, `/api/chat/history`, `/api/events/run-daily-reminders`, and `/api/profile/photo`)*
 >      * Includes **Per-Account Cross-Device Event Acknowledgment (`POST /api/events/ack`)** + WebSocket/SSE `type: "ack"` push + `filterEventsForClient` exclusion by `uid` and normalized `email` (`acknowledgedByUids`, `acknowledgedByEmails`), so acknowledging an alert on 1 PC or either of 2 phones sharing the same Google account dismisses it across all devices of that account while keeping separate accounts independent.
 >      * Includes **Cross-Device Edge AI Chat History Sync (`GET /api/chat/history` & `POST /api/chat/history`)** keyed by normalized `email` and `uid`.
 >      * Includes `collectBatchExpiryEvents()` logic (`EXPIRY_WARNING_DAYS = 4`, triggering after 6 days pass on a 10-day Frozen batch, showing exact expiring quantity per batch with zero lot numbers).
 >      * Continues using **ONLY `gemini-3.5-flash-lite`** for `/api/gemini/chat`, `/api/gemini/chat-stream`, `/api/gemini/transcribe`, and `/api/gemini/analyze-media`, and **`gemini-3.8-flash-lite-tts`** (`"Kore"` voice) for `/api/gemini/tts`.
->    * [ ] **Build & Publish Native Android APK (`Buzz-v1.4.0.apk`) to GitHub Release `v1.4.0`**:
+>    * [x] **Build Native Android APK (`Buzz-v1.4.0.apk`)** / [ ] **Publish to GitHub Release `v1.4.0`**: *(Built & verified `47/47` TS tests + `3/3` Android unit tests + `Buzz-v1.4.0.apk` exported to Desktop; GitHub Release upload skipped per user instruction)*
 >      * Run `npx tsx --test --test-force-exit src/lib/*.test.ts`, `npm run build`, `npx cap sync android`, `node scripts/patch-capacitor-android.mjs`, `cd android && ./gradlew assembleDebug` (or `assembleRelease`), and upload `Buzz-v1.4.0.apk` to GitHub Release `v1.4.0`.
 
 ---
