@@ -4,12 +4,10 @@ import { motion, AnimatePresence } from 'motion/react';
 import { Activity, DollarSign, Receipt, Search, X, TrendingUp } from 'lucide-react';
 import { useGlobalProducts } from '../lib/ProductsContext';
 import { useGlobalBills } from '../lib/BillsContext';
-import { useAuth } from '../lib/AuthContext';
-import { Bill, deleteBillAndRestoreStock, logActivity } from '../lib/firestoreHooks';
+import { Bill } from '../lib/firestoreHooks';
 import { triggerHaptic } from '../lib/haptics';
 import { ProfileMenu } from '../components/ProfileMenu';
 import { BillReceiptModal } from '../components/BillReceiptModal';
-import { SwipeToDeleteItem } from '../components/SwipeToDeleteItem';
 import { formatPrice, useOptimizedTransition, useHardwareAcceleration, getBillCalendarIsoDate, isPerformanceModeEnabled } from '../lib/utils';
 
 const formatDateToDMY = (timestamp: number | string | Date) => {
@@ -24,9 +22,7 @@ const formatDateToDMY = (timestamp: number | string | Date) => {
 export function History() {
   const { products } = useGlobalProducts();
   const { bills } = useGlobalBills();
-  const { user, isRealAdmin } = useAuth();
   const [todayIso, setTodayIso] = useState(() => getBillCalendarIsoDate());
-  const [swipedDeletedIds, setSwipedDeletedIds] = useState<Set<string>>(() => new Set());
 
   useEffect(() => {
     const syncToday = () => {
@@ -45,13 +41,12 @@ export function History() {
 
   const todayBills = useMemo(() => {
     return bills.filter((bill) => {
-      if (bill.id && swipedDeletedIds.has(bill.id)) return false;
       if (bill.date === undefined || bill.date === null) return false;
       const d = new Date(bill.date);
       if (isNaN(d.getTime())) return false;
       return getBillCalendarIsoDate(d) === todayIso;
     });
-  }, [bills, todayIso, swipedDeletedIds]);
+  }, [bills, todayIso]);
 
   const todayRevenue = useMemo(
     () => todayBills.reduce((sum, bill) => sum + (Number(bill.total) || 0), 0),
@@ -222,95 +217,62 @@ export function History() {
               {filtered.map((bill, idx) => {
                 return (
                   <li key={bill.id || `bill_${idx}`} className="list-none">
-                    <SwipeToDeleteItem
-                      canDelete={Boolean(isRealAdmin && bill.id)}
-                      roundedClassName="rounded-[24px]"
+                    <motion.div
+                      initial={perfMode ? false : { opacity: 0, y: 10, scale: 0.97 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      whileHover={perfMode ? undefined : { y: -1.5, scale: 1.005 }}
+                      whileTap={perfMode ? undefined : { scale: 0.985 }}
+                      transition={
+                        perfMode
+                          ? { duration: 0 }
+                          : {
+                              type: 'spring',
+                              stiffness: 480,
+                              damping: 32,
+                              mass: 0.65,
+                              delay: Math.min(idx * 0.03, 0.18),
+                            }
+                      }
                       onClick={() => {
                         triggerHaptic('medium');
                         setSelectedBill(bill);
                       }}
-                      onDelete={() => {
-                        if (!bill.id || !isRealAdmin) return;
-                        const targetId = bill.id;
-                        setSwipedDeletedIds((prev) => {
-                          const next = new Set(prev);
-                          next.add(targetId);
-                          return next;
-                        });
-                        if (selectedBill?.id === targetId) {
-                          setSelectedBill(null);
-                        }
-                        deleteBillAndRestoreStock(
-                          targetId,
-                          bill.items || [],
-                          bill.linkedOtherCostId
-                        ).catch((err) => {
-                          console.error('Failed to delete swiped bill:', err);
-                        });
-                        if (user) {
-                          logActivity(
-                            'delete_bill',
-                            `Swiped to delete bill #${targetId.slice(-5).toUpperCase()} (Total: ₹${formatPrice(bill.total)}). Restored stock.`,
-                            user.uid,
-                            user.displayName || 'Admin',
-                            user.email || ''
-                          ).catch(() => {});
-                        }
-                      }}
+                      className="glass-card p-3.5 sm:p-4 flex items-center justify-between gap-3 cursor-pointer group transform-gpu"
                     >
-                      <motion.div
-                        initial={perfMode ? false : { opacity: 0, y: 10, scale: 0.97 }}
-                        animate={{ opacity: 1, y: 0, scale: 1 }}
-                        whileHover={perfMode ? undefined : { y: -1.5, scale: 1.005 }}
-                        whileTap={perfMode ? undefined : { scale: 0.985 }}
-                        transition={
-                          perfMode
-                            ? { duration: 0 }
-                            : {
-                                type: 'spring',
-                                stiffness: 480,
-                                damping: 32,
-                                mass: 0.65,
-                                delay: Math.min(idx * 0.03, 0.18),
-                              }
-                        }
-                        className="glass-card p-3.5 sm:p-4 flex items-center justify-between gap-3 cursor-pointer group transform-gpu"
-                      >
-                        <div className="flex gap-3.5 items-center min-w-0">
-                          <div className="w-12 h-12 shrink-0 rounded-2xl bg-indigo-50/90 dark:bg-indigo-500/15 border border-indigo-100 dark:border-indigo-500/20 flex items-center justify-center text-indigo-600 dark:text-indigo-400 text-xs font-extrabold font-mono tabular-nums group-hover:scale-105 transition-transform">
-                            #{bill.id?.slice(-5) || '00000'}
-                          </div>
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <p className="font-bold text-slate-900 dark:text-slate-100 text-sm font-mono tabular-nums truncate">
-                                #{bill.id?.slice(-5) || '00000'}
-                              </p>
-                              {bill.isUdhar && (
-                                <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400 shrink-0">
-                                  · On Udhar
-                                </span>
-                              )}
-                              {bill.status === 'on_hold' && (
-                                <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400 shrink-0">
-                                  · On Hold
-                                </span>
-                              )}
-                              {bill.pendingOfflineSync && (
-                                <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 text-[10px] font-bold uppercase tracking-wide border border-amber-500/25 shrink-0">
-                                  Pending Sync
-                                </span>
-                              )}
-                            </div>
-                            <p className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5 truncate">
-                              {formatDateToDMY(bill.date)} · {new Date(bill.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                            </p>
-                          </div>
+                      <div className="flex gap-3.5 items-center min-w-0">
+                        <div className="w-12 h-12 shrink-0 rounded-2xl bg-indigo-50/90 dark:bg-indigo-500/15 border border-indigo-100 dark:border-indigo-500/20 flex items-center justify-center text-indigo-600 dark:text-indigo-400 text-xs font-extrabold font-mono tabular-nums group-hover:scale-105 transition-transform">
+                          #{bill.id?.slice(-5) || '00000'}
                         </div>
-                        <span className="font-extrabold text-slate-900 dark:text-slate-100 font-mono tabular-nums text-base sm:text-lg shrink-0">
-                          ₹{formatPrice(bill.total)}
-                        </span>
-                      </motion.div>
-                    </SwipeToDeleteItem>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <p className="font-bold text-slate-900 dark:text-slate-100 text-sm font-mono tabular-nums truncate">
+                              #{bill.id?.slice(-5) || '00000'}
+                            </p>
+                            {bill.isUdhar && (
+                              <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400 shrink-0">
+                                · On Udhar
+                              </span>
+                            )}
+                            {bill.status === 'on_hold' && (
+                              <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400 shrink-0">
+                                · On Hold
+                              </span>
+                            )}
+                            {bill.pendingOfflineSync && (
+                              <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 text-[10px] font-bold uppercase tracking-wide border border-amber-500/25 shrink-0">
+                                Pending Sync
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5 truncate">
+                            {formatDateToDMY(bill.date)} · {new Date(bill.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                          </p>
+                        </div>
+                      </div>
+                      <span className="font-extrabold text-slate-900 dark:text-slate-100 font-mono tabular-nums text-base sm:text-lg shrink-0">
+                        ₹{formatPrice(bill.total)}
+                      </span>
+                    </motion.div>
                   </li>
                 );
               })}

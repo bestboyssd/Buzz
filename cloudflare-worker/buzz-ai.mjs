@@ -244,12 +244,22 @@ export function normalizeServerEvent(item, now = Date.now()) {
     productName: item.productName ? String(item.productName).trim() : undefined,
     stock: item.stock !== undefined ? Math.max(0, Number(item.stock) || 0) : undefined,
     timestamp: ts,
+    acknowledgedByUids: Array.isArray(item.acknowledgedByUids)
+      ? Array.from(new Set(item.acknowledgedByUids.map((x) => String(x || "").trim()).filter(Boolean)))
+      : [],
+    acknowledgedByEmails: Array.isArray(item.acknowledgedByEmails)
+      ? Array.from(
+          new Set(item.acknowledgedByEmails.map((x) => String(x || "").trim().toLowerCase()).filter(Boolean))
+        )
+      : [],
   };
 }
 
 export function appendEventsToState(store, rawInputs, now = Date.now()) {
   const inputs = Array.isArray(rawInputs) ? rawInputs : [rawInputs];
   const currentEvents = Array.isArray(store?.events) ? [...store.events] : [];
+  const currentAccountAcks =
+    store?.accountAcks && typeof store.accountAcks === "object" ? { ...store.accountAcks } : {};
   let cursor = Math.max(Number(store?.lastCursor || 0), now - 1);
   const added = [];
   const duplicatesSkipped = [];
@@ -310,12 +320,198 @@ export function appendEventsToState(store, rawInputs, now = Date.now()) {
     nextStore: {
       lastCursor: latestCursor,
       events: trimmed,
+      accountAcks: currentAccountAcks,
     },
     added,
     duplicatesSkipped,
     latestCursor,
     totalBuffered: trimmed.length,
   };
+}
+
+/**
+ * Records a per-account alert acknowledgment (by UID and/or normalized email) so that once an account
+ * confirms/acknowledges an alert on 1 device (PC or Phone 1), all other devices of that SAME account
+ * (PC + Phone 1 + Phone 2) will not receive or re-display it, while other accounts remain unaffected.
+ */
+export function acknowledgeEventsInState(store, ackPayload = {}, now = Date.now()) {
+  const uid = String(ackPayload.uid || "").trim();
+  const email = String(ackPayload.email || "").trim().toLowerCase();
+  if (!uid && !email) {
+    return {
+      nextStore: store || { lastCursor: 0, events: [], accountAcks: {} },
+      acknowledgedCount: 0,
+      ackRecord: null,
+    };
+  }
+
+  const kind = String(ackPayload.kind || "").trim().toLowerCase();
+  const ts = Number(ackPayload.timestamp) > 0 ? Number(ackPayload.timestamp) : now;
+  const eventIds = Array.from(
+    new Set(
+      [
+        ...(ackPayload.eventId ? [ackPayload.eventId] : []),
+        ...(Array.isArray(ackPayload.eventIds) ? ackPayload.eventIds : []),
+      ]
+        .map((x) => String(x || "").trim())
+        .filter(Boolean)
+    )
+  );
+  const canonicalKeys = Array.from(
+    new Set(
+      [
+        ...(ackPayload.canonicalKey ? [ackPayload.canonicalKey] : []),
+        ...(Array.isArray(ackPayload.canonicalKeys) ? ackPayload.canonicalKeys : []),
+      ]
+        .map((x) => String(x || "").trim())
+        .filter(Boolean)
+    )
+  );
+  const idSet = new Set(eventIds.map((x) => x.toLowerCase()));
+  const keySet = new Set(canonicalKeys.map((x) => x.toLowerCase()));
+
+  let acknowledgedCount = 0;
+  const currentEvents = Array.isArray(store?.events) ? store.events : [];
+  const nextEvents = currentEvents.map((ev) => {
+    if (!ev) return ev;
+    const evId = String(ev.id || "").trim().toLowerCase();
+    const evKey = String(ev.canonicalKey || "").trim().toLowerCase();
+    const evKind = String(ev.kind || "stock").trim().toLowerCase();
+    const evTs = Number(ev.timestamp || ev.cursor || 0);
+
+    const matchesIdOrKey =
+      (evId && (idSet.has(evId) || keySet.has(evId))) ||
+      (evKey && (keySet.has(evKey) || idSet.has(evKey)));
+    const matchesKindWatermark =
+      Boolean(kind) &&
+      evKind === kind &&
+      (kind === "broadcast" || kind === "security" || kind === "buy_cost_reminder") &&
+      evTs > 0 &&
+      evTs <= ts;
+
+    if (!matchesIdOrKey && !matchesKindWatermark) {
+      return ev;
+    }
+
+    acknowledgedCount++;
+    const nextUids = Array.from(
+      new Set([...(Array.isArray(ev.acknowledgedByUids) ? ev.acknowledgedByUids : []), ...(uid ? [uid] : [])])
+    );
+    const nextEmails = Array.from(
+      new Set([
+        ...(Array.isArray(ev.acknowledgedByEmails) ? ev.acknowledgedByEmails : []),
+        ...(email ? [email] : []),
+      ])
+    );
+    return {
+      ...ev,
+      acknowledgedByUids: nextUids,
+      acknowledgedByEmails: nextEmails,
+    };
+  });
+
+  const nextAccountAcks =
+    store?.accountAcks && typeof store.accountAcks === "object" ? { ...store.accountAcks } : {};
+  const accountIdentities = [
+    ...(email ? [`email:${email}`] : []),
+    ...(uid ? [`uid:${uid}`] : []),
+  ];
+
+  for (const acctId of accountIdentities) {
+    const prevEntry =
+      nextAccountAcks[acctId] && typeof nextAccountAcks[acctId] === "object"
+        ? nextAccountAcks[acctId]
+        : { keys: {}, lastTsByKind: {} };
+    const nextKeys = { ...(prevEntry.keys || {}) };
+    const nextLastTs = { ...(prevEntry.lastTsByKind || {}) };
+
+    for (const k of [...eventIds, ...canonicalKeys]) {
+      nextKeys[k.toLowerCase()] = Math.max(Number(nextKeys[k.toLowerCase()] || 0), ts);
+    }
+    if (kind) {
+      nextLastTs[kind] = Math.max(Number(nextLastTs[kind] || 0), ts);
+    }
+
+    // Trim keys to latest 250 entries within retention window
+    const cutoff = now - EVENT_RETENTION_MS;
+    const trimmedEntries = Object.entries(nextKeys)
+      .filter(([, valTs]) => Number(valTs) > cutoff)
+      .sort((a, b) => Number(a[1]) - Number(b[1]))
+      .slice(-250);
+    const cleanKeys = {};
+    for (const [k, v] of trimmedEntries) cleanKeys[k] = Number(v);
+
+    nextAccountAcks[acctId] = {
+      keys: cleanKeys,
+      lastTsByKind: nextLastTs,
+      updatedAt: now,
+    };
+  }
+
+  const ackRecord = {
+    uid,
+    email,
+    kind: kind || "stock",
+    eventIds,
+    canonicalKeys,
+    timestamp: ts,
+    deviceId: String(ackPayload.deviceId || "").trim(),
+  };
+
+  return {
+    nextStore: {
+      lastCursor: Number(store?.lastCursor || 0),
+      events: nextEvents,
+      accountAcks: nextAccountAcks,
+    },
+    acknowledgedCount,
+    ackRecord,
+  };
+}
+
+export function isEventAcknowledgedForClient(ev, client = {}, accountAcks = null) {
+  if (!ev) return false;
+  const uid = String(client.uid || "").trim();
+  const email = String(client.email || "").trim().toLowerCase();
+  if (!uid && !email) return false;
+
+  if (uid && Array.isArray(ev.acknowledgedByUids) && ev.acknowledgedByUids.includes(uid)) {
+    return true;
+  }
+  if (
+    email &&
+    Array.isArray(ev.acknowledgedByEmails) &&
+    ev.acknowledgedByEmails.some((e) => String(e || "").trim().toLowerCase() === email)
+  ) {
+    return true;
+  }
+
+  if (accountAcks && typeof accountAcks === "object") {
+    const evId = String(ev.id || "").trim().toLowerCase();
+    const evKey = String(ev.canonicalKey || "").trim().toLowerCase();
+    const evKind = String(ev.kind || "stock").trim().toLowerCase();
+    const evTs = Number(ev.timestamp || ev.cursor || 0);
+    const acctBuckets = [
+      email ? accountAcks[`email:${email}`] : null,
+      uid ? accountAcks[`uid:${uid}`] : null,
+    ].filter(Boolean);
+
+    for (const bucket of acctBuckets) {
+      const keys = bucket.keys || {};
+      if (evId && Number(keys[evId] || 0) > 0) return true;
+      if (evKey && Number(keys[evKey] || 0) > 0) return true;
+      const lastTsByKind = bucket.lastTsByKind || {};
+      if (
+        evTs > 0 &&
+        (evKind === "broadcast" || evKind === "security" || evKind === "buy_cost_reminder") &&
+        Number(lastTsByKind[evKind] || 0) >= evTs
+      ) {
+        return true;
+      }
+    }
+  }
+
+  return false;
 }
 
 export function pruneRestockedStockEvents(events, productsList = [], now = Date.now()) {
@@ -355,7 +551,7 @@ export function pruneRestockedStockEvents(events, productsList = [], now = Date.
   });
 }
 
-export function filterEventsForClient(events, client = {}, now = undefined) {
+export function filterEventsForClient(events, client = {}, now = undefined, accountAcks = null) {
   const since = Math.max(0, Number(client.since || 0));
   const hasExplicitNow = typeof now === "number" && now > 0;
   const allowZeroSince = client.allowZeroSince === true || !hasExplicitNow;
@@ -391,6 +587,11 @@ export function filterEventsForClient(events, client = {}, now = undefined) {
     const evTs = Number(ev.timestamp || ev.cursor || 0);
     if (!evTs || evTs <= cutoff) return false;
     if (Number(ev.cursor || 0) <= since) return false;
+
+    // Skip events already acknowledged by this account (matching either UID or normalized email across PC & phones)
+    if (isEventAcknowledgedForClient(ev, { uid, email }, accountAcks)) {
+      return false;
+    }
 
     const kind = String(ev.kind || "stock").trim().toLowerCase();
     const evId = String(ev.id || "").trim().toLowerCase();
@@ -499,7 +700,7 @@ export class BuzzNotificationHub {
     this.ctx = ctx;
     this.env = env;
     this.stateLoaded = false;
-    this.store = { lastCursor: 0, events: [] };
+    this.store = { lastCursor: 0, events: [], accountAcks: {} };
     this.sseClients = new Set();
   }
 
@@ -512,6 +713,8 @@ export class BuzzNotificationHub {
         this.store = {
           lastCursor: Number(saved.lastCursor || 0),
           events: saved.events.filter((e) => e && Number(e.timestamp || e.cursor || 0) > cutoff),
+          accountAcks:
+            saved.accountAcks && typeof saved.accountAcks === "object" ? saved.accountAcks : {},
         };
       }
     } catch {}
@@ -534,7 +737,12 @@ export class BuzzNotificationHub {
       for (const ws of sockets) {
         try {
           const meta = ws.deserializeAttachment() || {};
-          const matched = filterEventsForClient(addedEvents, { ...meta, since: 0, allowZeroSince: true });
+          const matched = filterEventsForClient(
+            addedEvents,
+            { ...meta, since: 0, allowZeroSince: true },
+            undefined,
+            this.store.accountAcks
+          );
           for (const ev of matched) {
             ws.send(
               JSON.stringify({
@@ -558,7 +766,12 @@ export class BuzzNotificationHub {
       const encoder = new TextEncoder();
       for (const client of Array.from(this.sseClients)) {
         try {
-          const matched = filterEventsForClient(addedEvents, { ...client.meta, since: 0, allowZeroSince: true });
+          const matched = filterEventsForClient(
+            addedEvents,
+            { ...client.meta, since: 0, allowZeroSince: true },
+            undefined,
+            this.store.accountAcks
+          );
           for (const ev of matched) {
             const chunk = `id: ${ev.cursor}\ndata: ${JSON.stringify({
               type: "event",
@@ -575,6 +788,54 @@ export class BuzzNotificationHub {
     }
 
     return pushedCount;
+  }
+
+  broadcastAckToAccountClients(ackRecord) {
+    if (!ackRecord) return 0;
+    const targetUid = String(ackRecord.uid || "").trim();
+    const targetEmail = String(ackRecord.email || "").trim().toLowerCase();
+    if (!targetUid && !targetEmail) return 0;
+    let notified = 0;
+
+    try {
+      const sockets = this.ctx.getWebSockets();
+      for (const ws of sockets) {
+        try {
+          const meta = ws.deserializeAttachment() || {};
+          const wsUid = String(meta.uid || "").trim();
+          const wsEmail = String(meta.email || "").trim().toLowerCase();
+          const isSameAccount =
+            (targetUid && wsUid === targetUid) ||
+            (targetEmail && wsEmail && wsEmail === targetEmail);
+          if (isSameAccount) {
+            ws.send(JSON.stringify({ type: "ack", ack: ackRecord }));
+            notified++;
+          }
+        } catch {}
+      }
+    } catch {}
+
+    if (this.sseClients.size > 0) {
+      const encoder = new TextEncoder();
+      for (const client of Array.from(this.sseClients)) {
+        try {
+          const sseUid = String(client.meta?.uid || "").trim();
+          const sseEmail = String(client.meta?.email || "").trim().toLowerCase();
+          const isSameAccount =
+            (targetUid && sseUid === targetUid) ||
+            (targetEmail && sseEmail && sseEmail === targetEmail);
+          if (isSameAccount) {
+            const chunk = `data: ${JSON.stringify({ type: "ack", ack: ackRecord })}\n\n`;
+            client.controller.enqueue(encoder.encode(chunk));
+            notified++;
+          }
+        } catch {
+          this.sseClients.delete(client);
+        }
+      }
+    }
+
+    return notified;
   }
 
   async fetch(request) {
@@ -598,7 +859,9 @@ export class BuzzNotificationHub {
       });
 
       const missed =
-        client.since > 0 ? filterEventsForClient(this.store.events, client) : [];
+        client.since > 0
+          ? filterEventsForClient(this.store.events, client, undefined, this.store.accountAcks)
+          : [];
       try {
         serverSocket.send(
           JSON.stringify({
@@ -645,6 +908,22 @@ export class BuzzNotificationHub {
       });
     }
 
+    if (path === "/ack" && request.method === "POST") {
+      const body = await request.json().catch(() => null);
+      if (!body) return jsonResponse({ error: "Invalid JSON body" }, 400);
+      const res = acknowledgeEventsInState(this.store, body, Date.now());
+      this.store = res.nextStore;
+      await this.persistState();
+      const pushedClients = this.broadcastAckToAccountClients(res.ackRecord);
+      return jsonResponse({
+        ok: true,
+        hub: "durable-object",
+        acknowledgedCount: res.acknowledgedCount,
+        pushedClients,
+        ack: res.ackRecord,
+      });
+    }
+
     if (path === "/prune-stock" && request.method === "POST") {
       const body = await request.json().catch(() => null);
       const productsList = Array.isArray(body?.products) ? body.products : [];
@@ -674,7 +953,10 @@ export class BuzzNotificationHub {
         }
       }
       const client = parseClientParams(url);
-      const matched = client.since > 0 ? filterEventsForClient(this.store.events, client, now) : [];
+      const matched =
+        client.since > 0
+          ? filterEventsForClient(this.store.events, client, now, this.store.accountAcks)
+          : [];
       return jsonResponse({
         ok: true,
         hub: "durable-object",
@@ -708,7 +990,12 @@ export class BuzzNotificationHub {
             latestCursor: hub.store.lastCursor,
           });
           if (client.since > 0) {
-            const missed = filterEventsForClient(hub.store.events, client);
+            const missed = filterEventsForClient(
+              hub.store.events,
+              client,
+              undefined,
+              hub.store.accountAcks
+            );
             for (const ev of missed) {
               send({ type: "event", event: ev, latestCursor: hub.store.lastCursor }, ev.cursor);
             }
@@ -842,7 +1129,7 @@ function getNotificationHubStub(env) {
 
 async function loadEventStoreKv(env) {
   if (!env?.BUZZ_EVENTS_KV) {
-    return { lastCursor: 0, events: [] };
+    return { lastCursor: 0, events: [], accountAcks: {} };
   }
   try {
     const raw = await env.BUZZ_EVENTS_KV.get(EVENTS_KV_KEY, "json");
@@ -852,10 +1139,12 @@ async function loadEventStoreKv(env) {
       return {
         lastCursor: Number(raw.lastCursor || 0),
         events: fresh,
+        accountAcks:
+          raw.accountAcks && typeof raw.accountAcks === "object" ? raw.accountAcks : {},
       };
     }
   } catch {}
-  return { lastCursor: 0, events: [] };
+  return { lastCursor: 0, events: [], accountAcks: {} };
 }
 
 async function appendEventsToHub(env, rawInputs) {
@@ -928,6 +1217,36 @@ async function handleEventsPublish(request, env) {
   });
 }
 
+async function handleEventsAck(request, env) {
+  const body = await request.json().catch(() => null);
+  if (!body) return jsonResponse({ error: "Invalid JSON body" }, 400);
+  const stub = getNotificationHubStub(env);
+  if (stub) {
+    const res = await stub.fetch("https://hub.internal/ack", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => null);
+    if (data && data.ok) {
+      return jsonResponse(data);
+    }
+  }
+
+  const store = await loadEventStoreKv(env);
+  const res = acknowledgeEventsInState(store, body, Date.now());
+  if (env?.BUZZ_EVENTS_KV) {
+    await env.BUZZ_EVENTS_KV.put(EVENTS_KV_KEY, JSON.stringify(res.nextStore));
+  }
+  return jsonResponse({
+    ok: true,
+    hub: "kv-fallback",
+    acknowledgedCount: res.acknowledgedCount,
+    pushedClients: 0,
+    ack: res.ackRecord,
+  });
+}
+
 async function handleEventsPull(url, env) {
   const stub = getNotificationHubStub(env);
   if (stub) {
@@ -938,7 +1257,7 @@ async function handleEventsPull(url, env) {
 
   const client = parseClientParams(url);
   const store = await loadEventStoreKv(env);
-  const matched = filterEventsForClient(store.events, client);
+  const matched = filterEventsForClient(store.events, client, undefined, store.accountAcks);
   const latestCursor = store.events.reduce(
     (max, e) => Math.max(max, Number(e?.cursor || 0)),
     store.lastCursor || 0
@@ -978,7 +1297,7 @@ async function handleEventsStream(request, url, env) {
         let firstTick = true;
         while (Date.now() < deadline) {
           const store = await loadEventStoreKv(env);
-          const matched = filterEventsForClient(store.events, client);
+          const matched = filterEventsForClient(store.events, client, undefined, store.accountAcks);
           if (matched.length > 0) {
             for (const ev of matched) {
               if (ev.cursor > client.since) client.since = ev.cursor;
@@ -3088,6 +3407,185 @@ async function handleProfilePhotoPost(request, env) {
   return jsonResponse({ ok: true, accepted: true, ...record });
 }
 
+// ============================================================================
+// 5C. CROSS-DEVICE & CROSS-UID EDGE AI CHAT HISTORY SYNC (PC <-> PHONES)
+// ============================================================================
+
+function getEdgeChatHistoryKeys(email, uid) {
+  const normEmail = String(email || "").trim().toLowerCase();
+  const normUid = String(uid || "").trim();
+  const keys = [];
+  if (normEmail) keys.push(`chat_history:${normEmail}`);
+  if (normUid) keys.push(`chat_history:uid:${normUid}`);
+  return keys;
+}
+
+async function readEdgeChatRecordByKey(kvKey, env) {
+  if (env?.BUZZ_EVENTS_KV) {
+    try {
+      const saved = await env.BUZZ_EVENTS_KV.get(kvKey, "json");
+      if (saved && typeof saved === "object") return saved;
+    } catch {}
+  }
+  const stub = getNotificationHubStub(env);
+  if (stub) {
+    try {
+      const res = await stub.fetch(
+        `https://hub.internal/kv?key=${encodeURIComponent(kvKey)}`,
+        { method: "GET" }
+      );
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data?.ok && data?.found && data?.value && typeof data.value === "object") {
+          return data.value;
+        }
+      }
+    } catch {}
+  }
+  return null;
+}
+
+async function writeEdgeChatRecordByKey(kvKey, record, env) {
+  let wrote = false;
+  if (env?.BUZZ_EVENTS_KV) {
+    try {
+      await env.BUZZ_EVENTS_KV.put(kvKey, JSON.stringify(record));
+      wrote = true;
+    } catch {}
+  }
+  const stub = getNotificationHubStub(env);
+  if (stub) {
+    try {
+      const res = await stub.fetch("https://hub.internal/kv", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key: kvKey, value: record }),
+      });
+      if (res.ok) wrote = true;
+    } catch {}
+  }
+  return wrote;
+}
+
+function mergeEdgeChatMessages(listA, listB) {
+  const byId = new Map();
+  for (const list of [listA, listB]) {
+    if (!Array.isArray(list)) continue;
+    for (const msg of list) {
+      if (!msg || typeof msg !== "object" || !msg.id) continue;
+      const existing = byId.get(msg.id);
+      if (!existing) {
+        byId.set(msg.id, msg);
+      } else {
+        byId.set(msg.id, {
+          ...existing,
+          ...msg,
+          actionExecuted: Boolean(existing.actionExecuted || msg.actionExecuted),
+          actionUndone: Boolean(existing.actionUndone || msg.actionUndone),
+          actionResultText: msg.actionResultText || existing.actionResultText,
+        });
+      }
+    }
+  }
+  return Array.from(byId.values())
+    .sort((a, b) => Number(a.timestamp || 0) - Number(b.timestamp || 0))
+    .slice(-150);
+}
+
+async function handleChatHistoryGet(url, env) {
+  const email = String(url.searchParams.get("email") || "").trim().toLowerCase();
+  const uid = String(url.searchParams.get("uid") || "").trim();
+  const keys = getEdgeChatHistoryKeys(email, uid);
+  if (keys.length === 0) {
+    return jsonResponse({ ok: false, error: "email or uid required" }, 400);
+  }
+
+  let mergedMessages = [];
+  let maxUpdatedAt = 0;
+  let maxClearedAt = 0;
+  for (const key of keys) {
+    const rec = await readEdgeChatRecordByKey(key, env);
+    if (!rec || typeof rec !== "object") continue;
+    const recCleared = Number(rec.clearedAt || 0);
+    if (recCleared > maxClearedAt) maxClearedAt = recCleared;
+    const recUpdated = Number(rec.updatedAt || 0);
+    if (recUpdated > maxUpdatedAt) maxUpdatedAt = recUpdated;
+    if (Array.isArray(rec.messages)) {
+      mergedMessages = mergeEdgeChatMessages(mergedMessages, rec.messages);
+    }
+  }
+
+  if (maxClearedAt > 0) {
+    mergedMessages = mergedMessages.filter((m) => Number(m?.timestamp || 0) > maxClearedAt);
+  }
+
+  return jsonResponse({
+    ok: true,
+    email,
+    uid,
+    messages: mergedMessages,
+    updatedAt: maxUpdatedAt,
+    clearedAt: maxClearedAt,
+  });
+}
+
+async function handleChatHistoryPost(request, env) {
+  const body = await request.json().catch(() => null);
+  const email = String(body?.email || "").trim().toLowerCase();
+  const uid = String(body?.uid || "").trim();
+  const keys = getEdgeChatHistoryKeys(email, uid);
+  if (keys.length === 0) {
+    return jsonResponse({ ok: false, error: "email or uid required" }, 400);
+  }
+
+  const incomingMessages = Array.isArray(body?.messages) ? body.messages.slice(-150) : [];
+  const incomingUpdatedAt = Number(body?.updatedAt || Date.now());
+  const incomingClearedAt = Number(body?.clearedAt || 0);
+
+  let existingMessages = [];
+  let existingClearedAt = 0;
+  for (const key of keys) {
+    const rec = await readEdgeChatRecordByKey(key, env);
+    if (!rec || typeof rec !== "object") continue;
+    const recCleared = Number(rec.clearedAt || 0);
+    if (recCleared > existingClearedAt) existingClearedAt = recCleared;
+    if (Array.isArray(rec.messages)) {
+      existingMessages = mergeEdgeChatMessages(existingMessages, rec.messages);
+    }
+  }
+
+  const effectiveClearedAt = Math.max(existingClearedAt, incomingClearedAt);
+  let finalMessages =
+    incomingClearedAt > 0 && incomingMessages.length === 0
+      ? []
+      : mergeEdgeChatMessages(existingMessages, incomingMessages);
+
+  if (effectiveClearedAt > 0) {
+    finalMessages = finalMessages.filter((m) => Number(m?.timestamp || 0) > effectiveClearedAt);
+  }
+
+  const record = {
+    email,
+    uid,
+    messages: finalMessages,
+    updatedAt: Math.max(incomingUpdatedAt, Date.now()),
+    clearedAt: effectiveClearedAt,
+  };
+
+  for (const key of keys) {
+    await writeEdgeChatRecordByKey(key, record, env);
+  }
+
+  return jsonResponse({
+    ok: true,
+    email,
+    uid,
+    messageCount: finalMessages.length,
+    updatedAt: record.updatedAt,
+    clearedAt: record.clearedAt,
+  });
+}
+
 export default {
   async fetch(request, env) {
     if (request.method === "OPTIONS") {
@@ -3118,6 +3616,8 @@ export default {
           "vision-analysis",
           "durable-object-websocket-push",
           "strict-canonical-dedupe",
+          "per-account-event-ack",
+          "edge-ai-chat-history-sync",
           "server-side-daily-reminders",
           "event-notification-hub",
           "offline-catchup-queue",
@@ -3162,12 +3662,15 @@ export default {
       return handleAvatarProxy(url);
     }
 
-    // Priority 1: Authoritative Server-Side Notification Hub (Durable Object WebSocket/SSE/Pull)
+    // Priority 1: Authoritative Server-Side Notification Hub (Durable Object WebSocket/SSE/Pull/Ack)
     if (path === "/api/events/ws" && request.method === "GET") {
       return handleEventsWebSocket(request, url, env);
     }
     if (path === "/api/events/publish" && request.method === "POST") {
       return handleEventsPublish(request, env);
+    }
+    if (path === "/api/events/ack" && request.method === "POST") {
+      return handleEventsAck(request, env);
     }
     if (path === "/api/events/pull" && request.method === "GET") {
       return handleEventsPull(url, env);
@@ -3188,7 +3691,7 @@ export default {
       return handleStoreSync(request, env);
     }
 
-    // Priority 2: Atomic Checkout, Release Cache & APK Accelerator, Auth Governance, Nightly Backups
+    // Priority 2: Atomic Checkout, Release Cache & APK Accelerator, Auth Governance, Nightly Backups, Profile & Chat Sync
     if (path === "/api/pos/atomic-checkout" && request.method === "POST") {
       return handleAtomicCheckout(request, env);
     }
@@ -3209,6 +3712,12 @@ export default {
     }
     if (path === "/api/profile/photo" && request.method === "POST") {
       return handleProfilePhotoPost(request, env);
+    }
+    if (path === "/api/chat/history" && request.method === "GET") {
+      return handleChatHistoryGet(url, env);
+    }
+    if (path === "/api/chat/history" && request.method === "POST") {
+      return handleChatHistoryPost(request, env);
     }
     if (path === "/api/backups/list" && request.method === "GET") {
       return handleBackupsList(env);

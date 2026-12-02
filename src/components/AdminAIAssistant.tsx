@@ -109,6 +109,7 @@ import {
   AssistantAction,
   StoreContext,
 } from "../lib/geminiApi";
+import { fetchEdgeAiChatHistory, pushEdgeAiChatHistory } from "../lib/cloudflareEvents";
 
 interface QueuedMessageItem {
   id: string;
@@ -147,11 +148,64 @@ How can I assist you with your store today?`,
   timestamp: Date.now(),
 };
 
-// Isolated storage key per user account so chats never bleed into other accounts
+function getCanonicalUserEmail(userObj: any): string {
+  const direct = String(userObj?.email || "").trim().toLowerCase();
+  if (direct) return direct;
+  const providers = Array.isArray(userObj?.providerData) ? userObj.providerData : [];
+  for (const p of providers) {
+    const em = String(p?.email || "").trim().toLowerCase();
+    if (em) return em;
+  }
+  return "";
+}
+
+// Isolated storage key per user account keyed by normalized email FIRST so PC (web UID)
+// and Android phones (native google-services.json UID) logged into the same Google account share one unified chat section.
 function getAccountChatStorageKey(uid?: string, email?: string): string {
+  const normEmail = String(email || "").trim().toLowerCase();
+  if (normEmail) return `buzz_ai_chat_v2_${normEmail.replace(/[^a-z0-9]/g, "_")}`;
   if (uid) return `buzz_ai_chat_v2_${uid}`;
-  if (email) return `buzz_ai_chat_v2_${email.replace(/[^a-zA-Z0-9]/g, "_")}`;
   return "buzz_ai_chat_v2_guest";
+}
+
+function getLegacyUidChatStorageKey(uid?: string): string {
+  return uid ? `buzz_ai_chat_v2_${uid}` : "";
+}
+
+function mergeChatMessageLists(
+  lists: ChatMessage[][],
+  clearedAfterTs: number = 0
+): ChatMessage[] {
+  const byId = new Map<string, ChatMessage>();
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const msg of list) {
+      if (!msg || !msg.id) continue;
+      const msgTs = Number(msg.timestamp) || 0;
+      if (clearedAfterTs > 0 && msgTs > 0 && msgTs <= clearedAfterTs) {
+        continue;
+      }
+      const existing = byId.get(msg.id);
+      if (!existing) {
+        byId.set(msg.id, msg);
+      } else {
+        // Keep whichever copy has rich local attachments or newer action execution state
+        const existingHasAtts = Array.isArray(existing.attachments) && existing.attachments.length > 0;
+        const incomingHasAtts = Array.isArray(msg.attachments) && msg.attachments.length > 0;
+        byId.set(msg.id, {
+          ...existing,
+          ...msg,
+          attachments: incomingHasAtts ? msg.attachments : existingHasAtts ? existing.attachments : undefined,
+          ...((existing as any).actionExecuted || (msg as any).actionExecuted
+            ? { actionExecuted: true, actionStatus: (msg as any).actionStatus || (existing as any).actionStatus || "executed" }
+            : {}),
+        } as ChatMessage);
+      }
+    }
+  }
+  return Array.from(byId.values())
+    .sort((a, b) => (Number(a.timestamp) || 0) - (Number(b.timestamp) || 0))
+    .slice(-30);
 }
 
 // -------------------------------------------------------------
@@ -178,10 +232,16 @@ export function AdminAIAssistant({
   const [internalAccounts, setInternalAccounts] = useState<any[]>([]);
   const [internalLogs, setInternalLogs] = useState<any[]>([]);
 
-  // Unique key for the currently logged-in account
+  const canonicalEmail = useMemo(() => getCanonicalUserEmail(user), [user, user?.email, user?.uid]);
+
+  // Unique key for the currently logged-in account (unified by email across PC and phones)
   const currentAccountKey = useMemo(() => {
-    return getAccountChatStorageKey(user?.uid, user?.email);
-  }, [user?.uid, user?.email]);
+    return getAccountChatStorageKey(user?.uid, canonicalEmail);
+  }, [user?.uid, canonicalEmail]);
+
+  const legacyUidAccountKey = useMemo(() => {
+    return getLegacyUidChatStorageKey(user?.uid);
+  }, [user?.uid]);
 
   const [clearToastMessage, setClearToastMessage] = useState("");
 
@@ -249,13 +309,21 @@ export function AdminAIAssistant({
 
   const [messages, setMessages] = useState<ChatMessage[]>(() => {
     try {
-      const initialKey = getAccountChatStorageKey(user?.uid, user?.email);
-      const cached = localStorage.getItem(initialKey);
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return sanitizeCachedMessages(parsed);
+      const initialEmail = getCanonicalUserEmail(user);
+      const initialKey = getAccountChatStorageKey(user?.uid, initialEmail);
+      const legacyKey = getLegacyUidChatStorageKey(user?.uid);
+      const lists: ChatMessage[][] = [];
+      for (const k of Array.from(new Set([initialKey, legacyKey].filter(Boolean)))) {
+        const cached = localStorage.getItem(k);
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            lists.push(sanitizeCachedMessages(parsed));
+          }
         }
+      }
+      if (lists.length > 0) {
+        return mergeChatMessageLists(lists);
       }
     } catch (e) {}
     return [];
@@ -264,59 +332,80 @@ export function AdminAIAssistant({
   // Track which accountKey is currently hydrated so switching accounts (e.g. guest -> uid)
   // never wipes out the target account's offline or cloud chat history before hydration completes.
   const hydratedAccountKeyRef = useRef<string>("");
+  const cloudHydratedAccountKeyRef = useRef<string>("");
   const lastRemoteSignatureRef = useRef<string>("");
   const lastClearedAtRef = useRef<number>(0);
 
+  // Canonical Firestore doc ID is keyed by normalized email FIRST so PC and Android phones share one Firestore doc
   const cloudChatDocId = useMemo(() => {
-    if (user?.uid) return `ai_chat_history_${user.uid}`;
-    if (user?.email) {
-      return `ai_chat_history_${user.email.toLowerCase().replace(/[^a-z0-9]/g, "_")}`;
+    if (canonicalEmail) {
+      return `ai_chat_history_${canonicalEmail.replace(/[^a-z0-9]/g, "_")}`;
     }
+    if (user?.uid) return `ai_chat_history_${user.uid}`;
     return "";
-  }, [user?.uid, user?.email]);
+  }, [user?.uid, canonicalEmail]);
+
+  const legacyUidCloudChatDocId = useMemo(() => {
+    if (user?.uid) return `ai_chat_history_${user.uid}`;
+    return "";
+  }, [user?.uid]);
 
   // Switch chat conversation & hydrate from localStorage + SQLite/IndexedDB when logged-in account changes
   useEffect(() => {
     let cancelled = false;
     hydratedAccountKeyRef.current = "";
+    cloudHydratedAccountKeyRef.current = "";
 
-    let loadedSync = false;
-    try {
-      const cached = localStorage.getItem(currentAccountKey);
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        if (Array.isArray(parsed)) {
-          const sanitized = sanitizeCachedMessages(parsed);
-          setMessages(sanitized);
-          loadedSync = sanitized.length > 0;
+    const keysToLoad = Array.from(
+      new Set([currentAccountKey, legacyUidAccountKey].filter(Boolean))
+    );
+    const syncLists: ChatMessage[][] = [];
+    for (const k of keysToLoad) {
+      try {
+        const cached = localStorage.getItem(k);
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            syncLists.push(sanitizeCachedMessages(parsed));
+          }
         }
-      }
-    } catch (e) {}
+      } catch (e) {}
+    }
 
-    if (!loadedSync) {
+    if (syncLists.length > 0) {
+      const mergedSync = mergeChatMessageLists(syncLists, lastClearedAtRef.current);
+      setMessages(mergedSync);
+    } else {
       setMessages([]);
     }
 
-    sqliteGetAiChatHistory(currentAccountKey)
-      .then((res) => {
+    Promise.all(
+      keysToLoad.map((k) =>
+        sqliteGetAiChatHistory(k).catch(() => null)
+      )
+    )
+      .then((results) => {
         if (cancelled) return;
-        if (res && res.messagesJson) {
-          try {
-            const parsed = JSON.parse(res.messagesJson);
-            if (Array.isArray(parsed)) {
-              const sanitized = sanitizeCachedMessages(parsed);
-              setMessages((prev) => {
-                if (prev.some((m) => m.isStreaming)) return prev;
-                if (sanitized.length >= prev.length) {
-                  try {
-                    localStorage.setItem(currentAccountKey, JSON.stringify(sanitized));
-                  } catch {}
-                  return sanitized;
-                }
-                return prev;
-              });
-            }
-          } catch {}
+        const sqlLists: ChatMessage[][] = [];
+        for (const res of results) {
+          if (res && res.messagesJson) {
+            try {
+              const parsed = JSON.parse(res.messagesJson);
+              if (Array.isArray(parsed) && parsed.length > 0) {
+                sqlLists.push(sanitizeCachedMessages(parsed));
+              }
+            } catch {}
+          }
+        }
+        if (sqlLists.length > 0) {
+          setMessages((prev) => {
+            if (prev.some((m) => m.isStreaming)) return prev;
+            const merged = mergeChatMessageLists([prev, ...sqlLists], lastClearedAtRef.current);
+            try {
+              localStorage.setItem(currentAccountKey, JSON.stringify(merged));
+            } catch {}
+            return merged;
+          });
         }
       })
       .catch(() => {})
@@ -329,69 +418,177 @@ export function AdminAIAssistant({
     return () => {
       cancelled = true;
     };
-  }, [currentAccountKey]);
+  }, [currentAccountKey, legacyUidAccountKey]);
 
-  // Real-time Firestore sync so the same account sees the exact same Buzz AI chat history across devices & reinstalls
+  // Real-time Firestore + Cloudflare Edge sync so the same Google account on PC and multiple phones
+  // sees the exact same unified Buzz AI chat history (and automatically merges any legacy UID-keyed chat docs)
   useEffect(() => {
     if (!cloudChatDocId) return;
-    const chatDocRef = doc(db, "settings", cloudChatDocId);
-    const unsub = onSnapshot(
-      chatDocRef,
-      (snap) => {
-        if (!snap.exists()) return;
-        const data = snap.data() || {};
-        const remoteClearedAt = Number(data.clearedAt) || 0;
-        if (remoteClearedAt > lastClearedAtRef.current) {
-          lastClearedAtRef.current = remoteClearedAt;
-        }
-        const remoteRaw = Array.isArray(data.messages) ? data.messages : [];
-        const remoteSanitized = sanitizeCachedMessages(remoteRaw);
-        const remoteSig = JSON.stringify(
-          remoteSanitized.map((m) => `${m.id}:${m.role}:${(m.content || "").length}`)
-        );
-        lastRemoteSignatureRef.current = remoteSig;
+    let cancelled = false;
+    const docIds = Array.from(
+      new Set([cloudChatDocId, legacyUidCloudChatDocId].filter(Boolean))
+    );
+    const remoteListsByDoc = new Map<string, ChatMessage[]>();
+    const remoteUpdatedAtByDoc = new Map<string, number>();
 
-        setMessages((prev) => {
-          // Do not interrupt an actively streaming response on this device
-          if (prev.some((m) => m.isStreaming)) return prev;
+    const applyUnifiedRemoteHistory = () => {
+      if (cancelled) return;
+      const allRemoteLists = Array.from(remoteListsByDoc.values());
+      const maxClearedAt = lastClearedAtRef.current;
 
-          if (remoteSanitized.length === 0) {
-            if (remoteClearedAt > 0 && prev.length > 0) {
+      setMessages((prev) => {
+        // Do not interrupt an actively streaming response on this device
+        if (prev.some((m) => m.isStreaming)) return prev;
+
+        const mergedRemote = mergeChatMessageLists(allRemoteLists, maxClearedAt);
+        if (mergedRemote.length === 0) {
+          if (maxClearedAt > 0 && prev.length > 0) {
+            const remainingLocal = mergeChatMessageLists([prev], maxClearedAt);
+            if (remainingLocal.length === 0) {
               sqliteClearAiChatHistory(currentAccountKey).catch(() => {});
+              if (legacyUidAccountKey) {
+                sqliteClearAiChatHistory(legacyUidAccountKey).catch(() => {});
+              }
               return [];
             }
-            return prev;
+            return remainingLocal;
           }
+          return prev;
+        }
 
-          // Preserve local high-res attachment previews where the cloud copy stripped heavy base64 payloads
-          const localById = new Map<string, ChatMessage>();
-          for (const loc of prev) {
-            if (loc?.id) localById.set(loc.id, loc);
+        // Merge local & remote messages by ID so messages sent on either PC or Phone are combined seamlessly
+        const combined = mergeChatMessageLists([prev, mergedRemote], maxClearedAt);
+        const combinedSig = JSON.stringify(
+          combined.map((m) => `${m.id}:${m.role}:${(m.content || "").length}`)
+        );
+        const prevSig = JSON.stringify(
+          prev.map((m) => `${m.id}:${m.role}:${(m.content || "").length}`)
+        );
+        const primaryRemoteList = remoteListsByDoc.get(cloudChatDocId) || [];
+        const primaryRemoteSig = JSON.stringify(
+          primaryRemoteList.map((m) => `${m.id}:${m.role}:${(m.content || "").length}`)
+        );
+        // Only mark lastRemoteSignatureRef as synced if the primary email doc already has the full combined list;
+        // otherwise let the persist effect write the merged history back to the unified email doc!
+        if (primaryRemoteSig === combinedSig) {
+          lastRemoteSignatureRef.current = combinedSig;
+        }
+
+        if (prevSig === combinedSig) return prev;
+
+        const serialized = JSON.stringify(combined);
+        const maxUpd = Math.max(
+          Date.now(),
+          ...Array.from(remoteUpdatedAtByDoc.values())
+        );
+        try {
+          localStorage.setItem(currentAccountKey, serialized);
+        } catch {}
+        sqliteSaveAiChatHistory(currentAccountKey, serialized, maxUpd).catch(() => {});
+        return combined;
+      });
+
+      cloudHydratedAccountKeyRef.current = currentAccountKey;
+    };
+
+    const unsubs = docIds.map((docId) =>
+      onSnapshot(
+        doc(db, "settings", docId),
+        (snap) => {
+          if (cancelled) return;
+          if (!snap.exists()) {
+            remoteListsByDoc.set(docId, []);
+            applyUnifiedRemoteHistory();
+            return;
           }
-          const merged = remoteSanitized.map((rem) => {
-            const loc = localById.get(rem.id);
-            if (loc && loc.attachments && loc.attachments.length > 0 && (!rem.attachments || rem.attachments.length === 0)) {
-              return { ...rem, attachments: loc.attachments };
-            }
-            return rem;
-          });
-
-          const localSig = JSON.stringify(
-            prev.map((m) => `${m.id}:${m.role}:${(m.content || "").length}`)
-          );
-          if (localSig === remoteSig) return prev;
-
-          const serialized = JSON.stringify(merged);
-          sqliteSaveAiChatHistory(currentAccountKey, serialized, Number(data.updatedAt) || Date.now()).catch(() => {});
-          return merged;
-        });
-      },
-      () => {}
+          const data = snap.data() || {};
+          const remoteClearedAt = Number(data.clearedAt) || 0;
+          if (remoteClearedAt > lastClearedAtRef.current) {
+            lastClearedAtRef.current = remoteClearedAt;
+          }
+          const remoteRaw = Array.isArray(data.messages) ? data.messages : [];
+          remoteListsByDoc.set(docId, sanitizeCachedMessages(remoteRaw));
+          remoteUpdatedAtByDoc.set(docId, Number(data.updatedAt) || 0);
+          applyUnifiedRemoteHistory();
+        },
+        () => {
+          cloudHydratedAccountKeyRef.current = currentAccountKey;
+        }
+      )
     );
-    return () => unsub();
-  }, [cloudChatDocId, currentAccountKey]);
 
-  // Persist non-streaming messages to localStorage, SQLite/IndexedDB, and Firestore
+    // Also discover any sibling UID chat documents in Firestore `settings` (e.g. Android UID doc when on PC, or Web UID doc when on Android)
+    if (canonicalEmail) {
+      getDocs(collection(db, "settings"))
+        .then((snap) => {
+          if (cancelled) return;
+          let foundExtra = false;
+          const siblingUids = new Set<string>();
+          snap.docs.forEach((d) => {
+            if (d.id.startsWith("profile_")) {
+              const em = String(d.data()?.email || "").trim().toLowerCase();
+              if (em === canonicalEmail) {
+                siblingUids.add(d.id.replace("profile_", ""));
+              }
+            }
+          });
+          snap.docs.forEach((d) => {
+            if (!d.id.startsWith("ai_chat_history_")) return;
+            if (docIds.includes(d.id)) return;
+            const dData = d.data() || {};
+            const dEmail = String(dData.email || "").trim().toLowerCase();
+            const dUid = String(dData.uid || d.id.replace("ai_chat_history_", "")).trim();
+            if (dEmail === canonicalEmail || (dUid && siblingUids.has(dUid))) {
+              const cAt = Number(dData.clearedAt) || 0;
+              if (cAt > lastClearedAtRef.current) {
+                lastClearedAtRef.current = cAt;
+              }
+              const msgs = Array.isArray(dData.messages) ? sanitizeCachedMessages(dData.messages) : [];
+              if (msgs.length > 0 || cAt > 0) {
+                remoteListsByDoc.set(d.id, msgs);
+                remoteUpdatedAtByDoc.set(d.id, Number(dData.updatedAt) || 0);
+                foundExtra = true;
+              }
+            }
+          });
+          if (foundExtra) {
+            applyUnifiedRemoteHistory();
+          }
+        })
+        .catch(() => {});
+    }
+
+    // Also pull from Cloudflare Edge `/api/chat/history` so cross-platform chats sync even if Firestore cache lags
+    fetchEdgeAiChatHistory({ email: canonicalEmail, uid: user?.uid })
+      .then((edgeRes) => {
+        if (cancelled || !edgeRes) return;
+        if (edgeRes.clearedAt > lastClearedAtRef.current) {
+          lastClearedAtRef.current = edgeRes.clearedAt;
+        }
+        const edgeMsgs = sanitizeCachedMessages(edgeRes.messages);
+        if (edgeMsgs.length > 0 || edgeRes.clearedAt > 0) {
+          remoteListsByDoc.set("__cloudflare_edge__", edgeMsgs);
+          remoteUpdatedAtByDoc.set("__cloudflare_edge__", edgeRes.updatedAt || 0);
+          applyUnifiedRemoteHistory();
+        }
+      })
+      .catch(() => {});
+
+    // Safety timer so offline devices can still persist after 1.5s
+    const cloudReadyTimer = window.setTimeout(() => {
+      if (!cancelled) {
+        cloudHydratedAccountKeyRef.current = currentAccountKey;
+      }
+    }, 1500);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(cloudReadyTimer);
+      unsubs.forEach((u) => u());
+    };
+  }, [cloudChatDocId, legacyUidCloudChatDocId, currentAccountKey, legacyUidAccountKey, canonicalEmail, user?.uid]);
+
+  // Persist non-streaming messages to localStorage, SQLite/IndexedDB, Firestore (both email & UID docs), and Cloudflare Edge
   useEffect(() => {
     if (!currentAccountKey || hydratedAccountKeyRef.current !== currentAccountKey) return;
     if (messages.some((m) => m.isStreaming)) return;
@@ -438,6 +635,9 @@ export function AdminAIAssistant({
           serializedLocal = JSON.stringify(forStorage);
           localStorage.setItem(currentAccountKey, serializedLocal);
           localStorage.setItem(`${currentAccountKey}_updated_at`, String(nowTs));
+          if (legacyUidAccountKey && legacyUidAccountKey !== currentAccountKey) {
+            localStorage.setItem(legacyUidAccountKey, serializedLocal);
+          }
         } catch {
           const lightCopy = nonStreaming.map((m) =>
             m.attachments
@@ -456,10 +656,13 @@ export function AdminAIAssistant({
 
         if (serializedLocal) {
           sqliteSaveAiChatHistory(currentAccountKey, serializedLocal, nowTs).catch(() => {});
+          if (legacyUidAccountKey && legacyUidAccountKey !== currentAccountKey) {
+            sqliteSaveAiChatHistory(legacyUidAccountKey, serializedLocal, nowTs).catch(() => {});
+          }
         }
 
-        // Sync to Firestore (strip large base64 buffers so the Firestore document stays compact & well under 1MB)
-        if (cloudChatDocId) {
+        // Sync to Firestore & Cloudflare Edge once initial cloud snapshot has hydrated
+        if (cloudChatDocId && cloudHydratedAccountKeyRef.current === currentAccountKey) {
           const currentSig = JSON.stringify(
             nonStreaming.map((m) => `${m.id}:${m.role}:${(m.content || "").length}`)
           );
@@ -516,22 +719,31 @@ export function AdminAIAssistant({
               return cleanMsg;
             });
 
-            setDoc(
-              doc(db, "settings", cloudChatDocId),
-              {
-                accountKey: currentAccountKey,
-                uid: user?.uid || "",
-                email: user?.email || "",
-                messages: cloudMessages,
-                updatedAt: nowTs,
-              },
-              { merge: true }
-            ).catch(() => {});
+            const payload = {
+              accountKey: currentAccountKey,
+              uid: user?.uid || "",
+              email: canonicalEmail || user?.email || "",
+              messages: cloudMessages,
+              updatedAt: nowTs,
+            };
+            const targetDocIds = Array.from(
+              new Set([cloudChatDocId, legacyUidCloudChatDocId].filter(Boolean))
+            );
+            for (const targetDocId of targetDocIds) {
+              setDoc(doc(db, "settings", targetDocId), payload, { merge: true }).catch(() => {});
+            }
+            pushEdgeAiChatHistory({
+              email: canonicalEmail,
+              uid: user?.uid,
+              messages: cloudMessages,
+              clearedAt: lastClearedAtRef.current,
+              updatedAt: nowTs,
+            }).catch(() => {});
           }
         }
       }
     } catch (e) {}
-  }, [messages, currentAccountKey, cloudChatDocId, user?.uid, user?.email]);
+  }, [messages, currentAccountKey, legacyUidAccountKey, cloudChatDocId, legacyUidCloudChatDocId, user?.uid, canonicalEmail]);
 
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
@@ -3485,6 +3697,10 @@ export function AdminAIAssistant({
     try {
       localStorage.removeItem(currentAccountKey);
       localStorage.removeItem(`${currentAccountKey}_updated_at`);
+      if (legacyUidAccountKey) {
+        localStorage.removeItem(legacyUidAccountKey);
+        localStorage.removeItem(`${legacyUidAccountKey}_updated_at`);
+      }
       const keysToRemove: string[] = [];
       for (let i = 0; i < localStorage.length; i++) {
         const k = localStorage.key(i);
@@ -3495,22 +3711,32 @@ export function AdminAIAssistant({
       keysToRemove.forEach((k) => localStorage.removeItem(k));
     } catch (e) {}
     sqliteClearAiChatHistory(currentAccountKey).catch(() => {});
-
-    // Clear cloud chat history for this account in Firestore so all synced devices clear too
-    if (cloudChatDocId) {
-      setDoc(
-        doc(db, "settings", cloudChatDocId),
-        {
-          accountKey: currentAccountKey,
-          uid: user?.uid || "",
-          email: user?.email || "",
-          messages: [],
-          clearedAt: clearedTs,
-          updatedAt: clearedTs,
-        },
-        { merge: true }
-      ).catch(() => {});
+    if (legacyUidAccountKey && legacyUidAccountKey !== currentAccountKey) {
+      sqliteClearAiChatHistory(legacyUidAccountKey).catch(() => {});
     }
+
+    // Clear cloud chat history for this account in Firestore & Cloudflare Edge so all synced devices clear too
+    const clearPayload = {
+      accountKey: currentAccountKey,
+      uid: user?.uid || "",
+      email: canonicalEmail || user?.email || "",
+      messages: [],
+      clearedAt: clearedTs,
+      updatedAt: clearedTs,
+    };
+    const targetDocIds = Array.from(
+      new Set([cloudChatDocId, legacyUidCloudChatDocId].filter(Boolean))
+    );
+    for (const targetDocId of targetDocIds) {
+      setDoc(doc(db, "settings", targetDocId), clearPayload, { merge: true }).catch(() => {});
+    }
+    pushEdgeAiChatHistory({
+      email: canonicalEmail,
+      uid: user?.uid,
+      messages: [],
+      clearedAt: clearedTs,
+      updatedAt: clearedTs,
+    }).catch(() => {});
 
     // Delete any temporary AI RPC or media documents from Firestore settings collection & backend
     getDocs(collection(db, "settings"))
@@ -3523,6 +3749,12 @@ export function AdminAIAssistant({
             id.startsWith("buzz_chat_")
           ) {
             deleteDoc(doc(db, "settings", id)).catch(() => {});
+          } else if (
+            canonicalEmail &&
+            id.startsWith("ai_chat_history_") &&
+            String(docSnap.data()?.email || "").trim().toLowerCase() === canonicalEmail
+          ) {
+            setDoc(doc(db, "settings", id), clearPayload, { merge: true }).catch(() => {});
           }
         });
       })

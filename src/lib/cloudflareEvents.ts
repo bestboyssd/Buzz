@@ -48,12 +48,375 @@ export interface CloudflareStoreEvent extends CloudflareStoreEventInput {
   canonicalKey: string;
   targetAudience: "all" | "admins" | "users";
   timestamp: number;
+  acknowledgedByUids?: string[];
+  acknowledgedByEmails?: string[];
 }
 
 export interface CloudflareClientOptions {
   isRealAdmin?: boolean;
   email?: string;
   userCreatedAt?: number;
+}
+
+export function normalizeAccountEmail(email?: string | null): string {
+  return String(email || "").trim().toLowerCase();
+}
+
+export function getCanonicalAccountSlug(uid?: string | null, email?: string | null): string {
+  const normEmail = normalizeAccountEmail(email);
+  if (normEmail) {
+    return normEmail.replace(/[^a-z0-9]/g, "_");
+  }
+  const cleanUid = String(uid || "").trim();
+  if (cleanUid) {
+    return cleanUid.replace(/[^a-zA-Z0-9_-]/g, "_");
+  }
+  return "guest";
+}
+
+export function getAccountIdentityTokens(uid?: string | null, email?: string | null): string[] {
+  const tokens = new Set<string>();
+  const cleanUid = String(uid || "").trim();
+  const normEmail = normalizeAccountEmail(email);
+  if (cleanUid) tokens.add(cleanUid);
+  if (normEmail) {
+    tokens.add(normEmail);
+    tokens.add(`email:${normEmail}`);
+  }
+  return Array.from(tokens);
+}
+
+export function isAcknowledgedByAccount(
+  acknowledgedBy?: unknown,
+  acknowledgedEmails?: unknown,
+  uid?: string | null,
+  email?: string | null,
+  acknowledgedAtByAccount?: Record<string, number> | null,
+  eventTs?: number
+): boolean {
+  if (
+    acknowledgedBy &&
+    typeof acknowledgedBy === "object" &&
+    !Array.isArray(acknowledgedBy)
+  ) {
+    const docObj = acknowledgedBy as Record<string, any>;
+    return isAcknowledgedByAccount(
+      docObj.acknowledgedBy ?? docObj.acknowledgedByUids,
+      docObj.acknowledgedEmails ?? docObj.acknowledgedByEmails,
+      typeof acknowledgedEmails === "string" ? acknowledgedEmails : uid,
+      typeof uid === "string" ? uid : email,
+      docObj.acknowledgedAtByAccount,
+      Number(docObj.timestamp || eventTs || 0)
+    );
+  }
+  const cleanUid = String(uid || "").trim();
+  const normEmail = normalizeAccountEmail(email);
+  if (!cleanUid && !normEmail) return false;
+
+  if (Array.isArray(acknowledgedBy)) {
+    for (const item of acknowledgedBy) {
+      const val = String(item || "").trim();
+      if (!val) continue;
+      if (cleanUid && val === cleanUid) return true;
+      const lower = val.toLowerCase();
+      if (normEmail && (lower === normEmail || lower === `email:${normEmail}`)) {
+        return true;
+      }
+    }
+  }
+
+  if (normEmail && Array.isArray(acknowledgedEmails)) {
+    for (const item of acknowledgedEmails) {
+      const lower = String(item || "").trim().toLowerCase();
+      if (lower && (lower === normEmail || lower === `email:${normEmail}`)) {
+        return true;
+      }
+    }
+  }
+
+  if (acknowledgedAtByAccount && typeof acknowledgedAtByAccount === "object") {
+    const slug = getCanonicalAccountSlug(cleanUid, normEmail);
+    const ackTs = Math.max(
+      Number((acknowledgedAtByAccount as any)[slug] || 0),
+      normEmail ? Number((acknowledgedAtByAccount as any)[normEmail] || 0) : 0,
+      cleanUid ? Number((acknowledgedAtByAccount as any)[cleanUid] || 0) : 0
+    );
+    if (ackTs > 0 && (!eventTs || ackTs >= Number(eventTs))) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function getAccountAckLocalStorageKey(uid?: string | null, email?: string | null): string {
+  return `buzz_account_alert_acks_v1_${getCanonicalAccountSlug(uid, email)}`;
+}
+
+interface LocalAccountAckStore {
+  keys: Record<string, number>;
+  lastTsByKind: Record<string, number>;
+}
+
+function loadLocalAccountAckStore(uid?: string | null, email?: string | null): LocalAccountAckStore {
+  try {
+    if (typeof localStorage === "undefined") {
+      return { keys: {}, lastTsByKind: {} };
+    }
+    const raw = localStorage.getItem(getAccountAckLocalStorageKey(uid, email));
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") {
+        return {
+          keys: parsed.keys && typeof parsed.keys === "object" ? parsed.keys : {},
+          lastTsByKind:
+            parsed.lastTsByKind && typeof parsed.lastTsByKind === "object"
+              ? parsed.lastTsByKind
+              : {},
+        };
+      }
+    }
+  } catch {}
+  return { keys: {}, lastTsByKind: {} };
+}
+
+function saveLocalAccountAckStore(
+  uid: string | null | undefined,
+  email: string | null | undefined,
+  store: LocalAccountAckStore
+): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    const entries = Object.entries(store.keys)
+      .filter(([k, ts]) => Boolean(k) && Number(ts) > 0)
+      .sort((a, b) => Number(a[1]) - Number(b[1]))
+      .slice(-300);
+    const trimmedKeys: Record<string, number> = {};
+    for (const [k, ts] of entries) {
+      trimmedKeys[k] = Number(ts);
+    }
+    localStorage.setItem(
+      getAccountAckLocalStorageKey(uid, email),
+      JSON.stringify({
+        keys: trimmedKeys,
+        lastTsByKind: store.lastTsByKind || {},
+      })
+    );
+  } catch {}
+}
+
+export function recordLocalAccountAlertAck(params: {
+  uid?: string | null;
+  email?: string | null;
+  kind: string;
+  keys?: string[];
+  timestamp?: number;
+}): void {
+  const { uid, email, kind, keys = [], timestamp } = params;
+  if (!uid && !email) return;
+  const nativeKind = mapEventKindToNativeKind(kind);
+  const ts = Number(timestamp) > 0 ? Number(timestamp) : Date.now();
+  const store = loadLocalAccountAckStore(uid, email);
+
+  const prevKindTs = Number(store.lastTsByKind[nativeKind] || 0);
+  if (ts > prevKindTs) {
+    store.lastTsByKind[nativeKind] = ts;
+  }
+  const rawKindKey = String(kind || "").trim().toLowerCase();
+  if (rawKindKey && ts > Number(store.lastTsByKind[rawKindKey] || 0)) {
+    store.lastTsByKind[rawKindKey] = ts;
+  }
+
+  for (const rawKey of keys) {
+    const k = String(rawKey || "").trim();
+    if (!k) continue;
+    store.keys[k] = Math.max(Number(store.keys[k] || 0), ts);
+    markNativeAlertHandled(nativeKind, k, ts);
+  }
+  if (keys.length === 0) {
+    markNativeAlertHandled(nativeKind, `${nativeKind}_${ts}`, ts);
+  }
+
+  saveLocalAccountAckStore(uid, email, store);
+}
+
+export function wasAccountAlertAcknowledged(params: {
+  uid?: string | null;
+  email?: string | null;
+  kind?: string;
+  id?: string;
+  canonicalKey?: string;
+  timestamp?: number;
+}): boolean {
+  const { uid, email, kind, id, canonicalKey, timestamp } = params;
+  if (!uid && !email) return false;
+  const store = loadLocalAccountAckStore(uid, email);
+  const cleanId = String(id || "").trim();
+  const cleanCanonical = String(canonicalKey || "").trim();
+  const ts = Number(timestamp) || 0;
+
+  if (cleanId && Number(store.keys[cleanId] || 0) > 0) return true;
+  if (cleanCanonical && Number(store.keys[cleanCanonical] || 0) > 0) return true;
+
+  const nativeKind = mapEventKindToNativeKind(kind);
+  const rawKind = String(kind || "").trim().toLowerCase();
+  // For singleton/timestamped account-wide alerts (broadcast, security, buy_cost_reminder), honor kind-level timestamp watermark
+  if (
+    ts > 0 &&
+    (nativeKind === "broadcast" ||
+      nativeKind === "security" ||
+      rawKind === "buy_cost_reminder")
+  ) {
+    const kindWatermark = Math.max(
+      Number(store.lastTsByKind[nativeKind] || 0),
+      rawKind ? Number(store.lastTsByKind[rawKind] || 0) : 0
+    );
+    if (kindWatermark >= ts) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Publishes an account-level alert acknowledgment to the Cloudflare Durable Object Notification Hub
+ * so every other phone/PC logged into the same account (same UID or same normalized email) immediately
+ * suppresses and dismisses that alert while keeping other accounts independent.
+ */
+export async function acknowledgeCloudflareEvent(payload: {
+  uid?: string | null;
+  email?: string | null;
+  kind: string;
+  eventId?: string;
+  eventIds?: string[];
+  canonicalKey?: string;
+  canonicalKeys?: string[];
+  timestamp?: number;
+}): Promise<boolean> {
+  const uid = String(payload.uid || "").trim();
+  const email = normalizeAccountEmail(payload.email);
+  if (!uid && !email) return false;
+
+  const eventIds = Array.from(
+    new Set(
+      [
+        ...(payload.eventId ? [payload.eventId] : []),
+        ...(Array.isArray(payload.eventIds) ? payload.eventIds : []),
+      ]
+        .map((x) => String(x || "").trim())
+        .filter(Boolean)
+    )
+  );
+  const canonicalKeys = Array.from(
+    new Set(
+      [
+        ...(payload.canonicalKey ? [payload.canonicalKey] : []),
+        ...(Array.isArray(payload.canonicalKeys) ? payload.canonicalKeys : []),
+      ]
+        .map((x) => String(x || "").trim())
+        .filter(Boolean)
+    )
+  );
+  const ts = Number(payload.timestamp) > 0 ? Number(payload.timestamp) : Date.now();
+
+  recordLocalAccountAlertAck({
+    uid,
+    email,
+    kind: payload.kind,
+    keys: [...eventIds, ...canonicalKeys],
+    timestamp: ts,
+  });
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    const res = await fetch(`${CLOUDFLARE_EDGE_AI_URL}/api/events/ack`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        uid,
+        email,
+        kind: String(payload.kind || "stock").trim().toLowerCase(),
+        eventIds,
+        canonicalKeys,
+        timestamp: ts,
+        deviceId: getDeviceId(),
+      }),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Fetches cross-platform Buzz AI chat history for an account (keyed by normalized email or UID) from Cloudflare Edge.
+ */
+export async function fetchEdgeAiChatHistory(params: {
+  email?: string | null;
+  uid?: string | null;
+}): Promise<{ messages: any[]; clearedAt: number; updatedAt: number } | null> {
+  const email = normalizeAccountEmail(params.email);
+  const uid = String(params.uid || "").trim();
+  if (!email && !uid) return null;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    const qs = `?email=${encodeURIComponent(email)}&uid=${encodeURIComponent(uid)}`;
+    const res = await fetch(`${CLOUDFLARE_EDGE_AI_URL}/api/chat/history${qs}`, {
+      method: "GET",
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    if (data?.ok && data?.found) {
+      return {
+        messages: Array.isArray(data.messages) ? data.messages : [],
+        clearedAt: Number(data.clearedAt || 0),
+        updatedAt: Number(data.updatedAt || 0),
+      };
+    }
+  } catch {}
+  return null;
+}
+
+/**
+ * Saves cross-platform Buzz AI chat history for an account (keyed by normalized email or UID) to Cloudflare Edge.
+ */
+export async function pushEdgeAiChatHistory(params: {
+  email?: string | null;
+  uid?: string | null;
+  messages: any[];
+  clearedAt?: number;
+  updatedAt?: number;
+}): Promise<boolean> {
+  const email = normalizeAccountEmail(params.email);
+  const uid = String(params.uid || "").trim();
+  if (!email && !uid) return false;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    const res = await fetch(`${CLOUDFLARE_EDGE_AI_URL}/api/chat/history`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email,
+        uid,
+        messages: Array.isArray(params.messages) ? params.messages : [],
+        clearedAt: Number(params.clearedAt || 0),
+        updatedAt: Number(params.updatedAt || Date.now()),
+      }),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    return res.ok;
+  } catch {
+    return false;
+  }
 }
 
 export const EVENT_EXPIRY_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours (1 day auto-expiry)
@@ -560,15 +923,21 @@ export function doesCloudflareEventMatchClient(
 
 export function shouldDisplayInAppBroadcast(
   data: {
+    id?: string;
+    canonicalKey?: string;
     timestamp?: number | unknown;
     targetAudience?: string | unknown;
     senderUid?: string;
+    senderEmail?: string;
     senderDeviceId?: string;
     acknowledgedBy?: unknown;
+    acknowledgedEmails?: unknown;
+    acknowledgedAtByAccount?: Record<string, number> | null;
     acknowledgedDevices?: unknown;
   } | null | undefined,
   client: {
     uid?: string;
+    email?: string;
     deviceId?: string;
     isAdmin?: boolean;
     isRealAdmin?: boolean;
@@ -597,6 +966,7 @@ export function shouldDisplayInAppBroadcast(
   const senderUid = String(data.senderUid || "").trim();
   const clientDeviceId = String(client.deviceId || "").trim();
   const clientUid = String(client.uid || "").trim();
+  const clientEmail = normalizeAccountEmail(client.email);
 
   if (senderDeviceId && clientDeviceId) {
     if (senderDeviceId === clientDeviceId) return false;
@@ -616,11 +986,28 @@ export function shouldDisplayInAppBroadcast(
   ) {
     return false;
   }
-  // Always honor uid-level acknowledgedBy so reinstalling on another phone never re-displays an already seen/dismissed broadcast
+  // Always honor account-level acknowledgment (UID or normalized email) so confirming on 1 device dismisses for all devices of that same account
   if (
-    clientUid &&
-    Array.isArray(data.acknowledgedBy) &&
-    data.acknowledgedBy.includes(clientUid)
+    isAcknowledgedByAccount(
+      data.acknowledgedBy,
+      data.acknowledgedEmails,
+      clientUid,
+      clientEmail,
+      data.acknowledgedAtByAccount,
+      ts
+    )
+  ) {
+    return false;
+  }
+  if (
+    wasAccountAlertAcknowledged({
+      uid: clientUid,
+      email: clientEmail,
+      kind: "broadcast",
+      id: data.id || `broadcast_${ts}`,
+      canonicalKey: data.canonicalKey || `admin_broadcast_${ts}`,
+      timestamp: ts,
+    })
   ) {
     return false;
   }
@@ -729,6 +1116,32 @@ function handleIncomingCloudflareEvent(
 
   const nativeKind = mapEventKindToNativeKind(ev.kind);
   const ttlMs = nativeKind === "stock" ? 180000 : EVENT_EXPIRY_TTL_MS;
+
+  // Check if this account (by UID or email across PC & phones) has already acknowledged this alert
+  const clientEmail = normalizeAccountEmail(clientRole?.email);
+  if (
+    isAcknowledgedByAccount(
+      ev.acknowledgedByUids || (ev as any).acknowledgedBy,
+      ev.acknowledgedByEmails || (ev as any).acknowledgedEmails,
+      uid,
+      clientEmail,
+      null,
+      ts
+    ) ||
+    wasAccountAlertAcknowledged({
+      uid,
+      email: clientEmail,
+      kind: ev.kind,
+      id: ev.id,
+      canonicalKey,
+      timestamp: ts,
+    })
+  ) {
+    IN_MEMORY_SEEN_KEYS.set(canonicalKey, now);
+    markNativeAlertHandled(nativeKind, ev.id, ts);
+    markNativeAlertHandled(nativeKind, canonicalKey, ts);
+    return;
+  }
 
   // Fast in-memory guard prevents simultaneous WebSocket + pull delivery in the same tick
   const seenPrev = IN_MEMORY_SEEN_KEYS.get(canonicalKey) || 0;
@@ -1027,6 +1440,33 @@ export function startCloudflareEventStream(
             const latest = Number(data.latestCursor || 0);
             if (latest > 0 && Number(data.missedCount || 0) === 0) {
               advanceUnifiedEventCursor(uid, latest);
+            }
+            return;
+          }
+          if (data?.type === "ack" && data.ack) {
+            const ack = data.ack;
+            const ackUid = String(ack.uid || "").trim();
+            const ackEmail = normalizeAccountEmail(ack.email);
+            const currentEmail = normalizeAccountEmail(options?.email);
+            const isSameAccount =
+              (ackUid && ackUid === uid) || (ackEmail && currentEmail && ackEmail === currentEmail);
+            if (isSameAccount) {
+              const keys = [
+                ...(Array.isArray(ack.eventIds) ? ack.eventIds : []),
+                ...(Array.isArray(ack.canonicalKeys) ? ack.canonicalKeys : []),
+              ];
+              recordLocalAccountAlertAck({
+                uid,
+                email: currentEmail,
+                kind: String(ack.kind || "stock"),
+                keys,
+                timestamp: Number(ack.timestamp) || Date.now(),
+              });
+              if (typeof window !== "undefined") {
+                window.dispatchEvent(
+                  new CustomEvent("buzzAccountAlertAcknowledged", { detail: ack })
+                );
+              }
             }
             return;
           }

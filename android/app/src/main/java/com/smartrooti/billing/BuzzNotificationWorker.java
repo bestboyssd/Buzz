@@ -562,6 +562,33 @@ public class BuzzNotificationWorker extends Worker {
         return true;
     }
 
+    private static boolean isEventAcknowledgedByAccount(JSONObject ev, String rawUid, String rawEmail) {
+        if (ev == null) return false;
+        String uid = rawUid != null ? rawUid.trim() : "";
+        String email = rawEmail != null ? rawEmail.trim().toLowerCase() : "";
+        if (!uid.isEmpty()) {
+            JSONArray ackUids = ev.optJSONArray("acknowledgedByUids");
+            if (ackUids != null) {
+                for (int i = 0; i < ackUids.length(); i++) {
+                    if (uid.equals(ackUids.optString(i, "").trim())) {
+                        return true;
+                    }
+                }
+            }
+        }
+        if (!email.isEmpty()) {
+            JSONArray ackEmails = ev.optJSONArray("acknowledgedByEmails");
+            if (ackEmails != null) {
+                for (int i = 0; i < ackEmails.length(); i++) {
+                    if (email.equals(ackEmails.optString(i, "").trim().toLowerCase())) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
     private static boolean checkCloudflareEvents(Context context, SharedPreferences prefs, boolean isFirstRun) {
         try {
             String currentUid = prefs.getString("current_uid", "");
@@ -607,6 +634,11 @@ public class BuzzNotificationWorker extends Worker {
                     long ts = ev.optLong("timestamp", evCursor > 0L ? evCursor : System.currentTimeMillis());
 
                     if (evId.isEmpty()) continue;
+                    if (isEventAcknowledgedByAccount(ev, currentUid, currentEmail)) {
+                        markAlertHandled(context, kind, evId, ts);
+                        markAlertHandled(context, kind, canonicalKey, ts);
+                        continue;
+                    }
                     if (!doesEventMatchNativeRole(ev, currentUid, currentEmail, isAdmin, isRealAdmin, deviceId)) {
                         continue;
                     }

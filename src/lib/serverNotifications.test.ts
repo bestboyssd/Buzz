@@ -4,6 +4,7 @@ import {
   buildCanonicalKey,
   normalizeServerEvent,
   appendEventsToState,
+  acknowledgeEventsInState,
   filterEventsForClient,
   pruneRestockedStockEvents,
   classifyStockDrop,
@@ -13,6 +14,7 @@ import {
   mapEventKindToNativeKind,
   shouldDisplayInAppBroadcast,
   isStaleOrRestockedStockEvent,
+  isAcknowledgedByAccount,
 } from "./cloudflareEvents";
 
 describe("Server-side Notification Hub (Cloudflare BuzzNotificationHub)", () => {
@@ -461,5 +463,163 @@ describe("Server-side Notification Hub (Cloudflare BuzzNotificationHub)", () => 
     assert.equal(getDeterministicNotificationId(ev.canonicalKey), 141217742);
     assert.equal(classifyStockDrop(5, 0), "out_of_stock");
   });
+
+  it("acknowledging an alert on one device (PC) suppresses it on all other devices (2 phones) of the SAME account even with different UIDs, while a DIFFERENT account still receives it", () => {
+    const now = 1700000000000;
+    const { nextStore } = appendEventsToState(
+      { lastCursor: 0, events: [] },
+      [
+        {
+          id: "sec_lockout_99",
+          kind: "security",
+          title: "🚨 Security Alert: Failed PIN Lockout",
+          body: "Someone entered 3 wrong PIN attempts",
+          canonicalKey: "security_alert_sec_lockout_99",
+          sourceUid: "intruder_uid",
+          sourceEmail: "intruder@shop.com",
+          sourceDeviceId: "dev_intruder",
+          timestamp: now,
+        },
+        {
+          id: "bcast_all_99",
+          kind: "broadcast",
+          title: "🔔 Important Update",
+          body: "Please check inventory",
+          canonicalKey: "admin_broadcast_1700000000000",
+          targetAudience: "all",
+          sourceUid: "sender_admin",
+          sourceDeviceId: "dev_sender",
+          timestamp: now + 1,
+        },
+      ],
+      now
+    );
+
+    // Suppose Owner signs into 1 PC (Web Auth -> uid_pc_web) and 2 Phones (Android Auth -> uid_phone_android)
+    // with the SAME Google email: suman.das.199972@gmail.com
+    const ownerEmail = "suman.das.199972@gmail.com";
+    const ownerPcUid = "uid_pc_web_tidy_byte";
+    const ownerPhoneUid = "uid_phone_android_buzz_8521";
+
+    // And a second admin account is signed in with a DIFFERENT Google email
+    const otherAdminEmail = "second.admin@gmail.com";
+    const otherAdminUid = "uid_second_admin";
+
+    // Before acknowledging: PC, Phone 1, Phone 2, and Second Admin all see both alerts
+    assert.equal(
+      filterEventsForClient(
+        nextStore.events,
+        { since: 1, uid: ownerPcUid, email: ownerEmail, isRealAdmin: true, deviceId: "dev_pc" },
+        now + 10
+      ).length,
+      2
+    );
+    assert.equal(
+      filterEventsForClient(
+        nextStore.events,
+        { since: 1, uid: ownerPhoneUid, email: ownerEmail, isRealAdmin: true, deviceId: "dev_phone_1" },
+        now + 10
+      ).length,
+      2
+    );
+
+    // Owner acknowledges the security alert AND broadcast on their PC (uid_pc_web_tidy_byte)
+    const ack1 = acknowledgeEventsInState(
+      nextStore,
+      {
+        kind: "security",
+        eventId: "sec_lockout_99",
+        canonicalKey: "security_alert_sec_lockout_99",
+        uid: ownerPcUid,
+        email: ownerEmail,
+        timestamp: now,
+      },
+      now + 20
+    );
+    const ack2 = acknowledgeEventsInState(
+      ack1.nextStore,
+      {
+        kind: "broadcast",
+        eventId: "bcast_all_99",
+        canonicalKey: "admin_broadcast_1700000000000",
+        uid: ownerPcUid,
+        email: ownerEmail,
+        timestamp: now + 1,
+      },
+      now + 25
+    );
+
+    const updatedEvents = ack2.nextStore.events;
+
+    // Now Phone 1 and Phone 2 (which have a DIFFERENT Firebase UID `ownerPhoneUid`, but the SAME `ownerEmail`)
+    // must NOT receive those acknowledged alerts anymore!
+    assert.deepEqual(
+      filterEventsForClient(
+        updatedEvents,
+        { since: 1, uid: ownerPhoneUid, email: ownerEmail, isRealAdmin: true, deviceId: "dev_phone_1" },
+        now + 30
+      ),
+      []
+    );
+    assert.deepEqual(
+      filterEventsForClient(
+        updatedEvents,
+        { since: 1, uid: ownerPhoneUid, email: ownerEmail, isRealAdmin: true, deviceId: "dev_phone_2" },
+        now + 30
+      ),
+      []
+    );
+
+    // Meanwhile, the DIFFERENT account (otherAdminUid / otherAdminEmail) STILL receives both alerts
+    // because it has not acknowledged them yet!
+    const otherAccountEvents = filterEventsForClient(
+      updatedEvents,
+      {
+        since: 1,
+        uid: otherAdminUid,
+        email: otherAdminEmail,
+        role: "superadmin",
+        isRealAdmin: true,
+        deviceId: "dev_other_phone",
+      },
+      now + 30
+    ).map((e) => e.id);
+    assert.deepEqual(otherAccountEvents, ["sec_lockout_99", "bcast_all_99"]);
+
+    // Also verify client-side Firestore helper `isAcknowledgedByAccount` and `shouldDisplayInAppBroadcast`
+    // match across normalized email even when UID differs between PC and Phone
+    const firestoreBroadcastDoc = {
+      timestamp: now + 1,
+      targetAudience: "all",
+      acknowledgedBy: [ownerPcUid, `email:${ownerEmail}`],
+      acknowledgedEmails: [ownerEmail],
+    };
+    assert.equal(isAcknowledgedByAccount(firestoreBroadcastDoc, ownerPhoneUid, ownerEmail), true);
+    assert.equal(isAcknowledgedByAccount(firestoreBroadcastDoc, otherAdminUid, otherAdminEmail), false);
+
+    assert.equal(
+      shouldDisplayInAppBroadcast(firestoreBroadcastDoc, {
+        uid: ownerPhoneUid,
+        email: ownerEmail,
+        deviceId: "dev_phone_1",
+        isAdmin: true,
+        dismissedTs: 0,
+        now: now + 50,
+      }),
+      false
+    );
+    assert.equal(
+      shouldDisplayInAppBroadcast(firestoreBroadcastDoc, {
+        uid: otherAdminUid,
+        email: otherAdminEmail,
+        deviceId: "dev_other_phone",
+        isAdmin: true,
+        dismissedTs: 0,
+        now: now + 50,
+      }),
+      true
+    );
+  });
 });
+
 

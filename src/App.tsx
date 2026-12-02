@@ -43,6 +43,13 @@ import {
   getUnifiedEventCursor,
   getOrSeedUserInstallBaselineTs,
   shouldDisplayInAppBroadcast,
+  getCanonicalAccountSlug,
+  getAccountIdentityTokens,
+  isAcknowledgedByAccount,
+  recordLocalAccountAlertAck,
+  wasAccountAlertAcknowledged,
+  acknowledgeCloudflareEvent,
+  normalizeAccountEmail,
   EVENT_EXPIRY_TTL_MS,
 } from "./lib/cloudflareEvents";
 import { triggerHaptic } from "./lib/haptics";
@@ -222,15 +229,62 @@ function AppContent() {
   const [offlineConflictAlerts, setOfflineConflictAlerts] = useState<SyncConflictRecord[]>([]);
   const [isRetryingConflicts, setIsRetryingConflicts] = useState(false);
 
+  const accountAckDocId = user?.uid
+    ? `alert_acks_${getCanonicalAccountSlug(user.uid, user.email)}`
+    : "";
+
   const dismissTopConflictAlert = () => {
     const target = offlineConflictAlerts[0];
     if (target?.id && user?.uid) {
+      const accountSlug = getCanonicalAccountSlug(user.uid, user.email);
+      const normEmail = normalizeAccountEmail(user.email);
+      const identityTokens = getAccountIdentityTokens(user.uid, normEmail);
+      const ts = Number(target.failedAt || target.conflictDetectedAt || target.billDate) || Date.now();
+      const canonicalKey = `offline_conflict_${target.id}`;
       try {
-        const k = `dismissed_sync_conflict_ids_${user.uid}`;
-        const prev = JSON.parse(localStorage.getItem(k) || "[]");
-        const next = Array.from(new Set([...(Array.isArray(prev) ? prev : []), target.id])).slice(-200);
-        localStorage.setItem(k, JSON.stringify(next));
+        for (const k of [
+          `dismissed_sync_conflict_ids_${user.uid}`,
+          `dismissed_sync_conflict_ids_${accountSlug}`,
+        ]) {
+          const prev = JSON.parse(localStorage.getItem(k) || "[]");
+          const next = Array.from(new Set([...(Array.isArray(prev) ? prev : []), target.id])).slice(-200);
+          localStorage.setItem(k, JSON.stringify(next));
+        }
       } catch {}
+
+      markNativeAlertHandled("conflict", target.id, ts);
+      markNativeAlertHandled("conflict", canonicalKey, ts);
+
+      setDoc(
+        doc(db, "sync_conflicts", target.id),
+        {
+          acknowledgedBy: arrayUnion(...identityTokens),
+          ...(normEmail ? { acknowledgedEmails: arrayUnion(normEmail) } : {}),
+        },
+        { merge: true }
+      ).catch(() => {});
+
+      if (accountAckDocId) {
+        setDoc(
+          doc(db, "settings", accountAckDocId),
+          {
+            uid: user.uid,
+            email: normEmail,
+            dismissedConflictIds: arrayUnion(target.id),
+            updatedAt: Date.now(),
+          },
+          { merge: true }
+        ).catch(() => {});
+      }
+
+      acknowledgeCloudflareEvent({
+        uid: user.uid,
+        email: normEmail,
+        kind: "conflict",
+        eventIds: [target.id, canonicalKey],
+        canonicalKeys: [canonicalKey],
+        timestamp: ts,
+      }).catch(() => {});
     }
     setOfflineConflictAlerts((prev) => prev.slice(1));
   };
@@ -363,34 +417,59 @@ function AppContent() {
   // (OS push notifications are delivered exclusively by the authoritative Cloudflare Server Notification Hub)
   useEffect(() => {
     if (!user?.uid) return;
+    const accountSlug = getCanonicalAccountSlug(user.uid, user.email);
     const dismissedKey = `dismissed_sync_conflict_ids_${user.uid}`;
+    const dismissedSlugKey = `dismissed_sync_conflict_ids_${accountSlug}`;
 
-    const readIdSet = (k: string): Set<string> => {
-      try {
-        const raw = localStorage.getItem(k);
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) return new Set(parsed.map(String));
-        }
-      } catch {}
-      return new Set();
+    const readIdSet = (...keys: string[]): Set<string> => {
+      const set = new Set<string>();
+      for (const k of keys) {
+        try {
+          const raw = localStorage.getItem(k);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) {
+              parsed.forEach((id) => set.add(String(id)));
+            }
+          }
+        } catch {}
+      }
+      return set;
     };
 
     const unsubscribe = onSnapshot(
       collection(db, "sync_conflicts"),
       (snapshot) => {
         const userCanSeeAll = Boolean(isRealAdmin);
-        const dismissedIds = readIdSet(dismissedKey);
+        const dismissedIds = readIdSet(dismissedKey, dismissedSlugKey);
 
         const activeRelevant: SyncConflictRecord[] = [];
         snapshot.forEach((docSnap) => {
-          const rec = { ...(docSnap.data() as SyncConflictRecord), id: docSnap.id };
+          const rawData = docSnap.data() as any;
+          const rec = { ...(rawData as SyncConflictRecord), id: docSnap.id };
           if (rec.status !== "unresolved") return;
           if (!userCanSeeAll && rec.userId !== user.uid) return;
+          if (
+            isAcknowledgedByAccount(
+              rawData?.acknowledgedBy,
+              rawData?.acknowledgedEmails,
+              user.uid,
+              user.email
+            ) ||
+            wasAccountAlertAcknowledged({
+              uid: user.uid,
+              email: user.email,
+              kind: "conflict",
+              id: rec.id,
+              canonicalKey: `offline_conflict_${rec.id}`,
+            })
+          ) {
+            return;
+          }
           activeRelevant.push(rec);
         });
 
-        // Keep modal/banner state synced with any unresolved conflicts not dismissed locally
+        // Keep modal/banner state synced with any unresolved conflicts not dismissed by this account
         const modalCandidates = activeRelevant
           .filter((c) => !dismissedIds.has(c.id))
           .sort(
@@ -415,15 +494,25 @@ function AppContent() {
     );
 
     return () => unsubscribe();
-  }, [user?.uid, isAdmin, isRealAdmin]);
+  }, [user?.uid, user?.email, isAdmin, isRealAdmin]);
 
-  const getDismissedKey = (uid?: string) =>
+  const getDismissedKey = (uid?: string, email?: string | null) => {
+    const slug = getCanonicalAccountSlug(uid || user?.uid, email ?? user?.email);
+    return slug !== "guest" ? `dismissedSecurityMessageTime_${slug}` : "dismissedSecurityMessageTime";
+  };
+  const getLegacyUidDismissedKey = (uid?: string) =>
     uid ? `dismissedSecurityMessageTime_${uid}` : user ? `dismissedSecurityMessageTime_${user.uid}` : "dismissedSecurityMessageTime";
   const getNotifiedKey = (uid?: string) =>
     uid ? `lastSecurityNotifiedTime_${uid}` : user ? `lastSecurityNotifiedTime_${user.uid}` : "lastSecurityNotifiedTime";
 
+  const getStoredDismissedSecurityTime = (uid?: string, email?: string | null): number => {
+    const bySlug = parseInt(localStorage.getItem(getDismissedKey(uid, email)) || "0", 10) || 0;
+    const byUid = parseInt(localStorage.getItem(getLegacyUidDismissedKey(uid)) || "0", 10) || 0;
+    return Math.max(bySlug, byUid);
+  };
+
   const [dismissedMessageTime, setDismissedMessageTime] = useState<number>(() => {
-    return parseInt(localStorage.getItem(getDismissedKey()) || "0", 10);
+    return getStoredDismissedSecurityTime();
   });
 
   // Keep state in sync with user changes and reset session baseline so new/switched accounts are never showered with old notifications
@@ -437,11 +526,11 @@ function AppContent() {
       lastNotifiedRef.current = 0;
       return;
     }
-    const userDismissed = parseInt(localStorage.getItem(getDismissedKey(user.uid)) || "0", 10);
+    const userDismissed = getStoredDismissedSecurityTime(user.uid, user.email);
     const userNotified = parseInt(localStorage.getItem(getNotifiedKey(user.uid)) || "0", 10);
     setDismissedMessageTime(userDismissed);
     lastNotifiedRef.current = userNotified;
-  }, [user?.uid]);
+  }, [user?.uid, user?.email]);
 
   // Synchronize auth role & deviceId into Android native SharedPreferences so background worker honors role, sender, and device boundaries.
   // Never wipe current_uid while Firebase Auth is still initializing on cold start (loading === true).
@@ -461,24 +550,47 @@ function AppContent() {
 
   const handleDismissSecurityMessage = (alertObj: any) => {
     const timestamp = Number(alertObj?.timestamp) || Date.now();
-    setDismissedMessageTime(timestamp);
+    setDismissedMessageTime((prev) => Math.max(prev, timestamp));
     setSecurityMessage(null);
     if (user?.uid) {
-      localStorage.setItem(getDismissedKey(user.uid), timestamp.toString());
-      // Record per-admin acknowledgment in Firestore without deleting or hiding the alert for other admins
+      const normEmail = normalizeAccountEmail(user.email);
+      const accountSlug = getCanonicalAccountSlug(user.uid, normEmail);
+      const identityTokens = getAccountIdentityTokens(user.uid, normEmail);
+
+      localStorage.setItem(getDismissedKey(user.uid, normEmail), timestamp.toString());
+      localStorage.setItem(getLegacyUidDismissedKey(user.uid), timestamp.toString());
+
+      // Record per-account acknowledgment (both UID and normalized email) in Firestore so
+      // acknowledging on 1 device (PC or Phone 1) dismisses it for all devices of this same account,
+      // while other admin accounts still receive and acknowledge it independently!
       const updatedEvents = Array.isArray(alertObj?.events)
         ? alertObj.events.map((ev: any) => ({
             ...ev,
             acknowledgedBy: Array.from(
-              new Set([...(Array.isArray(ev?.acknowledgedBy) ? ev.acknowledgedBy : []), user.uid])
+              new Set([
+                ...(Array.isArray(ev?.acknowledgedBy) ? ev.acknowledgedBy : []),
+                ...identityTokens,
+              ])
             ),
+            ...(normEmail
+              ? {
+                  acknowledgedEmails: Array.from(
+                    new Set([
+                      ...(Array.isArray(ev?.acknowledgedEmails) ? ev.acknowledgedEmails : []),
+                      normEmail,
+                    ])
+                  ),
+                }
+              : {}),
           }))
         : undefined;
 
       setDoc(
         doc(db, "settings", "global_security_message"),
         {
-          acknowledgedBy: arrayUnion(user.uid),
+          acknowledgedBy: arrayUnion(...identityTokens),
+          ...(normEmail ? { acknowledgedEmails: arrayUnion(normEmail) } : {}),
+          [`acknowledgedAtByAccount.${accountSlug}`]: timestamp,
           ...(updatedEvents ? { events: updatedEvents } : {}),
         },
         { merge: true }
@@ -490,28 +602,84 @@ function AppContent() {
       if (Array.isArray(alertObj?.unreadEvents)) {
         alertObj.unreadEvents.forEach((ev: any) => {
           const eid = ev?.alertId || ev?.id;
-          if (eid && !String(eid).startsWith("legacy_")) allIdsToAck.add(String(eid));
+          if (eid) allIdsToAck.add(String(eid));
         });
       }
+      if (Array.isArray(alertObj?.events)) {
+        alertObj.events.forEach((ev: any) => {
+          const eid = ev?.alertId || ev?.id;
+          if (eid) allIdsToAck.add(String(eid));
+        });
+      }
+
+      const canonicalKeys: string[] = [];
       allIdsToAck.forEach((targetAlertId) => {
+        const cleanId = String(targetAlertId).trim();
+        if (!cleanId) return;
+        const cKey = cleanId.startsWith("security_alert_") ? cleanId : `security_alert_${cleanId}`;
+        canonicalKeys.push(cKey);
+        markNativeAlertHandled("security", cleanId, timestamp);
+        markNativeAlertHandled("security", cKey, timestamp);
+        if (!cleanId.startsWith("legacy_") && !cleanId.startsWith("ev_")) {
+          setDoc(
+            doc(db, "security_alerts", cleanId),
+            {
+              acknowledgedBy: arrayUnion(...identityTokens),
+              ...(normEmail ? { acknowledgedEmails: arrayUnion(normEmail) } : {}),
+              [`acknowledgedAtByAccount.${accountSlug}`]: timestamp,
+            },
+            { merge: true }
+          ).catch(() => {});
+        }
+      });
+
+      if (accountAckDocId) {
         setDoc(
-          doc(db, "security_alerts", targetAlertId),
-          { acknowledgedBy: arrayUnion(user.uid) },
+          doc(db, "settings", accountAckDocId),
+          {
+            uid: user.uid,
+            email: normEmail,
+            securityAckTs: timestamp,
+            ...(allIdsToAck.size > 0
+              ? { securityAckIds: arrayUnion(...Array.from(allIdsToAck)) }
+              : {}),
+            updatedAt: Date.now(),
+          },
           { merge: true }
         ).catch(() => {});
-      });
+      }
+
+      acknowledgeCloudflareEvent({
+        uid: user.uid,
+        email: normEmail,
+        kind: "security",
+        eventIds: Array.from(allIdsToAck),
+        canonicalKeys,
+        timestamp,
+      }).catch(() => {});
     }
   };
 
   // Admin Broadcast Notification Listener (Target: All, Admins Only, or Normal Users)
   const lastBroadcastNotifiedRef = useRef<number>(0);
-  const getDismissedBroadcastKey = (uid?: string) =>
+  const latestFirestoreBroadcastRef = useRef<any | null>(null);
+  const getDismissedBroadcastKey = (uid?: string, email?: string | null) => {
+    const slug = getCanonicalAccountSlug(uid || user?.uid, email ?? user?.email);
+    return slug !== "guest" ? `dismissedBroadcastTime_${slug}` : "dismissedBroadcastTime";
+  };
+  const getLegacyUidDismissedBroadcastKey = (uid?: string) =>
     uid ? `dismissedBroadcastTime_${uid}` : user ? `dismissedBroadcastTime_${user.uid}` : "dismissedBroadcastTime";
   const getNotifiedBroadcastKey = (uid?: string) =>
     uid ? `lastBroadcastNotifiedTime_${uid}` : user ? `lastBroadcastNotifiedTime_${user.uid}` : "lastBroadcastNotifiedTime";
 
+  const getStoredDismissedBroadcastTime = (uid?: string, email?: string | null): number => {
+    const bySlug = parseInt(localStorage.getItem(getDismissedBroadcastKey(uid, email)) || "0", 10) || 0;
+    const byUid = parseInt(localStorage.getItem(getLegacyUidDismissedBroadcastKey(uid)) || "0", 10) || 0;
+    return Math.max(bySlug, byUid);
+  };
+
   const [dismissedBroadcastTime, setDismissedBroadcastTime] = useState<number>(() => {
-    return parseInt(localStorage.getItem(getDismissedBroadcastKey()) || "0", 10);
+    return getStoredDismissedBroadcastTime();
   });
 
   useEffect(() => {
@@ -519,12 +687,12 @@ function AppContent() {
       setBroadcastNotification(null);
       setDismissedBroadcastTime(0);
       lastBroadcastNotifiedRef.current = 0;
+      latestFirestoreBroadcastRef.current = null;
       return;
     }
     const currentUid = user.uid;
-    setDismissedBroadcastTime(
-      parseInt(localStorage.getItem(getDismissedBroadcastKey(currentUid)) || "0", 10)
-    );
+    const currentEmail = normalizeAccountEmail(user.email);
+    setDismissedBroadcastTime(getStoredDismissedBroadcastTime(currentUid, currentEmail));
     lastBroadcastNotifiedRef.current = parseInt(
       localStorage.getItem(getNotifiedBroadcastKey(currentUid)) || "0",
       10
@@ -535,18 +703,19 @@ function AppContent() {
       ? new Date(user.metadata.creationTime).getTime()
       : 0;
     const installBaselineTs = getOrSeedUserInstallBaselineTs(currentUid, userCreatedAt);
-    const getLatestDismissedTs = () =>
-      parseInt(localStorage.getItem(getDismissedBroadcastKey(currentUid)) || "0", 10);
+    const getLatestDismissedTs = () => getStoredDismissedBroadcastTime(currentUid, currentEmail);
 
     const broadcastDocRef = doc(db, "settings", "admin_broadcast_notification");
     const unsubBroadcast = onSnapshot(
       broadcastDocRef,
       (docSnap) => {
         if (!docSnap.exists()) {
+          latestFirestoreBroadcastRef.current = null;
           setBroadcastNotification(null);
           return;
         }
         const data = docSnap.data();
+        latestFirestoreBroadcastRef.current = data;
         const ts = Number(data?.timestamp) || 0;
         const now = Date.now();
         // Automatically purge broadcast notifications older than 1 day (24 hours)
@@ -560,6 +729,7 @@ function AppContent() {
         if (
           !shouldDisplayInAppBroadcast(data, {
             uid: currentUid,
+            email: currentEmail,
             deviceId,
             isAdmin,
             isRealAdmin,
@@ -571,14 +741,30 @@ function AppContent() {
         ) {
           setBroadcastNotification(null);
           const ackDevices = Array.isArray(data?.acknowledgedDevices) ? data.acknowledgedDevices : [];
-          const ackUids = Array.isArray(data?.acknowledgedBy) ? data.acknowledgedBy : [];
+          const ackedByAcct = isAcknowledgedByAccount(
+            data?.acknowledgedBy,
+            (data as any)?.acknowledgedEmails,
+            currentUid,
+            currentEmail,
+            (data as any)?.acknowledgedAtByAccount,
+            ts
+          );
           if (
             ts > 0 &&
             (ts <= dismissedTs ||
               (deviceId && ackDevices.includes(deviceId)) ||
-              ackUids.includes(currentUid))
+              ackedByAcct)
           ) {
-            markNativeAlertHandled("broadcast", `admin_broadcast_${ts}`, ts);
+            recordLocalAccountAlertAck({
+              uid: currentUid,
+              email: currentEmail,
+              kind: "broadcast",
+              keys: [`admin_broadcast_${ts}`, `broadcast_${ts}`],
+              timestamp: ts,
+            });
+            localStorage.setItem(getDismissedBroadcastKey(currentUid, currentEmail), String(Math.max(dismissedTs, ts)));
+            localStorage.setItem(getLegacyUidDismissedBroadcastKey(currentUid), String(Math.max(dismissedTs, ts)));
+            setDismissedBroadcastTime((prev) => Math.max(prev, ts));
           }
           return;
         }
@@ -594,8 +780,27 @@ function AppContent() {
       const ev = (event as CustomEvent)?.detail;
       if (!ev) return;
       const ts = Number(ev.timestamp || ev.cursor) || 0;
+      const liveFs =
+        latestFirestoreBroadcastRef.current &&
+        Number(latestFirestoreBroadcastRef.current.timestamp) === ts
+          ? latestFirestoreBroadcastRef.current
+          : null;
+      const mergedAckBy = Array.from(
+        new Set([
+          ...(Array.isArray(ev.acknowledgedByUids) ? ev.acknowledgedByUids : []),
+          ...(Array.isArray(ev.acknowledgedBy) ? ev.acknowledgedBy : []),
+          ...(Array.isArray(liveFs?.acknowledgedBy) ? liveFs.acknowledgedBy : []),
+        ])
+      );
+      const mergedAckEmails = Array.from(
+        new Set([
+          ...(Array.isArray(ev.acknowledgedByEmails) ? ev.acknowledgedByEmails : []),
+          ...(Array.isArray(liveFs?.acknowledgedEmails) ? liveFs.acknowledgedEmails : []),
+        ])
+      );
       const normalizedModal = {
         id: ev.id || `broadcast_${ts}`,
+        canonicalKey: ev.canonicalKey || `admin_broadcast_${ts}`,
         title: String(ev.title || "Admin Announcement").replace(/^🔔\s*/, "").trim() || "Admin Announcement",
         message: String(ev.body || ""),
         targetAudience: ev.targetAudience || "all",
@@ -604,10 +809,17 @@ function AppContent() {
         senderName: ev.sourceName || "Admin",
         senderEmail: ev.sourceEmail || "",
         timestamp: ts,
+        acknowledgedBy: mergedAckBy,
+        acknowledgedEmails: mergedAckEmails,
+        acknowledgedAtByAccount: liveFs?.acknowledgedAtByAccount || null,
+        acknowledgedDevices: Array.isArray(liveFs?.acknowledgedDevices)
+          ? liveFs.acknowledgedDevices
+          : [],
       };
       if (
         !shouldDisplayInAppBroadcast(normalizedModal, {
           uid: currentUid,
+          email: currentEmail,
           deviceId,
           isAdmin,
           isRealAdmin,
@@ -634,21 +846,197 @@ function AppContent() {
   const handleDismissBroadcastNotification = (notifObj: any) => {
     const ts = Number(notifObj?.timestamp) || Date.now();
     const deviceId = getDeviceId();
-    setDismissedBroadcastTime(ts);
+    setDismissedBroadcastTime((prev) => Math.max(prev, ts));
     setBroadcastNotification(null);
     markNativeAlertHandled("broadcast", `admin_broadcast_${ts}`, ts);
     if (user?.uid) {
-      localStorage.setItem(getDismissedBroadcastKey(user.uid), ts.toString());
+      const normEmail = normalizeAccountEmail(user.email);
+      const accountSlug = getCanonicalAccountSlug(user.uid, normEmail);
+      const identityTokens = getAccountIdentityTokens(user.uid, normEmail);
+
+      localStorage.setItem(getDismissedBroadcastKey(user.uid, normEmail), ts.toString());
+      localStorage.setItem(getLegacyUidDismissedBroadcastKey(user.uid), ts.toString());
+
       setDoc(
         doc(db, "settings", "admin_broadcast_notification"),
         {
           acknowledgedDevices: arrayUnion(deviceId),
-          acknowledgedBy: arrayUnion(user.uid),
+          acknowledgedBy: arrayUnion(...identityTokens),
+          ...(normEmail ? { acknowledgedEmails: arrayUnion(normEmail) } : {}),
+          [`acknowledgedAtByAccount.${accountSlug}`]: ts,
         },
         { merge: true }
       ).catch(() => {});
+
+      if (accountAckDocId) {
+        setDoc(
+          doc(db, "settings", accountAckDocId),
+          {
+            uid: user.uid,
+            email: normEmail,
+            broadcastAckTs: ts,
+            updatedAt: Date.now(),
+          },
+          { merge: true }
+        ).catch(() => {});
+      }
+
+      const bId = String(notifObj?.id || `broadcast_${ts}`).trim();
+      acknowledgeCloudflareEvent({
+        uid: user.uid,
+        email: normEmail,
+        kind: "broadcast",
+        eventIds: [bId, `admin_broadcast_${ts}`, `broadcast_${ts}`],
+        canonicalKeys: [`admin_broadcast_${ts}`],
+        timestamp: ts,
+      }).catch(() => {});
     }
   };
+
+  // Real-time per-account acknowledgment listener (`settings/alert_acks_<accountSlug>`)
+  // and Cloudflare WebSocket `buzzAccountAlertAcknowledged` listener:
+  // When the user confirms/acknowledges an alert on 1 PC or 1 Phone, all other phones & laptops
+  // signed into that SAME account immediately close the modal and suppress duplicate alerts.
+  useEffect(() => {
+    if (!user?.uid || !accountAckDocId) return;
+    const currentUid = user.uid;
+    const currentEmail = normalizeAccountEmail(user.email);
+    const accountSlug = getCanonicalAccountSlug(currentUid, currentEmail);
+
+    const applyAccountAckState = (data: Record<string, any>) => {
+      if (!data || typeof data !== "object") return;
+
+      const remoteBroadcastAckTs = Number(data.broadcastAckTs || 0);
+      if (remoteBroadcastAckTs > 0) {
+        const prevB = getStoredDismissedBroadcastTime(currentUid, currentEmail);
+        if (remoteBroadcastAckTs > prevB) {
+          localStorage.setItem(getDismissedBroadcastKey(currentUid, currentEmail), String(remoteBroadcastAckTs));
+          localStorage.setItem(getLegacyUidDismissedBroadcastKey(currentUid), String(remoteBroadcastAckTs));
+        }
+        setDismissedBroadcastTime((prev) => Math.max(prev, remoteBroadcastAckTs));
+        setBroadcastNotification((prev: any) =>
+          prev && Number(prev.timestamp || 0) <= remoteBroadcastAckTs ? null : prev
+        );
+        recordLocalAccountAlertAck({
+          uid: currentUid,
+          email: currentEmail,
+          kind: "broadcast",
+          keys: [`admin_broadcast_${remoteBroadcastAckTs}`, `broadcast_${remoteBroadcastAckTs}`],
+          timestamp: remoteBroadcastAckTs,
+        });
+      }
+
+      const remoteSecurityAckTs = Number(data.securityAckTs || 0);
+      const remoteSecurityIds = Array.isArray(data.securityAckIds)
+        ? data.securityAckIds.map(String)
+        : [];
+      if (remoteSecurityAckTs > 0 || remoteSecurityIds.length > 0) {
+        const prevS = getStoredDismissedSecurityTime(currentUid, currentEmail);
+        if (remoteSecurityAckTs > prevS) {
+          localStorage.setItem(getDismissedKey(currentUid, currentEmail), String(remoteSecurityAckTs));
+          localStorage.setItem(getLegacyUidDismissedKey(currentUid), String(remoteSecurityAckTs));
+        }
+        if (remoteSecurityAckTs > 0) {
+          setDismissedMessageTime((prev) => Math.max(prev, remoteSecurityAckTs));
+        }
+        const secKeys = remoteSecurityIds.flatMap((id: string) => [
+          id,
+          id.startsWith("security_alert_") ? id : `security_alert_${id}`,
+        ]);
+        recordLocalAccountAlertAck({
+          uid: currentUid,
+          email: currentEmail,
+          kind: "security",
+          keys: secKeys,
+          timestamp: remoteSecurityAckTs || Date.now(),
+        });
+        setSecurityMessage((prev: any) => {
+          if (!prev) return null;
+          const prevTs = Number(prev.timestamp) || 0;
+          const prevId = String(prev.alertId || prev.id || "");
+          if (
+            (remoteSecurityAckTs > 0 && prevTs <= remoteSecurityAckTs) ||
+            (prevId && remoteSecurityIds.includes(prevId))
+          ) {
+            return null;
+          }
+          return prev;
+        });
+      }
+
+      if (Array.isArray(data.dismissedConflictIds) && data.dismissedConflictIds.length > 0) {
+        const cIds = data.dismissedConflictIds.map((x: any) => String(x || "").trim()).filter(Boolean);
+        try {
+          for (const k of [
+            `dismissed_sync_conflict_ids_${currentUid}`,
+            `dismissed_sync_conflict_ids_${accountSlug}`,
+          ]) {
+            const prev = JSON.parse(localStorage.getItem(k) || "[]");
+            const next = Array.from(new Set([...(Array.isArray(prev) ? prev : []), ...cIds])).slice(-200);
+            localStorage.setItem(k, JSON.stringify(next));
+          }
+        } catch {}
+        recordLocalAccountAlertAck({
+          uid: currentUid,
+          email: currentEmail,
+          kind: "conflict",
+          keys: cIds.flatMap((id: string) => [id, `offline_conflict_${id}`]),
+          timestamp: Number(data.updatedAt) || Date.now(),
+        });
+        const cSet = new Set(cIds);
+        setOfflineConflictAlerts((prev) => prev.filter((c) => !cSet.has(c.id)));
+      }
+
+      const remoteBuyCostDate = String(data.buyCostAckDate || "").trim();
+      const todayKey = getAppBusinessIsoDate();
+      if (remoteBuyCostDate && remoteBuyCostDate === todayKey) {
+        try {
+          localStorage.setItem(`unset_buy_cost_modal_dismissed_${currentUid}_${todayKey}`, "true");
+          localStorage.setItem(`unset_buy_cost_modal_dismissed_${accountSlug}_${todayKey}`, "true");
+        } catch {}
+        recordLocalAccountAlertAck({
+          uid: currentUid,
+          email: currentEmail,
+          kind: "buy_cost_reminder",
+          keys: [`unset_buy_cost_${todayKey}`],
+          timestamp: Number(data.updatedAt) || Date.now(),
+        });
+        setBuyCostReminderDismissedToday(true);
+      }
+    };
+
+    const unsubAckDoc = onSnapshot(
+      doc(db, "settings", accountAckDocId),
+      (snap) => {
+        if (!snap.exists()) return;
+        applyAccountAckState(snap.data() || {});
+      },
+      () => {}
+    );
+
+    const handleEdgeWsAck = (e: Event) => {
+      const ack = (e as CustomEvent)?.detail;
+      if (!ack) return;
+      const kind = String(ack.kind || "").trim().toLowerCase();
+      const ts = Number(ack.timestamp) || Date.now();
+      const eIds: string[] = Array.isArray(ack.eventIds) ? ack.eventIds.map(String) : [];
+      if (kind === "broadcast") {
+        applyAccountAckState({ broadcastAckTs: ts, updatedAt: ts });
+      } else if (kind === "security") {
+        applyAccountAckState({ securityAckTs: ts, securityAckIds: eIds, updatedAt: ts });
+      } else if (kind === "conflict") {
+        applyAccountAckState({ dismissedConflictIds: eIds, updatedAt: ts });
+      } else if (kind === "buy_cost_reminder") {
+        applyAccountAckState({ buyCostAckDate: getAppBusinessIsoDate(), updatedAt: ts });
+      }
+    };
+
+    window.addEventListener("buzzAccountAlertAcknowledged", handleEdgeWsAck);
+    return () => {
+      unsubAckDoc();
+      window.removeEventListener("buzzAccountAlertAcknowledged", handleEdgeWsAck);
+    };
+  }, [user?.uid, user?.email, accountAckDocId]);
 
   // 2. Subscribe to both global_security_message and security_alerts so EVERY admin on OTHER devices receives ALL unacknowledged alerts + exact break-in count
   useEffect(() => {
@@ -658,88 +1046,89 @@ function AppContent() {
     }
 
     const currentUid = user.uid;
-    const currentEmail = String(user.email || "").trim().toLowerCase();
+    const currentEmail = normalizeAccountEmail(user.email);
     const currentDeviceId = getDeviceId();
     let latestGlobalDoc: any = null;
     let collectionAlertDocs: any[] = [];
     let globalSnapLoaded = false;
     let collectionSnapLoaded = false;
 
-    const getNotifiedIdSet = (): Set<string> => {
-      try {
-        const raw = localStorage.getItem(getNotifiedSecurityIdsKey(currentUid));
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) return new Set(parsed.map(String));
-        }
-      } catch {}
-      return new Set<string>();
-    };
-
-    const saveNotifiedIdSet = (set: Set<string>) => {
-      try {
-        localStorage.setItem(
-          getNotifiedSecurityIdsKey(currentUid),
-          JSON.stringify(Array.from(set).slice(-200))
-        );
-      } catch {}
-    };
-
     const evaluateActiveAlert = (isInitialSnapshotPass: boolean) => {
       if (!isRealAdmin) {
         setSecurityMessage(null);
         return;
       }
-      const dismissedTime = parseInt(
-        localStorage.getItem(getDismissedKey(currentUid)) || "0",
-        10
-      );
+      const dismissedTime = getStoredDismissedSecurityTime(currentUid, currentEmail);
       const cutoff = Date.now() - 86400000;
 
       // Gather all events from global_security_message.events + top-level global_security_message + security_alerts collection
+      // and union `acknowledgedBy` + `acknowledgedEmails` across all sources so acknowledging on PC or Phone is always honored!
       const allEventsMap = new Map<string, any>();
 
+      const mergeEventIntoMap = (rawEv: any, extraAckBy: any[] = [], extraAckEmails: any[] = [], extraAckAtMap: any = null) => {
+        if (!rawEv) return;
+        const ts = Number(rawEv.timestamp) || 0;
+        const id = String(rawEv.alertId || rawEv.id || `ev_${ts}`);
+        const prev = allEventsMap.get(id);
+        const combinedAckBy = Array.from(
+          new Set([
+            ...(Array.isArray(prev?.acknowledgedBy) ? prev.acknowledgedBy : []),
+            ...(Array.isArray(rawEv.acknowledgedBy) ? rawEv.acknowledgedBy : []),
+            ...extraAckBy,
+          ])
+        );
+        const combinedAckEmails = Array.from(
+          new Set([
+            ...(Array.isArray(prev?.acknowledgedEmails) ? prev.acknowledgedEmails : []),
+            ...(Array.isArray(rawEv.acknowledgedEmails) ? rawEv.acknowledgedEmails : []),
+            ...extraAckEmails,
+          ])
+        );
+        const combinedAckAt = {
+          ...(prev?.acknowledgedAtByAccount && typeof prev.acknowledgedAtByAccount === "object"
+            ? prev.acknowledgedAtByAccount
+            : {}),
+          ...(rawEv?.acknowledgedAtByAccount && typeof rawEv.acknowledgedAtByAccount === "object"
+            ? rawEv.acknowledgedAtByAccount
+            : {}),
+          ...(extraAckAtMap && typeof extraAckAtMap === "object" ? extraAckAtMap : {}),
+        };
+        allEventsMap.set(id, {
+          ...(prev || {}),
+          ...rawEv,
+          id,
+          alertId: id,
+          deviceId: rawEv.deviceId || prev?.deviceId || latestGlobalDoc?.deviceId || "",
+          acknowledgedBy: combinedAckBy,
+          acknowledgedEmails: combinedAckEmails,
+          acknowledgedAtByAccount: combinedAckAt,
+        });
+      };
+
       if (latestGlobalDoc) {
-        const globalAcked =
-          Array.isArray(latestGlobalDoc.acknowledgedBy) &&
-          latestGlobalDoc.acknowledgedBy.includes(currentUid);
+        const topAckBy = Array.isArray(latestGlobalDoc.acknowledgedBy)
+          ? latestGlobalDoc.acknowledgedBy
+          : [];
+        const topAckEmails = Array.isArray(latestGlobalDoc.acknowledgedEmails)
+          ? latestGlobalDoc.acknowledgedEmails
+          : [];
+        const topAckAt =
+          latestGlobalDoc.acknowledgedAtByAccount &&
+          typeof latestGlobalDoc.acknowledgedAtByAccount === "object"
+            ? latestGlobalDoc.acknowledgedAtByAccount
+            : null;
 
         if (Array.isArray(latestGlobalDoc.events) && latestGlobalDoc.events.length > 0) {
           latestGlobalDoc.events.forEach((ev: any) => {
-            if (!ev) return;
-            const ts = Number(ev.timestamp) || 0;
-            const id = String(ev.alertId || ev.id || `ev_${ts}`);
-            allEventsMap.set(id, {
-              ...ev,
-              id,
-              alertId: id,
-              deviceId: ev.deviceId || latestGlobalDoc.deviceId || "",
-              acknowledgedBy: Array.isArray(ev.acknowledgedBy)
-                ? ev.acknowledgedBy
-                : globalAcked
-                ? [currentUid]
-                : [],
-            });
+            mergeEventIntoMap(ev, topAckBy, topAckEmails, topAckAt);
           });
         } else if (latestGlobalDoc.timestamp) {
-          const ts = Number(latestGlobalDoc.timestamp) || 0;
-          const id = String(latestGlobalDoc.alertId || latestGlobalDoc.id || `ev_${ts}`);
-          allEventsMap.set(id, {
-            ...latestGlobalDoc,
-            id,
-            alertId: id,
-            deviceId: latestGlobalDoc.deviceId || "",
-          });
+          mergeEventIntoMap(latestGlobalDoc, topAckBy, topAckEmails, topAckAt);
         }
       }
 
       collectionAlertDocs.forEach((d: any) => {
-        if (!d) return;
-        const ts = Number(d.timestamp) || 0;
-        const id = String(d.alertId || d.id || `ev_${ts}`);
-        if (!allEventsMap.has(id)) {
-          allEventsMap.set(id, { ...d, id, alertId: id, deviceId: d.deviceId || "" });
-        }
+        mergeEventIntoMap(d);
       });
 
       const recentEvents = Array.from(allEventsMap.values())
@@ -760,8 +1149,29 @@ function AppContent() {
 
       const unreadEvents = recentEvents.filter((item) => {
         const ts = Number(item?.timestamp) || 0;
+        const eId = String(item?.alertId || item?.id || "").trim();
+        const cKey = eId.startsWith("security_alert_") ? eId : `security_alert_${eId}`;
         const acked =
-          Array.isArray(item.acknowledgedBy) && item.acknowledgedBy.includes(currentUid);
+          isAcknowledgedByAccount(
+            item.acknowledgedBy,
+            item.acknowledgedEmails,
+            currentUid,
+            currentEmail,
+            item.acknowledgedAtByAccount,
+            ts
+          ) ||
+          wasAccountAlertAcknowledged({
+            uid: currentUid,
+            email: currentEmail,
+            kind: "security",
+            id: eId,
+            canonicalKey: cKey,
+            timestamp: ts,
+          });
+        if (acked) {
+          markNativeAlertHandled("security", eId, ts);
+          markNativeAlertHandled("security", cKey, ts);
+        }
         return !acked && ts > dismissedTime;
       });
 
@@ -871,7 +1281,7 @@ function AppContent() {
       window.removeEventListener("focus", handleWakeOrOnline);
       window.removeEventListener("appResumed", handleWakeOrOnline);
     };
-  }, [user?.uid, isRealAdmin]);
+  }, [user?.uid, user?.email, isRealAdmin]);
 
   // Authoritative 24/7 Cloudflare Durable Object Notification Hub:
   // Real-time WebSocket push (<30ms) + instant offline-to-online reconnect catch-up (SINGLE delivery channel)
@@ -1223,8 +1633,18 @@ function AppContent() {
       });
 
       const todayKey = getAppBusinessIsoDate(now);
+      const accountSlug = getCanonicalAccountSlug(user.uid, user.email);
       const modalDismissKey = `unset_buy_cost_modal_dismissed_${user.uid}_${todayKey}`;
-      const isDismissed = localStorage.getItem(modalDismissKey) === "true";
+      const slugDismissKey = `unset_buy_cost_modal_dismissed_${accountSlug}_${todayKey}`;
+      const isDismissed =
+        localStorage.getItem(modalDismissKey) === "true" ||
+        localStorage.getItem(slugDismissKey) === "true" ||
+        wasAccountAlertAcknowledged({
+          uid: user.uid,
+          email: user.email,
+          kind: "buy_cost_reminder",
+          canonicalKey: `unset_buy_cost_${todayKey}`,
+        });
       setBuyCostReminderDismissedToday((prev) => (prev === isDismissed ? prev : isDismissed));
 
       // OS push notification for missing buy costs is generated & delivered once per day by the Cloudflare Server Hub.
@@ -1259,11 +1679,37 @@ function AppContent() {
   const handleDismissBuyCostReminderToday = () => {
     if (!user) return;
     const todayKey = getAppBusinessIsoDate();
+    const normEmail = normalizeAccountEmail(user.email);
+    const accountSlug = getCanonicalAccountSlug(user.uid, normEmail);
     const modalDismissKey = `unset_buy_cost_modal_dismissed_${user.uid}_${todayKey}`;
+    const slugDismissKey = `unset_buy_cost_modal_dismissed_${accountSlug}_${todayKey}`;
     try {
       localStorage.setItem(modalDismissKey, "true");
+      localStorage.setItem(slugDismissKey, "true");
     } catch {}
     setBuyCostReminderDismissedToday(true);
+
+    if (accountAckDocId) {
+      setDoc(
+        doc(db, "settings", accountAckDocId),
+        {
+          uid: user.uid,
+          email: normEmail,
+          buyCostAckDate: todayKey,
+          updatedAt: Date.now(),
+        },
+        { merge: true }
+      ).catch(() => {});
+    }
+
+    acknowledgeCloudflareEvent({
+      uid: user.uid,
+      email: normEmail,
+      kind: "buy_cost_reminder",
+      eventIds: [`unset_buy_cost_${todayKey}`],
+      canonicalKeys: [`unset_buy_cost_${todayKey}`],
+      timestamp: Date.now(),
+    }).catch(() => {});
   };
 
   const handleOpenAdminBuyCostSetup = () => {

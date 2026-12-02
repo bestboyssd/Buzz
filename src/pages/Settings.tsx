@@ -28,7 +28,7 @@ import {
 import { Capacitor } from "@capacitor/core";
 import { LocalNotifications } from "@capacitor/local-notifications";
 import { db } from "../lib/firebase";
-import { doc, setDoc } from "firebase/firestore";
+import { collection, doc, getDocs, query, setDoc, where } from "firebase/firestore";
 import { PWAInstallButton } from "../components/PWAInstallButton";
 import {
   PrinterState,
@@ -187,17 +187,32 @@ export function Settings() {
 
   const updateSettingInFirestore = (key: string, value: any, extra?: Record<string, any>) => {
     if (!user) return;
+    const nowTs = Date.now();
+    const payload = {
+      [key]: value,
+      ...(extra || {}),
+      updatedAt: nowTs,
+    };
     setDoc(
       doc(db, "settings", `profile_${user.uid}`),
-      {
-        [key]: value,
-        ...(extra || {}),
-        updatedAt: Date.now(),
-      },
+      payload,
       { merge: true }
     ).catch((e) => {
       console.warn("Failed to persist setting in Firestore:", e);
     });
+
+    const rawEmail = String(user.email || "").trim();
+    if (rawEmail) {
+      getDocs(query(collection(db, "settings"), where("email", "==", rawEmail)))
+        .then((snap) => {
+          snap.docs.forEach((d) => {
+            if (d.id.startsWith("profile_") && d.id !== `profile_${user.uid}`) {
+              setDoc(d.ref, payload, { merge: true }).catch(() => {});
+            }
+          });
+        })
+        .catch(() => {});
+    }
   };
 
   const toggleDarkMode = (checked: boolean) => {

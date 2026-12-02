@@ -677,6 +677,13 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             let bestPhoto = edgePhoto?.photoUrl || "";
             let bestPhotoTs = Number(edgePhoto?.photoUpdatedAt || 0);
             let bestName = edgePhoto?.displayName || "";
+            let siblingIsAdmin: boolean | undefined = undefined;
+            let siblingTheme: "dark" | "light" | undefined = undefined;
+            let siblingHaptics: boolean | undefined = undefined;
+            let siblingNotifications: boolean | undefined = undefined;
+            let siblingKeepScreenOn: boolean | undefined = undefined;
+            let siblingPerformanceMode: boolean | undefined = undefined;
+            let latestSiblingUpdatedAt = 0;
 
             if (targetedSnap) {
               targetedSnap.docs.forEach((d) => {
@@ -684,6 +691,30 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
                 const dData = d.data();
                 const dEmail = String(dData?.email || "").trim().toLowerCase();
                 if (dEmail !== emailToMatch) return;
+                const docUpd = Number(dData?.updatedAt || dData?.createdAt || 0);
+                if (dData?.isAdmin === true || dData?.role === "admin") {
+                  siblingIsAdmin = true;
+                } else if (siblingIsAdmin === undefined && (dData?.isAdmin === false || dData?.role === "user")) {
+                  siblingIsAdmin = false;
+                }
+                if (docUpd >= latestSiblingUpdatedAt) {
+                  latestSiblingUpdatedAt = docUpd;
+                  if (dData?.theme === "dark" || dData?.theme === "light") {
+                    siblingTheme = dData.theme;
+                  }
+                  if (typeof dData?.hapticsEnabled === "boolean") {
+                    siblingHaptics = dData.hapticsEnabled;
+                  }
+                  if (typeof dData?.notifications === "boolean") {
+                    siblingNotifications = dData.notifications;
+                  }
+                  if (dData?.keepScreenOnResetV2 === true && typeof dData?.keepScreenOn === "boolean") {
+                    siblingKeepScreenOn = dData.keepScreenOn;
+                  }
+                  if (dData?.performanceModeResetV2 === true && typeof dData?.performanceMode === "boolean") {
+                    siblingPerformanceMode = dData.performanceMode;
+                  }
+                }
                 const pUrl = String(dData?.customPhotoURL || "").trim();
                 if (!pUrl) return;
                 const rawPhotoTs = Number(dData?.photoUpdatedAt || 0);
@@ -709,8 +740,18 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
               });
             }
 
-            return bestPhoto
-              ? { photoUrl: bestPhoto, photoTs: bestPhotoTs, displayName: bestName }
+            return bestPhoto || siblingIsAdmin !== undefined || siblingTheme !== undefined
+              ? {
+                  photoUrl: bestPhoto,
+                  photoTs: bestPhotoTs,
+                  displayName: bestName,
+                  isAdmin: siblingIsAdmin,
+                  theme: siblingTheme,
+                  hapticsEnabled: siblingHaptics,
+                  notifications: siblingNotifications,
+                  keepScreenOn: siblingKeepScreenOn,
+                  performanceMode: siblingPerformanceMode,
+                }
               : null;
           } catch {
             return null;
@@ -850,11 +891,11 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
               if (data.tempAdminAuth === true && !isOwner) {
                 makeAdmin = false;
               } else if (data.isAdmin !== undefined) {
-                makeAdmin = data.isAdmin === true;
+                makeAdmin = data.isAdmin === true || siblingProfile?.isAdmin === true;
               } else if (data.role !== undefined) {
-                makeAdmin = data.role === "admin";
+                makeAdmin = data.role === "admin" || siblingProfile?.isAdmin === true;
               } else {
-                makeAdmin = isOwner;
+                makeAdmin = isOwner || siblingProfile?.isAdmin === true;
               }
 
               // Clear any legacy tempAdminAuth flags from localStorage
@@ -1030,9 +1071,11 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
               }
               isPrinterConnected = false;
             } else {
-              // Brand new account OR re-creating a fresh account after Admin deletion!
-              // Reset any old custom name/photo/role/cache so the account starts 100% clean from Google provider data
-              wipeLocalAccountCache(currentUser.uid, normEmail);
+              // Brand new account OR first login on a second platform (e.g. Web UID when Phone UID already exists) OR re-creating after Admin deletion!
+              // If !wasDeleted and a sibling profile for the same email already exists, inherit its role and settings so PC and Phones share the same account section.
+              if (wasDeleted) {
+                wipeLocalAccountCache(currentUser.uid, normEmail);
+              }
 
               const freshGoogleName =
                 googleProvider?.displayName ||
@@ -1072,7 +1115,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
                 ...(freshGooglePhoto.startsWith("data:") ? {} : { photoURL: freshGooglePhoto }),
               }).catch(() => {});
 
-              makeAdmin = isOwner;
+              makeAdmin = isOwner || (!wasDeleted && siblingProfile?.isAdmin === true);
               if (makeAdmin) {
                 sessionStorage.setItem("adminAuth", "true");
               } else {
@@ -1094,11 +1137,11 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
                   makeAdmin ? "true" : "false"
                 );
               }
-              theme = systemDefaultTheme;
-              hapticsEnabled = true;
-              notifications = true;
-              keepScreenOn = false;
-              performanceMode = false;
+              theme = (!wasDeleted && siblingProfile?.theme) ? siblingProfile.theme : systemDefaultTheme;
+              hapticsEnabled = (!wasDeleted && siblingProfile?.hapticsEnabled !== undefined) ? siblingProfile.hapticsEnabled : true;
+              notifications = (!wasDeleted && siblingProfile?.notifications !== undefined) ? siblingProfile.notifications : true;
+              keepScreenOn = (!wasDeleted && siblingProfile?.keepScreenOn !== undefined) ? siblingProfile.keepScreenOn : false;
+              performanceMode = (!wasDeleted && siblingProfile?.performanceMode !== undefined) ? siblingProfile.performanceMode : false;
               isPrinterConnected = false;
 
               recreatedAtRef.current = freshAccountTs;

@@ -33,7 +33,12 @@ Live Worker URL: `https://buzz-ai.dassusuman2009.workers.dev`
    - `collectBatchExpiryEvents(products, businessDate, nowMs)` triggers after **6 days** on a 10-day Frozen batch (`EXPIRY_WARNING_DAYS = 4`, i.e., `daysLeft <= 4`), evaluates each restock batch independently by `batch.id`, includes the **exact remaining quantity in pieces** (packet system completely removed), and has **all Lot Number text completely removed**.
    - `GET /api/profile/photo?uid=<uid>` & `POST /api/profile/photo` backed by `BuzzNotificationHub` Durable Object storage (`this.ctx.storage`, key `profile_photo:<uid>`) + KV backup (`BUZZ_EVENTS_KV`), providing zero-latency cloud profile photo persistence and conflict-free timestamp resolution (`customPhotoUpdatedAt`) alongside Firestore.
    - `EVENT_RETENTION_MS = 24 * 60 * 60 * 1000` (strict 24-hour / 1-day auto-expiry on all server notifications including broadcasts) + `pruneRestockedStockEvents` (`POST /prune-stock` invoked automatically on `/api/store/sync` and `appendEventsToState` superseding older stock alerts per `productId`) + `since <= 0` returning `events: []` so new users and reinstalled apps NEVER receive a historical notification shower or stale "Out of Stock" alerts for restocked items (like Luchi).
-   - `/api/health` returns `"version": "1.4.0"`.
+   - **Per-Account Cross-Device Alert Acknowledgment (`POST /api/events/ack`)**:
+     - Because Web Auth (`tidy-byte-g5xj8`) and Native Android Auth (`buzz-8521` in `google-services.json`) generate different Firebase `uid` values for the **same Google account (`email`)**, acknowledging/dismissing an alert (Security Alert, Broadcast Notification, Offline Stock Conflict, or Missing Buy-Cost Reminder) on **any one device** of that account (e.g., 1 PC or either of 2 Android phones) records both `uid` and normalized `email` (`acknowledgedByUids`, `acknowledgedByEmails`) in Firestore (`settings/alert_acks_<emailSlug>`) AND pushes `POST /api/events/ack` to `BuzzNotificationHub`.
+     - `BuzzNotificationHub` immediately stamps `acknowledgedByUids` / `acknowledgedByEmails` on matching events, filters them out of `GET /api/events/pull` (`filterEventsForClient`) for any device sharing that `uid` or `email`, and pushes a live `{ type: "ack", ack }` WebSocket/SSE frame to all connected devices of that same account so the alert closes everywhere on that account — while any **different account** still receives and acknowledges the alert independently.
+   - **Unified Email-Keyed Buzz AI Chat History (`GET /api/chat/history` & `POST /api/chat/history`)**:
+     - `AdminAIAssistant.tsx` now keys cloud chat history by **normalized email first** (`settings/ai_chat_history_<emailSlug>`) instead of only `user.uid`, automatically merges any existing UID-scoped `settings/ai_chat_history_<uid>` documents from PC (`uid_web`) and phones (`uid_android`), and mirrors to Cloudflare Edge (`GET/POST /api/chat/history?email=<email>&uid=<uid>`) so all devices logged into the same Google account share one continuous AI conversation.
+   - `/api/health` returns `"version": "1.4.0"` with `"per-account-event-ack"` and `"edge-ai-chat-history-sync"` in `features`.
 
 3. Verify the Worker secret `GEMINI_API_KEY` is set:
    ```bash
@@ -68,6 +73,7 @@ Live Worker URL: `https://buzz-ai.dassusuman2009.workers.dev`
       - `"geminiConfigured": true`
       - `"durableObjectHubEnabled": true`
       - `"notificationMode": "durable-object-realtime-push"`
+      - `"features"` containing `"per-account-event-ack"` and `"edge-ai-chat-history-sync"`
 
    b) Server-side Notification Hub check:
       ```bash
@@ -75,17 +81,31 @@ Live Worker URL: `https://buzz-ai.dassusuman2009.workers.dev`
       ```
       MUST return `"ok": true, "hub": "durable-object"`.
 
-   c) Daily & Per-Batch Expiry reminders endpoint check:
+   c) Per-account Event Ack endpoint check:
+      ```bash
+      curl -s -X POST https://buzz-ai.dassusuman2009.workers.dev/api/events/ack \
+        -H "Content-Type: application/json" \
+        -d '{"kind":"broadcast","canonicalKey":"health_test_ack","uid":"test_uid","email":"test@example.com"}'
+      ```
+      MUST return `{"ok":true,...}`.
+
+   d) Unified Edge AI Chat History endpoint check:
+      ```bash
+      curl -s "https://buzz-ai.dassusuman2009.workers.dev/api/chat/history?email=test@example.com&uid=test_uid"
+      ```
+      MUST return `{"ok":true,"email":"test@example.com","uid":"test_uid","messages":[]...}`.
+
+   e) Daily & Per-Batch Expiry reminders endpoint check:
       ```bash
       curl -s -X POST https://buzz-ai.dassusuman2009.workers.dev/api/events/run-daily-reminders
       ```
       MUST return `{"ok":true,"summary":...}` (including `expiryAlertCount`).
 
-   d) Profile Photo Durable Object backup endpoint check:
+   f) Profile Photo Durable Object backup endpoint check:
       ```bash
-      curl -s "https://buzz-ai.dassusuman2009.workers.dev/api/profile/photo?uid=health_test_uid"
+      curl -s "https://buzz-ai.dassusuman2009.workers.dev/api/profile/photo?email=test@example.com"
       ```
-      MUST return `{"ok":true,"uid":"health_test_uid","photoURL":null,"updatedAt":0}`.
+      MUST return `{"ok":true,...}`.
 
 =====================================================================
 STEP 2 — BUILD WEB BUNDLE & SYNC CAPACITOR ANDROID PROJECT
@@ -114,7 +134,7 @@ From the repository root:
 
 5. Verify the updated native Android files are present:
    - `android/app/src/main/java/com/smartrooti/billing/MainActivity.java` (exports `syncAuthIdentity` for background worker auth headers + native notification delivery + SmartRooti 80mm thermal print bridge)
-   - `android/app/src/main/java/com/smartrooti/billing/BuzzNotificationWorker.java` (seeds `last_cf_cursor = now` and `install_baseline_ts` on login/reinstall and enforces 24-hour event expiry so background pulls never replay historical alerts)
+   - `android/app/src/main/java/com/smartrooti/billing/BuzzNotificationWorker.java` (seeds `last_cf_cursor = now` and `install_baseline_ts` on login/reinstall, checks `acknowledgedByUids` & `acknowledgedByEmails` per account, and enforces 24-hour event expiry so background pulls never replay historical or already-acknowledged alerts)
    - `android/app/src/main/java/com/smartrooti/billing/BuzzRealtimeSyncService.java` (instant reconnect catch-up)
 
 =====================================================================
@@ -136,7 +156,7 @@ STEP 4 — PUBLISH TO GITHUB & GITHUB RELEASES (`v1.4.0`)
    ```bash
    git status
    git add .
-   git commit -m "Buzz v1.4.0: 24h broadcast & notification expiry, prevent reinstall/new-user notification shower & stale restocked alerts, swipe-to-delete activity, sync Buzz AI chat history to Firestore & SQLite, fix See Batches background flicker, and auto-remove Udhar amount on bill delete"
+   git commit -m "Buzz v1.4.0: unify AI chat history & settings by email across PC/phones, add per-account cross-device alert acknowledgment (/api/events/ack), and 24h notification expiry"
    git push origin main
    ```
 
@@ -150,16 +170,13 @@ STEP 4 — PUBLISH TO GITHUB & GITHUB RELEASES (`v1.4.0`)
 =====================================================================
 WHAT WAS UPDATED IN v1.4.0 (SUMMARY FOR RELEASE NOTES)
 =====================================================================
+- Per-Account Cross-Device Alert Acknowledgment (`cloudflare-worker/buzz-ai.mjs`, `cloudflareEvents.ts`, `App.tsx`, `BuzzNotificationWorker.java`):
+  - Confirming/acknowledging any alert (Security Alert, Broadcast Notification, Offline Bill Stock Conflict, or Missing Buy-Cost Reminder) on one device (PC or Phone) now acknowledges it for that entire account (`user.uid` + normalized `user.email`) across all devices via Firestore (`settings/alert_acks_<emailSlug>`) and Cloudflare (`POST /api/events/ack` + live WebSocket/SSE `type: "ack"` push), while separate accounts still receive and acknowledge alerts independently.
+- Unified Cross-Platform Buzz AI Chat History & Profile Preferences (`AdminAIAssistant.tsx`, `AuthContext.tsx`, `Settings.tsx`, `cloudflare-worker/buzz-ai.mjs`):
+  - Resolved the PC Web Auth (`tidy-byte-g5xj8`) vs. Android Native Auth (`buzz-8521`) UID split by keying Buzz AI chat history by normalized Google email first (`settings/ai_chat_history_<emailSlug>` + Cloudflare `/api/chat/history`), automatically merging legacy `settings/ai_chat_history_<uid>` conversations from PC and phones into one live thread, and syncing settings across sibling `profile_*` documents.
 - 24-Hour Broadcast Auto-Expiry & Anti-Shower Notification Guard (`cloudflare-worker/buzz-ai.mjs`, `cloudflareEvents.ts`, `BuzzNotificationWorker.java`, `sw-notifications.js`, `App.tsx`):
-  - All broadcast and server notifications now strictly expire after 24 hours (1 day) on both Cloudflare Durable Object storage and Firestore (`settings/admin_broadcast_notification` auto-deletes once > 24h old).
-  - Fresh installs, app reinstalls, and newly signed-in users seed an immediate baseline cursor (`since <= 0` returns `[]` on the server) and record `acknowledgedBy: arrayUnion(user.uid)`, preventing historical notification showers or stale "Out of Stock" notifications for products (like Luchi) that were already restocked.
-- Smooth Right-to-Left Swipe-to-Delete on Activity & Bills (`SwipeToDeleteItem.tsx`, `History.tsx`, `Admin.tsx`, `AllBills.tsx`):
-  - Swiping right-to-left on activity rows and bills reveals a crimson delete pill with threshold haptic feedback and smoothly slides and collapses the deleted item.
-- Cloud-Synced Buzz AI Chat History & Offline SQLite Fix (`AdminAIAssistant.tsx`, `sqliteAdapter.ts`):
-  - Fixed the account-switch `useEffect` race condition that wiped local AI chat history when transitioning from guest to authenticated user.
-  - Linked Buzz AI chat history to both native SQLite / IndexedDB (`ai_chat_history` table) and Firestore (`settings/ai_chat_history_<uid>`) so the same account sees the same conversation across devices and reinstalls.
-- Fixed "See Batches" Background Flicker (`Products.tsx`, `BatchDetailsSheet.tsx`):
-  - Stopped `pointerdown` propagation on the "See batches" pill and removed the automatic background product context mutation on sheet open so background product cards never re-render or flicker while the modal opens.
-- Automatic Udhar Amount Removal on Bill Delete (`billCheckoutOps.ts`, `costBatchUtils.ts`, `BillReceiptModal.tsx`, `OtherCosts.tsx`, `Analytics.tsx`):
-  - Deleting an Udhar bill now automatically deletes its linked `other_costs` document (by deterministic ID, explicit `linkedOtherCostId`, and `linkedBillId` query), purges any orphaned Udhar cost entries in `OtherCosts.tsx`, and clears stale Udhar totals from the Z-Report snapshot.
+  - All broadcast and server notifications strictly expire after 24 hours (1 day) on both Cloudflare Durable Object storage and Firestore (`settings/admin_broadcast_notification` auto-deletes once > 24h old).
+- Smooth Right-to-Left Swipe-to-Delete on Admin Activity Logs & All Bills (`SwipeToDeleteItem.tsx`, `Admin.tsx`, `AllBills.tsx`, disabled on `History.tsx` Business Activity so employees cannot accidentally swipe-delete bills).
+- Fixed "See Batches" Background Flicker (`Products.tsx`, `BatchDetailsSheet.tsx`).
+- Automatic Udhar Amount Removal on Bill Delete (`billCheckoutOps.ts`, `costBatchUtils.ts`, `BillReceiptModal.tsx`, `OtherCosts.tsx`, `Analytics.tsx`).
 ```
