@@ -160,11 +160,28 @@ export function Products() {
         return;
       }
       const rawCat = String(p.category || "").toLowerCase().trim();
-      if (rawCat !== "fresh" && rawCat !== "frozen" && rawCat !== "cold drinks") {
+      const needsCatHeal =
+        rawCat !== "fresh" && rawCat !== "frozen" && rawCat !== "cold drinks";
+      const rawBatches = Array.isArray(p.stockBatches) ? p.stockBatches : [];
+      const hasLegacyBatchArtifact = rawBatches.some(
+        (b: any) =>
+          b &&
+          ((b.id === "batch_1796382454804_72jii" && Number(b.initialQty) === 164 && Number(b.remainingQty) <= 160) ||
+            b.id === "batch_1796400092845_pw2d0" ||
+            b.id === "batch_1796400121197_gpnrp")
+      );
+      if (needsCatHeal || hasLegacyBatchArtifact) {
         healedProductIdsRef.current.add(p.id);
         const healedCat = normalizeProductCategory(p.category, p.name);
-        updateProductOptimistic(p.id, { category: healedCat });
-        updateProduct(p.id, { category: healedCat }).catch(() => {});
+        const healedBatches = hasLegacyBatchArtifact
+          ? normalizeStockBatches(rawBatches, Number(p.stock) || 0)
+          : undefined;
+        const healPayload: Partial<Product> = {
+          ...(needsCatHeal ? { category: healedCat } : {}),
+          ...(healedBatches ? { stockBatches: healedBatches, trackBatches: true } : {}),
+        };
+        updateProductOptimistic(p.id, healPayload);
+        updateProduct(p.id, healPayload, Number(p.stock) || 0).catch(() => {});
       }
     });
   }, [products, updateProductOptimistic]);

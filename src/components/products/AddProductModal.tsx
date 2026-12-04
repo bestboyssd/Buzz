@@ -262,22 +262,18 @@ export function AddProductModal({
         ? editingProduct!.stockBatches!
         : [];
       if (editingProduct && existingBatches.length > 0) {
-        if (prevStock !== undefined && parsedStock !== prevStock) {
-          nextStockBatches = reconcileStockBatchesOnManualEdit(
-            {
-              ...editingProduct,
-              category: category || editingProduct.category,
-              packSize: effectivePackSize,
-              unitMode,
-              trackBatches: true,
-              stockBatches: existingBatches,
-            },
-            prevStock,
-            parsedStock
-          );
-        } else {
-          nextStockBatches = normalizeStockBatches(existingBatches, parsedStock);
-        }
+        nextStockBatches = reconcileStockBatchesOnManualEdit(
+          {
+            ...editingProduct,
+            category: category || editingProduct.category,
+            packSize: effectivePackSize,
+            unitMode,
+            trackBatches: true,
+            stockBatches: existingBatches,
+          },
+          prevStock ?? parsedStock,
+          parsedStock
+        );
       } else if (parsedStock > 0) {
         nextStockBatches = buildInitialStockBatchesForProduct(
           {

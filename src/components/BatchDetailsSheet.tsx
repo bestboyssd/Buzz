@@ -13,14 +13,13 @@ import {
 } from "lucide-react";
 import {
   DEFAULT_FROZEN_EXPIRY_DAYS,
-  appendStockBatch,
   buildInitialStockBatchesForProduct,
   computeDefaultExpiryAt,
-  createStockBatch,
   formatBatchDateShort,
   getExpiryStatus,
   isFrozenCategory,
   normalizeStockBatches,
+  reconcileStockBatchesOnManualEdit,
   type StockBatch,
 } from "../lib/batchUtils";
 import { isPerformanceModeEnabled } from "../lib/utils";
@@ -89,37 +88,20 @@ export function BatchDetailsSheet({
 
   useEffect(() => {
     if (!isOpen || !product) return;
-    const frozen = isFrozenCategory(product.category);
     const stock = Math.max(0, Math.floor(Number(product.stock) || 0));
-    const existing = normalizeStockBatches(product.stockBatches, stock);
+    const existing = normalizeStockBatches(product.stockBatches);
 
     if (existing.length > 0) {
-      const trackedSum = existing.reduce((sum, b) => sum + b.remainingQty, 0);
-      const untrackedRemainder = Math.max(0, stock - trackedSum);
-      if (untrackedRemainder > 0) {
-        const earliestAdded = existing.reduce(
-          (minTs, b) =>
-            Number(b.addedAt) > 0 ? Math.min(minTs, Number(b.addedAt)) : minTs,
-          Date.now()
-        );
-        const rawAnchor = Number(product.createdAt) || earliestAdded;
-        const priorAddedAt =
-          rawAnchor > 0 && rawAnchor <= earliestAdded
-            ? rawAnchor
-            : earliestAdded;
-        const hydrated = appendStockBatch(
-          existing,
-          createStockBatch({
-            productName: product.name,
-            qtyPieces: untrackedRemainder,
-            isFrozen: frozen,
-            addedAt: priorAddedAt,
-          })
-        );
-        setDraftBatches(hydrated);
-      } else {
-        setDraftBatches(existing);
-      }
+      const reconciled = reconcileStockBatchesOnManualEdit(
+        {
+          ...product,
+          trackBatches: true,
+          stockBatches: existing,
+        },
+        stock,
+        stock
+      );
+      setDraftBatches(reconciled);
     } else if (stock > 0) {
       const rawTs =
         Number(product.updatedAt) || Number(product.createdAt) || Date.now();

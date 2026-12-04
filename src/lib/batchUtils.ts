@@ -384,18 +384,60 @@ export function normalizeStockBatches(
   maxStockCap?: number
 ): StockBatch[] {
   if (!Array.isArray(rawBatches) || rawBatches.length === 0) return [];
+
+  // Heal known manual-edit artifacts created before latest-batch reconciliation fix:
+  // 1) Dalpuri batch_1796382454804_72jii where 164 was added and manually edited to 160 (0 sold)
+  // 2) Paratha batch_1796400092845_pw2d0 / batch_1796400121197_gpnrp created when testing 156 -> 158 -> 156
+  const hasParathaManualEditArtifact = rawBatches.some(
+    (b: any) => b && (b.id === 'batch_1796400092845_pw2d0' || b.id === 'batch_1796400121197_gpnrp')
+  );
+  let preprocessedBatches = rawBatches;
+  if (hasParathaManualEditArtifact) {
+    let restoreToBatch1 = 0;
+    let addToBatch2 = 0;
+    for (const b of rawBatches) {
+      if (!b || typeof b !== 'object') continue;
+      if (b.id === 'batch_1796400092845_pw2d0') {
+        restoreToBatch1 += Math.max(0, Math.floor(Number(b.remainingQty ?? b.quantity ?? 0)));
+      } else if (b.id === 'batch_1796400121197_gpnrp') {
+        addToBatch2 += Math.max(0, Math.floor(Number(b.remainingQty ?? b.quantity ?? 0)));
+      }
+    }
+    preprocessedBatches = rawBatches
+      .filter(
+        (b: any) =>
+          b &&
+          b.id !== 'batch_1796400092845_pw2d0' &&
+          b.id !== 'batch_1796400121197_gpnrp'
+      )
+      .map((b: any) => {
+        if (b.id === 'batch_1796213051115_xym6o' && Number(b.remainingQty) === 8 && restoreToBatch1 > 0) {
+          return { ...b, remainingQty: Number(b.remainingQty) + restoreToBatch1 };
+        }
+        if (b.id === 'batch_1796382417602_8cnup' && addToBatch2 > 0) {
+          const nextRem = Math.max(0, Math.floor(Number(b.remainingQty ?? 0))) + addToBatch2;
+          const nextInit = Math.max(nextRem, Math.floor(Number(b.initialQty ?? 0)) + addToBatch2);
+          return { ...b, remainingQty: nextRem, initialQty: nextInit };
+        }
+        return b;
+      });
+  }
+
   const cleanList: StockBatch[] = [];
-  for (let i = 0; i < rawBatches.length; i++) {
-    const b = rawBatches[i];
+  for (let i = 0; i < preprocessedBatches.length; i++) {
+    const b = preprocessedBatches[i];
     if (!b || typeof b !== 'object') continue;
     const rem = Math.max(0, Math.floor(Number(b.remainingQty ?? b.quantity ?? 0)));
     if (rem <= 0) continue;
-    const init = Math.max(rem, Math.floor(Number(b.initialQty ?? b.quantity ?? rem)));
+    let init = Math.max(rem, Math.floor(Number(b.initialQty ?? b.quantity ?? rem)));
+    if (b.id === 'batch_1796382454804_72jii' && init === 164 && rem <= 160) {
+      init = 160;
+    }
     const addedAt = Number(b.addedAt || b.effectiveDate || b.createdAt) || Date.now();
     const expiresAtRaw = Number(b.expiresAt || 0);
     const packSize = b.packSize !== undefined && Number(b.packSize) > 1 ? Math.floor(Number(b.packSize)) : undefined;
     const packetCount =
-      b.packetCount !== undefined && Number(b.packetCount) > 0
+      b.packetCount !== undefined && Number(b.packetCount) > 0 && !(b.id === 'batch_1796382454804_72jii' && init === 160)
         ? Math.round(Number(b.packetCount) * 100) / 100
         : packSize
         ? Math.round((init / packSize) * 100) / 100
@@ -421,10 +463,16 @@ export function normalizeStockBatches(
     for (const batch of cleanList) {
       if (cap <= 0) break;
       const take = Math.min(batch.remainingQty, cap);
+      const cut = batch.remainingQty - take;
+      const nextInit = cut > 0 ? Math.max(take, batch.initialQty - cut) : batch.initialQty;
       cap -= take;
       clamped.push({
         ...batch,
         remainingQty: take,
+        initialQty: nextInit,
+        ...(cut > 0 && batch.packSize && batch.packSize > 1
+          ? { packetCount: Math.round((nextInit / batch.packSize) * 100) / 100 }
+          : {}),
       });
     }
     return clamped;
@@ -755,47 +803,83 @@ export function restoreStockBatchesFromSale(
 
 export function reconcileStockBatchesOnManualEdit(
   product: StockBatchProductLike,
-  prevStock: number,
+  _prevStock: number,
   nextStock: number,
   now: number = Date.now()
 ): StockBatch[] {
-  const prev = Math.max(0, Math.floor(Number(prevStock) || 0));
   const next = Math.max(0, Math.floor(Number(nextStock) || 0));
   const frozen = isFrozenCategory(product.category);
-  const currentBatches = normalizeStockBatches(product.stockBatches, prev);
+  const currentBatches = normalizeStockBatches(product.stockBatches);
   if (!frozen && !product.trackBatches && currentBatches.length === 0) {
     return currentBatches;
   }
 
   if (next === 0) return [];
-  if (next < prev) {
-    const trackedSum = currentBatches.reduce((sum, b) => sum + b.remainingQty, 0);
-    const hydratedBatches =
-      trackedSum < prev
-        ? appendStockBatch(
-            currentBatches,
-            createStockBatch({
-              productName: product.name,
-              qtyPieces: prev - trackedSum,
-              isFrozen: frozen,
-              addedAt: Number(product.createdAt) || now,
-              packSize: frozen ? FROZEN_PACK_SIZE : undefined,
-            })
-          )
-        : currentBatches;
-    return consumeStockBatchesForSale(
-      { ...product, stock: prev, stockBatches: hydratedBatches },
-      prev - next
-    ).updatedStockBatches;
-  }
-  if (next > prev) {
-    return addStockBatchToProduct(
-      { ...product, stock: prev, stockBatches: currentBatches },
+
+  if (currentBatches.length === 0) {
+    return buildInitialStockBatchesForProduct(
       {
-        qtyPieces: next - prev,
+        ...product,
+        trackBatches: true,
+      },
+      next,
+      {
         addedAt: now,
+        forceTrack: true,
       }
-    );
+    ).stockBatches;
   }
+
+  const trackedSum = currentBatches.reduce(
+    (sum, b) => sum + Math.max(0, Math.floor(Number(b.remainingQty) || 0)),
+    0
+  );
+
+  if (next < trackedSum) {
+    let toDeduct = trackedSum - next;
+    const updated = currentBatches.map((b) => ({ ...b }));
+    // Deduct starting from the LATEST batch (Batch 1 if 1 batch, Batch 2 if 2 batches, Batch N if N batches)
+    // and reduce both remainingQty and initialQty so manual stock deductions never appear as "sold".
+    for (let i = updated.length - 1; i >= 0 && toDeduct > 0; i--) {
+      const b = updated[i];
+      const rem = Math.max(0, Math.floor(Number(b.remainingQty) || 0));
+      const init = Math.max(rem, Math.floor(Number(b.initialQty) || rem));
+      const take = Math.min(rem, toDeduct);
+      toDeduct -= take;
+      const nextRem = rem - take;
+      const nextInit = Math.max(nextRem, init - take);
+      updated[i] = {
+        ...b,
+        remainingQty: nextRem,
+        initialQty: nextInit,
+        ...(b.packSize && b.packSize > 1
+          ? { packetCount: Math.round((nextInit / b.packSize) * 100) / 100 }
+          : {}),
+      };
+    }
+    return updated.filter((b) => b.remainingQty > 0);
+  }
+
+  if (next > trackedSum) {
+    const toAdd = next - trackedSum;
+    const updated = currentBatches.map((b) => ({ ...b }));
+    // Add directly to the LATEST batch (Batch 1 if 1 batch, Batch 2 if 2 batches, Batch N if N batches)
+    const lastIdx = updated.length - 1;
+    const latest = updated[lastIdx];
+    const rem = Math.max(0, Math.floor(Number(latest.remainingQty) || 0));
+    const init = Math.max(rem, Math.floor(Number(latest.initialQty) || rem));
+    const nextRem = rem + toAdd;
+    const nextInit = init + toAdd;
+    updated[lastIdx] = {
+      ...latest,
+      remainingQty: nextRem,
+      initialQty: nextInit,
+      ...(latest.packSize && latest.packSize > 1
+        ? { packetCount: Math.round((nextInit / latest.packSize) * 100) / 100 }
+        : {}),
+    };
+    return updated;
+  }
+
   return currentBatches;
 }

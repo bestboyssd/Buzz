@@ -219,14 +219,50 @@ describe("v1.4.0 Lot-Free Per-Batch 10-Day Frozen Expiry & 6-Day Quantity Alert 
     assert.equal(restoredBatches[0].remainingQty, 70);
     assert.equal(restoredBatches[1].remainingQty, 50);
 
-    // Manual edit reconciliation keeps total remaining qty equal to nextStock
-    const adjusted = reconcileStockBatchesOnManualEdit(
+    // Manual edit reconciliation:
+    // 1) With 2 batches (70 in Batch 1, 50 in Batch 2 = 120 total):
+    //    Adding +15 (120 -> 135) adds to the 2nd (latest) batch (50 -> 65 left, 65 added, 0 sold)
+    const adjustedUp = reconcileStockBatchesOnManualEdit(
       { ...dalpuriWith2Batches, stock: 120, stockBatches: restoredBatches },
       120,
       135
     );
-    const totalRemaining = adjusted.reduce((sum, b) => sum + (b.remainingQty || 0), 0);
-    assert.equal(totalRemaining, 135);
+    assert.equal(adjustedUp.length, 2);
+    assert.equal(adjustedUp[0].remainingQty, 70);
+    assert.equal(adjustedUp[0].initialQty, 70);
+    assert.equal(adjustedUp[1].remainingQty, 65);
+    assert.equal(adjustedUp[1].initialQty, 65); // 0 sold from Batch 2, 65 added
+
+    // 2) With 2 batches (70 in Batch 1, 65 in Batch 2 = 135 total):
+    //    Deducting -10 (135 -> 125) deducts from the 2nd (latest) batch (65 -> 55 left, 55 added, 0 sold)
+    const adjustedDown2Batches = reconcileStockBatchesOnManualEdit(
+      { ...dalpuriWith2Batches, stock: 135, stockBatches: adjustedUp },
+      135,
+      125
+    );
+    assert.equal(adjustedDown2Batches.length, 2);
+    assert.equal(adjustedDown2Batches[0].remainingQty, 70);
+    assert.equal(adjustedDown2Batches[0].initialQty, 70);
+    assert.equal(adjustedDown2Batches[1].remainingQty, 55);
+    assert.equal(adjustedDown2Batches[1].initialQty, 55);
+    assert.equal(adjustedDown2Batches[1].initialQty - adjustedDown2Batches[1].remainingQty, 0);
+
+    // 3) With 1 batch (164 added, 164 left):
+    //    Deducting -4 via manual stock edit (164 -> 160) updates Batch 1 to 160 left AND 160 added (0 sold, never "4 sold")
+    const oneBatch164 = buildInitialStockBatchesForProduct(
+      { category: "frozen", unitMode: "piece", packSize: 1 },
+      164,
+      { addedAt: day0 }
+    ).stockBatches;
+    const editedTo160 = reconcileStockBatchesOnManualEdit(
+      { id: "dalpuri_single", name: "Dalpuri", stock: 164, category: "frozen", trackBatches: true, stockBatches: oneBatch164 },
+      164,
+      160
+    );
+    assert.equal(editedTo160.length, 1);
+    assert.equal(editedTo160[0].remainingQty, 160);
+    assert.equal(editedTo160[0].initialQty, 160);
+    assert.equal(editedTo160[0].initialQty - editedTo160[0].remainingQty, 0);
   });
 });
 
