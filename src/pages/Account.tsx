@@ -347,7 +347,7 @@ export function Account() {
         transition: { duration: 0.11, ease: [0.32, 0, 0.67, 0] },
       }}
       transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-      className="p-4 sm:p-6 max-w-lg mx-auto w-full pt-6"
+      className="p-4 sm:p-6 max-w-lg mx-auto w-full pt-6 transform-gpu will-change-transform"
     >
       <div className="flex items-center justify-between mb-8">
         <div className="flex items-center gap-4">

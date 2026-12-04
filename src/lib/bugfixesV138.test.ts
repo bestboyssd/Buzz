@@ -29,6 +29,8 @@ test("Paid -> Put on Udhar -> Print shows UDHAR DUE and never PAID", () => {
   assert.equal(isBillOnUdhar(paidBill), false);
   assert.equal(getReceiptPaymentStatus(paidBill).isUdhar, false);
   const paidHtml = buildThermalReceiptHtml(paidBill);
+  assert.match(paidHtml, /Shingh Dorjar Mor, Krishnanagar, West Bengal 741101/);
+  assert.match(paidHtml, /FSSAI Lic\. No\.: 22825119000308/);
   assert.match(paidHtml, />PAID</);
   assert.match(paidHtml, /Total Paid/i);
   assert.doesNotMatch(paidHtml, /UDHAR DUE/i);

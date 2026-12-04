@@ -283,6 +283,8 @@ export async function sendEscPosToConnectedPrinter(bill: Bill): Promise<boolean>
       'SmartRooti\n',
       '\x1B\x21\x00', // Reset text size
       '\x1B\x45\x00', // Bold OFF
+      'Shingh Dorjar Mor, Krishnanagar\n',
+      'West Bengal 741101\n',
       'OFFICIAL SALES RECEIPT\n',
       'FSSAI Lic. No.: 22825119000308\n',
       '================================\n',

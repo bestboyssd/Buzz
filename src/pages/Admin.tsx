@@ -123,6 +123,7 @@ import {
   M3RefreshIndicator,
 } from "../components/admin/AdminM3Indicators";
 import { AdminPinLoginScreen } from "../components/admin/AdminPinLoginScreen";
+import { sortAccountsAdminsFirst } from "../lib/adminAccountUtils";
 
 export function Admin() {
   const navigate = useNavigate();
@@ -204,6 +205,7 @@ export function Admin() {
   const [isViewingAccounts, setIsViewingAccounts] = useState(false);
 
   // Activity Logs, Sync Conflicts, Product Buy Costs & Backup State
+  const [dashboardReplayKey, setDashboardReplayKey] = useState(0);
   const [isAIAssistantOpen, setIsAIAssistantOpenState] = useState<boolean>(() => {
     try {
       return sessionStorage.getItem("buzz_ai_assistant_open") === "true";
@@ -302,6 +304,8 @@ export function Admin() {
   const [showBackupModal, setShowBackupModal] = useState(false);
 
   const [accounts, setAccounts] = useState<any[]>([]);
+  const accountsCountRef = useRef(0);
+  accountsCountRef.current = accounts.length;
   const [accountsLoading, setAccountsLoading] = useState(false);
   const [isRefreshingAccounts, setIsRefreshingAccounts] = useState(false);
   const [isRefreshingLogs, setIsRefreshingLogs] = useState(false);
@@ -588,19 +592,7 @@ export function Admin() {
       }
     });
 
-    const list = Array.from(byKey.values());
-    list.sort((a, b) => {
-      if (user && (a.uid === user.uid || a.allUids?.includes(user.uid))) return -1;
-      if (user && (b.uid === user.uid || b.allUids?.includes(user.uid))) return 1;
-      if (Boolean(a.isAdmin) !== Boolean(b.isAdmin)) {
-        return a.isAdmin ? -1 : 1;
-      }
-      const nameA = String(a.displayName || a.email || "").trim().toLowerCase();
-      const nameB = String(b.displayName || b.email || "").trim().toLowerCase();
-      if (nameA !== nameB) return nameA.localeCompare(nameB);
-      return String(a.uid || "").localeCompare(String(b.uid || ""));
-    });
-    return list;
+    return sortAccountsAdminsFirst(Array.from(byKey.values()), user?.uid);
   };
 
   const fetchAccounts = async () => {
@@ -623,7 +615,7 @@ export function Admin() {
       const cached = localStorage.getItem("admin_cached_accounts");
       if (cached) {
         try {
-          setAccounts(JSON.parse(cached));
+          setAccounts(sortAccountsAdminsFirst(JSON.parse(cached), user?.uid));
         } catch (e) {}
       } else {
         const strErr = String(err.message || err).toLowerCase();
@@ -645,7 +637,9 @@ export function Admin() {
 
     const startAccountsSubscription = () => {
       if (!isMounted) return;
-      setAccountsLoading(true);
+      if (accountsCountRef.current === 0) {
+        setAccountsLoading(true);
+      }
       setAccountsPermissionError(false);
 
       unsubscribeSnapshot = onSnapshot(
@@ -681,7 +675,7 @@ export function Admin() {
           const cached = localStorage.getItem("admin_cached_accounts");
           if (cached) {
             try {
-              setAccounts(JSON.parse(cached));
+              setAccounts(sortAccountsAdminsFirst(JSON.parse(cached), user?.uid));
             } catch (e) {}
           }
           setAccountsLoading(false);
@@ -695,10 +689,15 @@ export function Admin() {
       );
     };
 
-    startAccountsSubscription();
+    const startDelayTimer = setTimeout(() => {
+      if (isMounted) {
+        startAccountsSubscription();
+      }
+    }, 180);
 
     return () => {
       isMounted = false;
+      clearTimeout(startDelayTimer);
       if (retryTimer) clearTimeout(retryTimer);
       if (unsubscribeSnapshot) unsubscribeSnapshot();
     };
@@ -706,61 +705,83 @@ export function Admin() {
 
   useEffect(() => {
     if (effectiveIsAuthenticated && user) {
+      let isMounted = true;
+      let unsubscribe: (() => void) | null = null;
       setActivityLogsLoading(true);
       setActivityLogsPermissionError(false);
-      const q = query(
-        collection(db, "activity_logs"),
-        orderBy("timestamp", "desc"),
-        limit(150)
-      );
-      const unsubscribe = onSnapshot(
-        q,
-        (snapshot) => {
-          const logs: any[] = [];
-          snapshot.forEach((docSnap) => {
-            logs.push({ id: docSnap.id, ...docSnap.data() });
-          });
-          setActivityLogs(logs);
-          setActivityLogsLoading(false);
-        },
-        (err) => {
-          console.debug("Failed to listen to activity logs:", err);
-          setActivityLogsLoading(false);
-          const strErr = String(err.message || err).toLowerCase();
-          if (strErr.includes("permission") || strErr.includes("insufficient")) {
-            setActivityLogsPermissionError(true);
+      const startDelayTimer = setTimeout(() => {
+        if (!isMounted) return;
+        const q = query(
+          collection(db, "activity_logs"),
+          orderBy("timestamp", "desc"),
+          limit(150)
+        );
+        unsubscribe = onSnapshot(
+          q,
+          (snapshot) => {
+            if (!isMounted) return;
+            const logs: any[] = [];
+            snapshot.forEach((docSnap) => {
+              logs.push({ id: docSnap.id, ...docSnap.data() });
+            });
+            setActivityLogs(logs);
+            setActivityLogsLoading(false);
+          },
+          (err) => {
+            if (!isMounted) return;
+            console.debug("Failed to listen to activity logs:", err);
+            setActivityLogsLoading(false);
+            const strErr = String(err.message || err).toLowerCase();
+            if (strErr.includes("permission") || strErr.includes("insufficient")) {
+              setActivityLogsPermissionError(true);
+            }
           }
-        }
-      );
-      return () => unsubscribe();
+        );
+      }, 180);
+      return () => {
+        isMounted = false;
+        clearTimeout(startDelayTimer);
+        if (unsubscribe) unsubscribe();
+      };
     }
   }, [effectiveIsAuthenticated, user, isAdmin, refreshLogsTrigger]);
 
   // Real-time Sync Conflicts listener
   useEffect(() => {
     if (effectiveIsAuthenticated && user) {
+      let isMounted = true;
+      let unsubscribe: (() => void) | null = null;
       setSyncConflictsLoading(true);
-      const unsubscribe = onSnapshot(
-        collection(db, "sync_conflicts"),
-        (snapshot) => {
-          const list: SyncConflictRecord[] = [];
-          snapshot.forEach((docSnap) => {
-            list.push({ ...(docSnap.data() as SyncConflictRecord), id: docSnap.id });
-          });
-          list.sort(
-            (a, b) =>
-              (Number(b.failedAt || b.conflictDetectedAt || b.billDate) || 0) -
-              (Number(a.failedAt || a.conflictDetectedAt || a.billDate) || 0)
-          );
-          setSyncConflicts(list);
-          setSyncConflictsLoading(false);
-        },
-        (err) => {
-          console.debug("Failed to listen to sync_conflicts:", err);
-          setSyncConflictsLoading(false);
-        }
-      );
-      return () => unsubscribe();
+      const startDelayTimer = setTimeout(() => {
+        if (!isMounted) return;
+        unsubscribe = onSnapshot(
+          collection(db, "sync_conflicts"),
+          (snapshot) => {
+            if (!isMounted) return;
+            const list: SyncConflictRecord[] = [];
+            snapshot.forEach((docSnap) => {
+              list.push({ ...(docSnap.data() as SyncConflictRecord), id: docSnap.id });
+            });
+            list.sort(
+              (a, b) =>
+                (Number(b.failedAt || b.conflictDetectedAt || b.billDate) || 0) -
+                (Number(a.failedAt || a.conflictDetectedAt || a.billDate) || 0)
+            );
+            setSyncConflicts(list);
+            setSyncConflictsLoading(false);
+          },
+          (err) => {
+            if (!isMounted) return;
+            console.debug("Failed to listen to sync_conflicts:", err);
+            setSyncConflictsLoading(false);
+          }
+        );
+      }, 180);
+      return () => {
+        isMounted = false;
+        clearTimeout(startDelayTimer);
+        if (unsubscribe) unsubscribe();
+      };
     }
   }, [effectiveIsAuthenticated, user, isAdmin, refreshConflictsTrigger]);
 
@@ -2786,7 +2807,7 @@ export function Admin() {
 
       // Update local state immediately for instant feedback
       setAccounts((prev) => {
-        const nextList = prev.map((acc) =>
+        const mapped = prev.map((acc) =>
           acc.uid === editingAccount.uid || targetUids.includes(acc.uid)
             ? {
                 ...acc,
@@ -2802,6 +2823,7 @@ export function Admin() {
               }
             : acc
         );
+        const nextList = sortAccountsAdminsFirst(mapped, user?.uid);
         try {
           localStorage.setItem("admin_cached_accounts", JSON.stringify(nextList));
         } catch {}
@@ -3135,7 +3157,7 @@ export function Admin() {
 
       // Immediately update local accounts list and cache
       setAccounts((prev) => {
-        const nextList = prev.map((acc) =>
+        const mapped = prev.map((acc) =>
           acc.uid === uid || targetUids.includes(acc.uid) || Boolean(acc.allUids?.some((id: string) => targetUids.includes(id)))
             ? {
                 ...acc,
@@ -3147,6 +3169,7 @@ export function Admin() {
               }
             : acc
         );
+        const nextList = sortAccountsAdminsFirst(mapped, user?.uid);
         try {
           localStorage.setItem("admin_cached_accounts", JSON.stringify(nextList));
         } catch {}
@@ -3210,6 +3233,13 @@ export function Admin() {
           localStorage.removeItem(`tempAdminAuth_${tUid}`);
         }
       });
+      const targetEmailLower = String(targetAccount?.email || "").trim().toLowerCase();
+      if (targetEmailLower && targetEmailLower !== "no email provided") {
+        localStorage.setItem(
+          `is_admin_email_${targetEmailLower}`,
+          newIsAdmin ? "true" : "false"
+        );
+      }
 
       setActionSuccessTitle(newIsAdmin ? "Admin Granted" : "Admin Revoked");
       setActionSuccessMessage(
@@ -3562,6 +3592,9 @@ export function Admin() {
 
   const handleExitAdmin = () => {
     triggerHaptic("light");
+    try {
+      sessionStorage.removeItem("buzz_ai_assistant_open");
+    } catch {}
     if (!hasDirectAdminAccess) {
       sessionStorage.removeItem("adminAuth");
       localStorage.removeItem("tempAdminAuth");
@@ -4725,7 +4758,7 @@ export function Admin() {
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: -6, scale: 0.99, transition: { duration: 0.14, ease: [0.32, 0, 0.67, 0] } }}
           transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-          className="min-h-full flex flex-col pb-2 px-4 pt-10 w-full max-w-lg mx-auto"
+          className="min-h-full flex flex-col pb-2 px-4 pt-10 w-full max-w-lg mx-auto transform-gpu"
         >
           {/* Header */}
           <motion.header
@@ -4812,9 +4845,10 @@ export function Admin() {
               <motion.div
                 initial={{ opacity: 0, y: 12, scale: 0.96 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
+                whileHover={{ y: -2, scale: 1.015 }}
                 whileTap={{ scale: 0.985 }}
                 transition={{ type: "spring", stiffness: 460, damping: 30, delay: 0.04 }}
-                className="p-3.5 rounded-[22px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-0.5 shadow-2xs"
+                className="p-3.5 rounded-[22px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-0.5 shadow-2xs transform-gpu"
               >
                 <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-500 dark:text-slate-400">
                   Needs Resolution
@@ -4835,9 +4869,10 @@ export function Admin() {
               <motion.div
                 initial={{ opacity: 0, y: 12, scale: 0.96 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
+                whileHover={{ y: -2, scale: 1.015 }}
                 whileTap={{ scale: 0.985 }}
                 transition={{ type: "spring", stiffness: 460, damping: 30, delay: 0.08 }}
-                className="p-3.5 rounded-[22px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-0.5 shadow-2xs"
+                className="p-3.5 rounded-[22px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-0.5 shadow-2xs transform-gpu"
               >
                 <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-500 dark:text-slate-400">
                   Total Recorded
@@ -5050,6 +5085,7 @@ export function Admin() {
                             key={conflict.id || `conflict_${idx}`}
                             initial={{ opacity: 0, y: 14, scale: 0.97 }}
                             animate={{ opacity: 1, y: 0, scale: 1 }}
+                            whileHover={{ y: -2 }}
                             whileTap={{ scale: 0.985 }}
                             transition={{
                               type: "spring",
@@ -5058,7 +5094,7 @@ export function Admin() {
                               mass: 0.65,
                               delay: Math.min(idx * 0.035, 0.22),
                             }}
-                            className={`bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] rounded-[24px] overflow-hidden border shadow-[0_2px_10px_rgba(15,23,42,0.04)] dark:shadow-[0_10px_28px_-12px_rgba(0,0,0,0.65)] transition-[background-color,border-color,box-shadow] duration-150 ${
+                            className={`bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] rounded-[24px] overflow-hidden border shadow-[0_2px_10px_rgba(15,23,42,0.04)] dark:shadow-[0_10px_28px_-12px_rgba(0,0,0,0.65)] transition-[background-color,border-color,box-shadow] duration-150 transform-gpu ${
                               isUnresolved
                                 ? "border-amber-500/40 dark:border-amber-400/30"
                                 : "border-slate-200/80 dark:border-white/[0.08]"
@@ -5421,7 +5457,7 @@ export function Admin() {
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: -6, scale: 0.99, transition: { duration: 0.14, ease: [0.32, 0, 0.67, 0] } }}
           transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-          className="min-h-full flex flex-col pb-2 px-4 pt-10 w-full max-w-lg mx-auto"
+          className="min-h-full flex flex-col pb-2 px-4 pt-10 w-full max-w-lg mx-auto transform-gpu"
         >
           {/* Header */}
           <motion.header
@@ -5730,6 +5766,7 @@ export function Admin() {
                             <motion.div
                               initial={{ opacity: 0, y: 14, scale: 0.97 }}
                               animate={{ opacity: 1, y: 0, scale: 1 }}
+                              whileHover={{ y: -2 }}
                               whileTap={{ scale: 0.985 }}
                               transition={{
                                 type: "spring",
@@ -5738,7 +5775,7 @@ export function Admin() {
                                 mass: 0.65,
                                 delay: Math.min(idx * 0.028, 0.22),
                               }}
-                              className="p-4 glass-card rounded-[24px] flex flex-col gap-2"
+                              className="p-4 glass-card rounded-[24px] flex flex-col gap-2 transform-gpu"
                             >
                               <div className="flex items-center justify-between gap-2">
                                 <span
@@ -5861,7 +5898,7 @@ export function Admin() {
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: -6, scale: 0.99, transition: { duration: 0.14, ease: [0.32, 0, 0.67, 0] } }}
           transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-          className="min-h-full flex flex-col pb-4 px-4 pt-12 w-full max-w-lg mx-auto [overflow-anchor:none]"
+          className="min-h-full flex flex-col pb-4 px-4 pt-12 w-full max-w-lg mx-auto [overflow-anchor:none] transform-gpu"
         >
           {/* Header */}
           <motion.header
@@ -5927,9 +5964,10 @@ export function Admin() {
               <motion.div
                 initial={{ opacity: 0, y: 12, scale: 0.96 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
+                whileHover={{ y: -2, scale: 1.015 }}
                 whileTap={{ scale: 0.985 }}
                 transition={{ type: "spring", stiffness: 460, damping: 30, delay: 0.04 }}
-                className="p-4 rounded-[24px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-1 shadow-2xs"
+                className="p-4 rounded-[24px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-1 shadow-2xs transform-gpu"
               >
                 <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-500 dark:text-slate-400">
                   Total Registered
@@ -5944,9 +5982,10 @@ export function Admin() {
               <motion.div
                 initial={{ opacity: 0, y: 12, scale: 0.96 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
+                whileHover={{ y: -2, scale: 1.015 }}
                 whileTap={{ scale: 0.985 }}
                 transition={{ type: "spring", stiffness: 460, damping: 30, delay: 0.08 }}
-                className="p-4 rounded-[24px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-1 shadow-2xs"
+                className="p-4 rounded-[24px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-1 shadow-2xs transform-gpu"
               >
                 <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-500 dark:text-slate-400">
                   Blocked / Locked
@@ -6044,11 +6083,14 @@ export function Admin() {
                 </p>
               </div>
             ) : (
-              <div
+              <motion.div
                 key="accounts-list-state"
-                className={`space-y-3.5 [overflow-anchor:none] transition-opacity duration-200 ${
-                  isRefreshingAccounts ? "opacity-75" : "opacity-100"
-                }`}
+                animate={{
+                  opacity: isRefreshingAccounts ? 0.72 : 1,
+                  scale: isRefreshingAccounts ? 0.992 : 1,
+                }}
+                transition={{ duration: 0.22 }}
+                className="space-y-3.5 [overflow-anchor:none]"
               >
                 {filteredAccounts.map((acc, idx) => {
                   const isBlocked = Boolean(!acc.isAdmin && acc.isBlocked);
@@ -6069,6 +6111,7 @@ export function Admin() {
                       key={acc.uid || acc.email || `acc_${idx}`}
                       initial={{ opacity: 0, y: 12, scale: 0.975 }}
                       animate={{ opacity: 1, y: 0, scale: 1 }}
+                      whileHover={{ y: -2 }}
                       whileTap={{ scale: 0.985 }}
                       transition={{
                         type: "spring",
@@ -6077,7 +6120,7 @@ export function Admin() {
                         mass: 0.65,
                         delay: Math.min(idx * 0.025, 0.16),
                       }}
-                      className={`p-4 sm:p-5 bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 rounded-[28px] flex flex-col gap-3.5 border shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none ${
+                      className={`p-4 sm:p-5 bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 rounded-[28px] flex flex-col gap-3.5 border shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none transform-gpu ${
                         isBlocked
                           ? "border-rose-500/35 dark:border-rose-500/30"
                           : "border-slate-200/80 dark:border-white/[0.08]"
@@ -6289,7 +6332,7 @@ export function Admin() {
                     </motion.div>
                   );
                 })}
-              </div>
+              </motion.div>
             )}
           </div>
 
@@ -6709,7 +6752,7 @@ export function Admin() {
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: -6, scale: 0.99, transition: { duration: 0.14, ease: [0.32, 0, 0.67, 0] } }}
           transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-          className="min-h-full flex flex-col pb-6 px-4 pt-10 w-full max-w-lg mx-auto [overflow-anchor:none]"
+          className="min-h-full flex flex-col pb-6 px-4 pt-10 w-full max-w-lg mx-auto [overflow-anchor:none] transform-gpu"
         >
           {/* Clean Single-Line Header */}
           <motion.header
@@ -6764,9 +6807,10 @@ export function Admin() {
               <motion.div
                 initial={{ opacity: 0, y: 12, scale: 0.96 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
+                whileHover={{ y: -2, scale: 1.015 }}
                 whileTap={{ scale: 0.985 }}
                 transition={{ type: "spring", stiffness: 460, damping: 30, delay: 0.04 }}
-                className="p-3.5 rounded-[22px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-0.5"
+                className="p-3.5 rounded-[22px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-0.5 transform-gpu"
               >
                 <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-500 dark:text-slate-400">
                   Price Saved
@@ -6783,9 +6827,10 @@ export function Admin() {
               <motion.div
                 initial={{ opacity: 0, y: 12, scale: 0.96 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
+                whileHover={{ y: -2, scale: 1.015 }}
                 whileTap={{ scale: 0.985 }}
                 transition={{ type: "spring", stiffness: 460, damping: 30, delay: 0.08 }}
-                className="p-3.5 rounded-[22px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-0.5"
+                className="p-3.5 rounded-[22px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-0.5 transform-gpu"
               >
                 <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-500 dark:text-slate-400">
                   Needs Buy Price
@@ -7230,8 +7275,8 @@ export function Admin() {
 
     return (
       <motion.div
-        key="admin-dashboard-view"
-        initial={{ opacity: 0, y: 10, scale: 0.99 }}
+        key={`admin-dashboard-view-${dashboardReplayKey}`}
+        initial={{ opacity: 0, y: 12, scale: 0.985 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
         exit={{
           opacity: 0,
@@ -7240,13 +7285,13 @@ export function Admin() {
           transition: { duration: 0.14, ease: [0.32, 0, 0.67, 0] },
         }}
         transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-        className="pb-2 px-4 pt-12 max-w-lg mx-auto"
+        className="pb-2 px-4 pt-12 max-w-lg mx-auto transform-gpu"
       >
         <motion.header
           initial={{ opacity: 0, y: -14, scale: 0.97 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
           transition={{ type: "spring", stiffness: 460, damping: 30, mass: 0.65 }}
-          className="mb-8 p-4 rounded-[2rem] bg-white/80 dark:bg-slate-900/80 backdrop-blur-xl border border-slate-200/50 dark:border-slate-800/60 shadow-lg flex items-center justify-between"
+          className="mb-8 p-4 rounded-[2rem] bg-white/80 dark:bg-slate-900/80 backdrop-blur-xl border border-slate-200/50 dark:border-slate-800/60 shadow-lg flex items-center justify-between transform-gpu"
         >
           <div className="flex items-center gap-4">
             <motion.button
@@ -7276,13 +7321,14 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileTap={{ scale: 0.975 }}
+            whileHover={{ y: -3, scale: 1.018 }}
+            whileTap={{ scale: 0.965 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.02 }}
             onClick={() => {
               triggerHaptic("heavy");
               setIsAIAssistantOpen(true);
             }}
-            className="w-full relative overflow-hidden p-6 rounded-[2rem] bg-gradient-to-br from-indigo-500/10 via-purple-500/10 to-pink-500/10 active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] border-2 border-indigo-500/30 dark:border-indigo-400/30 shadow-lg shadow-indigo-500/5 hover:border-indigo-500 dark:hover:border-indigo-400 transition-[background-color,border-color,box-shadow] duration-150 flex items-center gap-5 text-left group cursor-pointer"
+            className="w-full relative overflow-hidden p-6 rounded-[2rem] bg-gradient-to-br from-indigo-500/10 via-purple-500/10 to-pink-500/10 active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] border-2 border-indigo-500/30 dark:border-indigo-400/30 shadow-lg shadow-indigo-500/5 hover:border-indigo-500 dark:hover:border-indigo-400 transition-[background-color,border-color,box-shadow] duration-150 flex items-center gap-5 text-left group cursor-pointer transform-gpu"
           >
             <div className="absolute top-0 right-0 w-32 h-32 bg-gradient-to-bl from-indigo-500/20 via-purple-500/10 to-transparent rounded-bl-full pointer-events-none blur-xl" />
             
@@ -7304,7 +7350,8 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileTap={{ scale: 0.975 }}
+            whileHover={{ y: -2.5, scale: 1.015 }}
+            whileTap={{ scale: 0.965 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.05 }}
             onClick={() => {
               triggerHaptic("medium");
@@ -7328,7 +7375,8 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileTap={{ scale: 0.975 }}
+            whileHover={{ y: -2.5, scale: 1.015 }}
+            whileTap={{ scale: 0.965 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.08 }}
             onClick={() => {
               triggerHaptic("medium");
@@ -7354,7 +7402,8 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileTap={{ scale: 0.975 }}
+            whileHover={{ y: -2.5, scale: 1.015 }}
+            whileTap={{ scale: 0.965 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.11 }}
             onClick={() => {
               triggerHaptic("medium");
@@ -7378,7 +7427,8 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileTap={{ scale: 0.975 }}
+            whileHover={{ y: -2.5, scale: 1.015 }}
+            whileTap={{ scale: 0.965 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.14 }}
             onClick={() => {
               if (!isRealAdmin) {
@@ -7417,7 +7467,8 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileTap={{ scale: 0.975 }}
+            whileHover={{ y: -2.5, scale: 1.015 }}
+            whileTap={{ scale: 0.965 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.17 }}
             onClick={() => {
               triggerHaptic("medium");
@@ -7441,7 +7492,8 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileTap={{ scale: 0.975 }}
+            whileHover={{ y: -2.5, scale: 1.015 }}
+            whileTap={{ scale: 0.965 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.2 }}
             onClick={() => {
               triggerHaptic("medium");
@@ -7469,7 +7521,8 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileTap={{ scale: 0.975 }}
+            whileHover={{ y: -2.5, scale: 1.015 }}
+            whileTap={{ scale: 0.965 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.23 }}
             onClick={() => {
               triggerHaptic("medium");
@@ -7496,7 +7549,8 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileTap={{ scale: 0.975 }}
+            whileHover={{ y: -2.5, scale: 1.015 }}
+            whileTap={{ scale: 0.965 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.26 }}
             onClick={() => {
               triggerHaptic("medium");
@@ -7533,7 +7587,8 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileTap={{ scale: 0.975 }}
+            whileHover={{ y: -2.5, scale: 1.015 }}
+            whileTap={{ scale: 0.965 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.29 }}
             onClick={() => {
               triggerHaptic("medium");
@@ -7559,7 +7614,8 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileTap={{ scale: 0.975 }}
+            whileHover={{ y: -2.5, scale: 1.015 }}
+            whileTap={{ scale: 0.965 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.32 }}
             onClick={() => {
               triggerHaptic("medium");
@@ -7583,7 +7639,8 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileTap={{ scale: 0.975 }}
+            whileHover={{ y: -2.5, scale: 1.015 }}
+            whileTap={{ scale: 0.965 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.35 }}
             onClick={() => {
               if (!isRealAdmin) {
@@ -7614,7 +7671,8 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileTap={{ scale: 0.975 }}
+            whileHover={{ y: -2.5, scale: 1.015 }}
+            whileTap={{ scale: 0.965 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.38 }}
             onClick={() => {
               if (!isRealAdmin) {
@@ -7628,7 +7686,7 @@ export function Admin() {
               setDeleteConfMode("products");
               setDangerConfirmText("");
             }}
-            className="w-full h-[112px] p-6 flex items-center gap-6 group border border-red-500/25 bg-red-500/[0.04] dark:bg-red-500/[0.06] hover:bg-red-500/[0.08] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] hover:border-red-500 transition-[background-color,border-color,box-shadow] duration-150 rounded-[1.5rem] shadow-sm shadow-red-500/5 hover:shadow-red-500/10 cursor-pointer"
+            className="w-full h-[112px] p-6 flex items-center gap-6 group border border-red-500/25 bg-red-500/[0.04] dark:bg-red-500/[0.06] hover:bg-red-500/[0.08] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] hover:border-red-500 transition-[background-color,border-color,box-shadow] duration-150 rounded-[1.5rem] shadow-sm shadow-red-500/5 hover:shadow-red-500/10 cursor-pointer transform-gpu"
           >
             <div className="w-16 h-16 shrink-0 rounded-2xl bg-red-100 dark:bg-red-500/20 flex items-center justify-center text-red-600 dark:text-red-400 group-hover:scale-110 group-hover:rotate-3 transition-transform duration-300 shadow-inner">
               <Trash2 size={32} />
@@ -7657,7 +7715,7 @@ export function Admin() {
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1, transition: { duration: 0.22, ease: [0.22, 1, 0.36, 1] } }}
                 exit={{ opacity: 0, transition: { duration: 0.16, ease: [0.4, 0, 1, 1] } }}
-                onClick={() => setLogoutConfirm(false)}
+                onClick={() => !isProcessing && setLogoutConfirm(false)}
                 className="absolute inset-0 bg-slate-900/60 backdrop-blur-md"
               />
               <motion.div
@@ -8055,7 +8113,7 @@ export function Admin() {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1, transition: { duration: 0.22, ease: [0.22, 1, 0.36, 1] } }}
               exit={{ opacity: 0, transition: { duration: 0.16, ease: [0.4, 0, 1, 1] } }}
-              onClick={() => setShowBackupModal(false)}
+              onClick={() => !isProcessing && setShowBackupModal(false)}
               className="fixed inset-0 z-[100] flex items-center justify-center p-3.5 sm:p-6 bg-slate-950/75 backdrop-blur-md"
             >
               <motion.div
@@ -8275,7 +8333,7 @@ export function Admin() {
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1, transition: { duration: 0.22, ease: [0.22, 1, 0.36, 1] } }}
                 exit={{ opacity: 0, transition: { duration: 0.16, ease: [0.4, 0, 1, 1] } }}
-                onClick={() => setDeleteConfMode("none")}
+                onClick={() => !isProcessing && setDeleteConfMode("none")}
                 className="absolute inset-0 bg-slate-900/60 backdrop-blur-md"
               />
               <motion.div
@@ -8441,7 +8499,10 @@ export function Admin() {
         createPortal(
           <AdminAIAssistant
             isOpen={isAIAssistantOpen}
-            onClose={() => setIsAIAssistantOpen(false)}
+            onClose={() => {
+              setIsAIAssistantOpen(false);
+              setDashboardReplayKey((k) => k + 1);
+            }}
             accounts={accounts}
             activityLogs={activityLogs}
             onProductUpdated={() => {

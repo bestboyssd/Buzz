@@ -3846,7 +3846,7 @@ export function AdminAIAssistant({
   return (
     <AnimatePresence>
       {isOpen && (
-        <div className="fixed inset-0 z-[120] flex flex-col bg-slate-50 dark:bg-[#070a13] text-slate-900 dark:text-slate-100 select-text overflow-hidden h-[100dvh] w-screen top-0 left-0 right-0 bottom-0">
+        <div className="fixed inset-0 z-[120] flex flex-col select-text overflow-hidden h-[100dvh] w-screen top-0 left-0 right-0 bottom-0">
           <motion.div
             initial={{ opacity: 0, y: 16, scale: 0.99 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}

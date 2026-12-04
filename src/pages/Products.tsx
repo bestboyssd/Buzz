@@ -503,6 +503,7 @@ export function Products() {
                   layout={perfMode ? false : "position"}
                   initial={perfMode ? false : { opacity: 0, y: 10 }}
                   animate={{ opacity: 1, y: 0 }}
+                  whileHover={perfMode ? undefined : { y: -1.5, scale: 1.006 }}
                   whileTap={perfMode ? undefined : { scale: 0.985 }}
                   transition={
                     perfMode
@@ -516,7 +517,7 @@ export function Products() {
                           delay: Math.min(idx * 0.016, 0.1),
                         }
                   }
-                  className={`bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border rounded-[28px] shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none p-3.5 sm:p-4 min-h-[118px] sm:min-h-[124px] flex items-center gap-3.5 overflow-hidden relative group text-slate-800 ${
+                  className={`bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border rounded-[28px] shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none p-3.5 sm:p-4 min-h-[118px] sm:min-h-[124px] flex items-center gap-3.5 overflow-hidden relative group text-slate-800 transform-gpu ${
                     isOutOfStock
                       ? "border-red-500/40 dark:border-red-500/35"
                       : isLowStock
@@ -695,17 +696,17 @@ export function Products() {
                   className="absolute inset-0 bg-slate-900/45 dark:bg-slate-950/70 backdrop-blur-md transform-gpu"
                 />
                 <motion.div
-                  initial={perfMode ? false : { scale: 0.92, opacity: 0, y: 12 }}
-                  animate={{ scale: 1, opacity: 1, y: 0 }}
-                  exit={perfMode ? undefined : { scale: 0.94, opacity: 0, y: 8 }}
+                  initial={perfMode ? false : { scale: 0.9, opacity: 0, y: 12, filter: "blur(6px)" }}
+                  animate={{ scale: 1, opacity: 1, y: 0, filter: "blur(0px)" }}
+                  exit={perfMode ? undefined : { scale: 0.93, opacity: 0, y: 8, filter: "blur(4px)" }}
                   transition={
                     perfMode
                       ? { duration: 0 }
                       : {
                           type: "spring",
-                          stiffness: 470,
-                          damping: 31,
-                          mass: 0.68,
+                          stiffness: 420,
+                          damping: 29,
+                          mass: 0.75,
                         }
                   }
                   className="bg-white dark:bg-[#1b1f2b] w-full max-w-sm p-6 relative z-10 rounded-[2rem] text-center shadow-2xl border border-slate-200/80 dark:border-white/[0.08] transform-gpu will-change-transform"

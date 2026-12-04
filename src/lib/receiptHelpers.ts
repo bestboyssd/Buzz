@@ -336,11 +336,19 @@ export function buildThermalReceiptHtml(bill: Bill): string {
       margin-top: 4px;
       letter-spacing: 0.2px;
     }
+    .shop-address {
+      font-size: 9px;
+      font-weight: 600;
+      color: #333;
+      margin-top: 3px;
+      line-height: 1.3;
+    }
   </style>
 </head>
 <body>
   <div class="header">
     <div class="brand">SmartRooti</div>
+    <div class="shop-address">Shingh Dorjar Mor, Krishnanagar, West Bengal 741101</div>
     <div class="sub-pill">Official Sales Receipt</div>
     <div class="fssai mono">FSSAI Lic. No.: 22825119000308</div>
   </div>

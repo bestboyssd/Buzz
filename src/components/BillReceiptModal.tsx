@@ -573,7 +573,7 @@ export function BillReceiptModal({
                     >
                       <div className="text-center border-b border-dashed border-slate-300 dark:border-slate-700 pb-2 mb-2.5">
                         <p className="text-xs font-extrabold text-slate-900 dark:text-white tracking-wider">
-                          SMART POS
+                          SmartRooti
                         </p>
                         <p className="text-[10px] text-slate-500 dark:text-slate-400">
                           #{shortId} · {formatDateToDMY(liveBill.date)}
@@ -1172,8 +1172,14 @@ export function BillReceiptModal({
       <div className="hidden print-only text-black bg-white p-4 font-sans w-full max-w-[300px] mx-auto text-sm">
         <div className="text-center border-b-2 border-black pb-2 mb-3">
           <div className="font-black text-2xl tracking-tight">SmartRooti</div>
+          <div className="text-[10px] font-semibold text-slate-700 mt-0.5 leading-snug">
+            Shingh Dorjar Mor, Krishnanagar, West Bengal 741101
+          </div>
           <div className="inline-block border border-black rounded-full px-2 py-0.5 text-[9px] font-bold uppercase tracking-widest mt-1">
             Official Sales Receipt
+          </div>
+          <div className="text-[9.5px] font-bold font-mono mt-1">
+            FSSAI Lic. No.: 22825119000308
           </div>
         </div>
 

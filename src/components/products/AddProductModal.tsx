@@ -374,7 +374,19 @@ export function AddProductModal({
   };
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-end justify-center p-0">
+    <motion.div
+      initial={perfMode ? false : { opacity: 1 }}
+      animate={{ opacity: 1 }}
+      exit={
+        perfMode
+          ? undefined
+          : {
+              opacity: 1,
+              transition: { duration: 0.21 },
+            }
+      }
+      className="fixed inset-0 z-[70] flex items-end justify-center p-0"
+    >
       <motion.div
         initial={perfMode ? false : { opacity: 0 }}
         animate={{ opacity: 1 }}
@@ -695,6 +707,6 @@ export function AddProductModal({
           </motion.div>
         </div>
       </motion.div>
-    </div>
+    </motion.div>
   );
 }

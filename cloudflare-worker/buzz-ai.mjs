@@ -3602,7 +3602,7 @@ export default {
         status: "ok",
         ok: true,
         service: "buzz-ai-cloudflare-worker",
-        version: "1.4.0",
+        version: "1.4.1",
         provider: "google-gemini-api",
         model: CLOUDFLARE_GEMINI_MODEL,
         geminiConfigured: Boolean(getGeminiApiKey(env)),

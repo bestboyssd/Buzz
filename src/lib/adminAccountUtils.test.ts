@@ -1,0 +1,72 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { sortAccountsAdminsFirst } from "./adminAccountUtils";
+
+describe("Admin User Accounts Strict Role Ordering", () => {
+  it("keeps admins strictly at the top even when normal users become online or are active more recently", () => {
+    const now = Date.now();
+    const sorted = sortAccountsAdminsFirst(
+      [
+        {
+          uid: "user_online_1",
+          displayName: "Zoya Staff",
+          email: "zoya@example.com",
+          isAdmin: false,
+          isOnline: true,
+          lastActive: now,
+          updatedAt: now,
+        },
+        {
+          uid: "admin_offline_1",
+          displayName: "Suman Admin",
+          email: "suman@example.com",
+          isAdmin: true,
+          isOnline: false,
+          lastActive: now - 3600_000,
+          updatedAt: now - 3600_000,
+        },
+        {
+          uid: "user_pin_self",
+          displayName: "Aarav Staff",
+          email: "aarav@example.com",
+          isAdmin: false,
+          isOnline: true,
+          lastActive: now,
+          updatedAt: now,
+        },
+        {
+          uid: "admin_online_2",
+          displayName: "Ananya Admin",
+          email: "ananya@example.com",
+          isAdmin: true,
+          isOnline: true,
+          lastActive: now,
+          updatedAt: now,
+        },
+      ],
+      "user_pin_self"
+    );
+
+    // Admins MUST always stay ahead of all non-admin users (even signed-in or online staff)
+    assert.deepEqual(
+      sorted.map((a) => a.uid),
+      ["admin_online_2", "admin_offline_1", "user_pin_self", "user_online_1"]
+    );
+  });
+
+  it("re-sorts a demoted admin below remaining admins and promotes a new admin into the top group", () => {
+    const promoted = sortAccountsAdminsFirst(
+      [
+        { uid: "admin_1", displayName: "Beta Admin", isAdmin: true },
+        { uid: "user_2", displayName: "Alpha User", isAdmin: true },
+        { uid: "user_3", displayName: "Charlie Staff", isAdmin: false, isOnline: true },
+      ],
+      "admin_1"
+    );
+
+    assert.deepEqual(
+      promoted.map((a) => a.uid),
+      ["admin_1", "user_2", "user_3"]
+    );
+  });
+});

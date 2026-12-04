@@ -462,6 +462,7 @@ export function Home() {
                 layout={perfMode ? false : "position"}
                 initial={perfMode ? false : { opacity: 0, y: 10 }}
                 animate={{ opacity: 1, y: 0 }}
+                whileHover={!disableAdd && !perfMode ? { y: -2, scale: 1.01 } : undefined}
                 whileTap={!disableAdd && !perfMode ? { scale: 0.96 } : undefined}
                 transition={
                   perfMode
@@ -514,7 +515,7 @@ export function Home() {
                     }
                   }
                 }}
-                className={`group/card flex flex-col justify-between relative overflow-hidden text-slate-800 dark:text-slate-200 transition-[background-color,border-color,box-shadow] duration-150 rounded-[1.75rem] border select-none ${
+                className={`group/card flex flex-col justify-between relative overflow-hidden text-slate-800 dark:text-slate-200 transition-[background-color,border-color,box-shadow] duration-150 rounded-[1.75rem] border select-none transform-gpu ${
                   isOutOfStock
                     ? "cursor-not-allowed bg-white dark:bg-[#1b1f2b] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] border-slate-200/80 dark:border-slate-800/90"
                     : quantityInCart > 0
