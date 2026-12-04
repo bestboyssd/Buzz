@@ -3527,7 +3527,10 @@ export function generateClientStoreResponse(
     });
 
     const urgentRestock = enriched
-      .filter((pr: any) => pr.stock <= 5)
+      .filter((pr: any) => {
+        const isFrozen = String(pr.category || "").trim().toLowerCase() === "frozen";
+        return pr.stock <= (isFrozen ? 50 : 5);
+      })
       .sort((a: any, b: any) => b.recentSold - a.recentSold || a.stock - b.stock);
 
     const topSellers = [...enriched]

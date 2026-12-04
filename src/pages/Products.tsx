@@ -135,8 +135,10 @@ export function Products() {
     let out = 0;
     source.forEach((p) => {
       const s = Number(p.stock) || 0;
+      const isFrozen =
+        normalizeProductCategory(p.category, p.name) === "frozen";
       if (s <= 0) out += 1;
-      else if (s <= 5) low += 1;
+      else if (s <= (isFrozen ? 50 : 5)) low += 1;
     });
     return {
       total: source.length,
@@ -191,7 +193,11 @@ export function Products() {
     return products.filter((p) => {
       const s = Number(p.stock) || 0;
       if (stockFilter === "out") return s <= 0;
-      if (stockFilter === "low") return s > 0 && s <= 5;
+      if (stockFilter === "low") {
+        const isFrozen =
+          normalizeProductCategory(p.category, p.name) === "frozen";
+        return s > 0 && s <= (isFrozen ? 50 : 5);
+      }
       return true;
     });
   }, [products, stockFilter]);
