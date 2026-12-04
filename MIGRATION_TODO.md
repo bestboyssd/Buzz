@@ -18,13 +18,13 @@
 >      2. Commit with a clear message (`git commit -m "..."`).
 >      3. Push the updates to the GitHub repository (`git push origin main`).
 > 7. **🚀 MANDATORY ANTIGRAVITY CLOUDFLARE SERVER & APK DEPLOYMENT DIRECTIVE (`v1.4.1`)** — *See `/ANTIGRAVITY_PROMPT.md` for the ready-to-paste Antigravity deployment checklist*:
->    * [ ] **Redeploy `cloudflare-worker/buzz-ai.mjs` (`v1.4.1`) to Cloudflare (`https://buzz-ai.dassusuman2009.workers.dev`, Account `004b1e645593363772bd49517a72bd63`)**:
+>    * [x] **Redeploy `cloudflare-worker/buzz-ai.mjs` (`v1.4.1`) to Cloudflare (`https://buzz-ai.dassusuman2009.workers.dev`, Account `004b1e645593363772bd49517a72bd63`)**:
 >      * Includes **Frozen Item Low-Stock Threshold (`<= 50` for Frozen items only)** in `classifyStockDrop`, `handleAtomicCheckout`, `pruneRestockedStockEvents`, `runDailyMorningReminders`, and `buildStoreSystemPrompt` (matching client `Products.tsx`, `Analytics.tsx`, `stockAlerts.ts`, `cloudflareEvents.ts`, and `geminiApi.ts`), while non-frozen products (`fresh`, `cold drinks`) retain their standard low-stock threshold.
 >      * Includes **Per-Account Cross-Device Event Acknowledgment (`POST /api/events/ack`)** + WebSocket/SSE `type: "ack"` push + `filterEventsForClient` exclusion by `uid` and normalized `email`.
 >      * Includes **Cross-Device Edge AI Chat History Sync (`GET /api/chat/history` & `POST /api/chat/history`)** keyed by normalized `email` and `uid`.
 >      * Includes `collectBatchExpiryEvents()` logic (`EXPIRY_WARNING_DAYS = 4`, triggering after 6 days pass on a 10-day Frozen batch, showing exact expiring quantity per batch with zero lot numbers).
 >      * Continues using **ONLY `gemini-3.5-flash-lite`** for `/api/gemini/chat`, `/api/gemini/chat-stream`, `/api/gemini/transcribe`, and `/api/gemini/analyze-media`, and **`gemini-3.8-flash-lite-tts`** (`"Kore"` voice) for `/api/gemini/tts`.
->    * [ ] **Build Native Android APK (`Buzz-v1.4.1.apk`) & Publish to GitHub Release `v1.4.1`**:
+>    * [x] **Build Native Android APK (`Buzz-v1.4.1.apk`) & Publish to GitHub Release `v1.4.1`**:
 >      * Includes **Frozen Item Low-Stock Threshold (`<= 50` for Frozen items only)**, **Latest-Batch Manual Stock Edit Reconciliation** (no false `"X sold"` count when reducing stock in Inventory), **Batch Details Sheet Solid Bottom Skirt & Compact Near-Expiry `Xd shelf life` Yellow Pill** (with normal blue theme preserved on `See batches`, distribution bar, and batch cards), and **Formatted Scrollable Markdown "What's New" Release Notes** in the Update modal.
 >      * Run `npx tsx --test --test-force-exit src/lib/*.test.ts`, `npm run build`, `npx cap sync android`, `node scripts/patch-capacitor-android.mjs`, `cd android && ./gradlew assembleDebug` (or `assembleRelease`), and upload `Buzz-v1.4.1.apk` to GitHub Release `v1.4.1`.
 

@@ -9,6 +9,7 @@ import {
   computeGraceState,
   parseReleaseNotes,
 } from "./versionCheck";
+import { extractGithubReleaseNotesFromHtml } from "../../cloudflare-worker/buzz-ai.mjs";
 
 import pkg from "../../package.json";
 
@@ -52,6 +53,27 @@ describe("versionCheck utilities", () => {
       {
         type: "bullet",
         text: "**Stock Batch Sync**: Updated latest batch reconciliation.",
+      },
+    ]);
+  });
+
+  it("extracts release notes markdown cleanly from GitHub HTML fallback when REST API is rate-limited", () => {
+    const html = `
+      <div class="markdown-body tmp-my-3">
+        <h2>Buzz v1.4.1</h2>
+        <h3>Fixes &amp; Improvements</h3>
+        <ul>
+          <li><strong>Admin Panel &amp; Animations</strong>: Fixed <code>Admin.tsx</code> animation replay.</li>
+        </ul>
+      </div>
+    `;
+    const extracted = extractGithubReleaseNotesFromHtml(html);
+    const parsed = parseReleaseNotes(extracted);
+    assert.deepEqual(parsed, [
+      { type: "heading", text: "Fixes & Improvements" },
+      {
+        type: "bullet",
+        text: "**Admin Panel & Animations**: Fixed `Admin.tsx` animation replay.",
       },
     ]);
   });

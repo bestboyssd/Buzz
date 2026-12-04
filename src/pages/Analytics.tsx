@@ -1043,13 +1043,13 @@ export function Analytics() {
       const daysOfStockLeft =
         dailyVelocity > 0 ? Math.round(stock / dailyVelocity) : stock === 0 ? 0 : 99;
 
-      // Recommended quantity to buy for next 14 days of demand + safety buffer
-      const target14dStock = Math.max(15, Math.ceil(dailyVelocity * 14) + 6);
-      const recommendedBuyQty = Math.max(5, target14dStock - stock);
-      const coveragePct = Math.min(100, Math.round((stock / Math.max(1, target14dStock)) * 100));
-
       const isFrozenProd = String(p.category || '').trim().toLowerCase() === 'frozen';
       const lowStockCutoff = isFrozenProd ? 50 : 5;
+
+      // Recommended quantity to buy for next 14 days of demand + safety buffer (respecting Frozen <=50 floor)
+      const target14dStock = Math.max(isFrozenProd ? 60 : 15, Math.ceil(dailyVelocity * 14) + 6);
+      const recommendedBuyQty = Math.max(5, target14dStock - stock);
+      const coveragePct = Math.min(100, Math.round((stock / Math.max(1, target14dStock)) * 100));
       let urgency: 'critical' | 'soon' | 'buffer' | 'healthy' = 'healthy';
       let statusLabel = 'Healthy stock';
       let reason = '';

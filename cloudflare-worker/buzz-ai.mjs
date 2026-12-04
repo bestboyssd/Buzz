@@ -1461,9 +1461,75 @@ async function handleAtomicCheckout(request, env) {
 // 3. EDGE-CACHED GITHUB RELEASE CHECK & RESUMABLE APK ACCELERATOR
 // ============================================================================
 
+export function extractGithubReleaseNotesFromHtml(html) {
+  if (!html || typeof html !== "string") return "";
+  const startMatch = html.match(
+    /<div\b[^>]*\bclass="[^"]*\bmarkdown-body\b[^"]*"[^>]*>/i
+  );
+  if (!startMatch || startMatch.index === undefined) return "";
+
+  const contentStart = startMatch.index + startMatch[0].length;
+  let depth = 1;
+  let pos = contentStart;
+  const tagRe = /<\/?div\b[^>]*>/gi;
+  tagRe.lastIndex = contentStart;
+  let m;
+  let contentEnd = html.length;
+  while ((m = tagRe.exec(html)) !== null) {
+    if (m[0].startsWith("</")) {
+      depth -= 1;
+      if (depth === 0) {
+        contentEnd = m.index;
+        break;
+      }
+    } else if (!m[0].endsWith("/>")) {
+      depth += 1;
+    }
+    pos = tagRe.lastIndex;
+  }
+
+  let inner = html.slice(contentStart, Math.max(contentStart, contentEnd));
+  if (!inner.trim()) return "";
+
+  const decodeEntities = (s) =>
+    s
+      .replace(/&amp;/g, "&")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;|&#x27;/gi, "'")
+      .replace(/&nbsp;/gi, " ");
+
+  inner = inner
+    .replace(/\r\n?/g, "\n")
+    .replace(/<(strong|b)\b[^>]*>([\s\S]*?)<\/\1>/gi, "**$2**")
+    .replace(/<(em|i)\b[^>]*>([\s\S]*?)<\/\1>/gi, "*$2*")
+    .replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, "`$1`")
+    .replace(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi, "\n# $1\n")
+    .replace(/<h2\b[^>]*>([\s\S]*?)<\/h2>/gi, "\n## $1\n")
+    .replace(/<h3\b[^>]*>([\s\S]*?)<\/h3>/gi, "\n### $1\n")
+    .replace(/<h4\b[^>]*>([\s\S]*?)<\/h4>/gi, "\n#### $1\n")
+    .replace(/<li\b[^>]*>([\s\S]*?)<\/li>/gi, (_all, item) => {
+      const cleaned = item.replace(/\s*\n\s*/g, " ").trim();
+      return `\n- ${cleaned}`;
+    })
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/p>/gi, "\n\n")
+    .replace(/<p\b[^>]*>/gi, "")
+    .replace(/<\/?(?:ul|ol|div|span|a)\b[^>]*>/gi, "")
+    .replace(/<[^>]+>/g, "");
+
+  return decodeEntities(inner)
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+/g, " ").trim())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 async function handleLatestRelease(request, env) {
   const cache = caches.default;
-  const cacheKey = new Request("https://buzz-ai.dassusuman2009.workers.dev/__cache/releases-latest");
+  const cacheKey = new Request("https://buzz-ai.dassusuman2009.workers.dev/__cache/releases-latest-v2");
   const cached = await cache.match(cacheKey);
   if (cached) {
     const body = await cached.text();
@@ -1480,7 +1546,7 @@ async function handleLatestRelease(request, env) {
   // Check KV edge cache (60s freshness across POPs)
   if (env?.BUZZ_EVENTS_KV) {
     try {
-      const kvCached = await env.BUZZ_EVENTS_KV.get("releases:latest_v1", "json");
+      const kvCached = await env.BUZZ_EVENTS_KV.get("releases:latest_v2", "json");
       if (kvCached && Date.now() - Number(kvCached.cachedAt || 0) < 60000) {
         return jsonResponse(kvCached, 200, { "X-Edge-Cache": "KV-HIT" });
       }
@@ -1489,7 +1555,7 @@ async function handleLatestRelease(request, env) {
 
   const ghHeaders = {
     Accept: "application/vnd.github+json",
-    "User-Agent": "Buzz-POS-Cloudflare-Edge/1.3.8",
+    "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.1",
   };
 
   let payload = null;
@@ -1517,13 +1583,13 @@ async function handleLatestRelease(request, env) {
     }
   } catch {}
 
-  // Fallback: github.com/bestboyssd/Buzz/releases/latest HTML redirect NEVER hits API rate limits!
+  // Fallback: github.com/bestboyssd/Buzz/releases/latest HTML redirect + release page NEVER hits API rate limits!
   if (!payload) {
     try {
       const redir = await fetch("https://github.com/bestboyssd/Buzz/releases/latest", {
         method: "GET",
         redirect: "manual",
-        headers: { "User-Agent": "Buzz-POS-Cloudflare-Edge/1.3.8" },
+        headers: { "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.1" },
       });
       const loc = redir.headers.get("location") || "";
       const tagMatch = loc.match(/\/releases\/tag\/([^/?#]+)/i);
@@ -1532,12 +1598,26 @@ async function handleLatestRelease(request, env) {
         const cleanVer = tag.replace(/^v/i, "");
         const apkName = `Buzz-v${cleanVer}.apk`;
         const dlUrl = `https://github.com/bestboyssd/Buzz/releases/download/${tag}/${apkName}`;
+        const htmlUrl = `https://github.com/bestboyssd/Buzz/releases/tag/${tag}`;
+        let htmlNotes = "";
+        try {
+          const releasePageRes = await fetch(htmlUrl, {
+            headers: {
+              Accept: "text/html",
+              "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.1",
+            },
+          });
+          if (releasePageRes.ok) {
+            const pageHtml = await releasePageRes.text();
+            htmlNotes = extractGithubReleaseNotesFromHtml(pageHtml);
+          }
+        } catch {}
         payload = {
           ok: true,
           tag_name: tag,
           name: `Buzz ${tag}`,
-          body: "",
-          html_url: `https://github.com/bestboyssd/Buzz/releases/tag/${tag}`,
+          body: htmlNotes,
+          html_url: htmlUrl,
           published_at: new Date().toISOString(),
           assets: [{ name: apkName, browser_download_url: dlUrl }],
           downloadUrl: dlUrl,
@@ -1561,7 +1641,7 @@ async function handleLatestRelease(request, env) {
   });
   await cache.put(cacheKey, cacheResp.clone());
   if (env?.BUZZ_EVENTS_KV) {
-    await env.BUZZ_EVENTS_KV.put("releases:latest_v1", JSON.stringify(payload));
+    await env.BUZZ_EVENTS_KV.put("releases:latest_v2", JSON.stringify(payload));
   }
 
   return jsonResponse(payload, 200, { "X-Edge-Cache": "MISS" });
