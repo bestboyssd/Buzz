@@ -74,6 +74,7 @@ export const initializeNativeApp = async () => {
     }, 300);
 
     // 3. Native Android Keyboard lifecycle management
+    let lastKeyboardHideTime = 0;
     try {
       Keyboard.addListener('keyboardWillShow', (info) => {
         const height = info?.keyboardHeight || 0;
@@ -90,12 +91,14 @@ export const initializeNativeApp = async () => {
       });
 
       Keyboard.addListener('keyboardWillHide', () => {
+        lastKeyboardHideTime = Date.now();
         document.documentElement.style.setProperty('--keyboard-inset-height', '0px');
         document.documentElement.classList.remove('keyboard-open');
         window.dispatchEvent(new CustomEvent('nativeKeyboardStateChanged', { detail: { isOpen: false, height: 0 } }));
       });
 
       Keyboard.addListener('keyboardDidHide', () => {
+        lastKeyboardHideTime = Date.now();
         document.documentElement.style.setProperty('--keyboard-inset-height', '0px');
         document.documentElement.classList.remove('keyboard-open');
         window.dispatchEvent(new CustomEvent('nativeKeyboardStateChanged', { detail: { isOpen: false, height: 0 } }));
@@ -118,15 +121,21 @@ export const initializeNativeApp = async () => {
     // 5. Intelligent Layered Android Hardware Back Button & Gesture Navigation Handler
     let lastBackPressTime = 0;
     App.addListener('backButton', ({ canGoBack }) => {
-      // Layer A: If an input or textarea is focused, blur it and hide keyboard first
+      // Layer A: If an input or textarea is focused, or if the soft keyboard was just dismissed, consume the back press to hide keyboard only
       const activeEl = document.activeElement as HTMLElement | null;
+      const isKeyboardCurrentlyOpen = document.documentElement.classList.contains('keyboard-open');
       if (
-        activeEl &&
-        (activeEl.tagName === 'INPUT' ||
-          activeEl.tagName === 'TEXTAREA' ||
-          activeEl.isContentEditable)
+        isKeyboardCurrentlyOpen ||
+        Date.now() - lastKeyboardHideTime < 400 ||
+        (activeEl &&
+          (activeEl.tagName === 'INPUT' ||
+            activeEl.tagName === 'TEXTAREA' ||
+            activeEl.isContentEditable))
       ) {
-        activeEl.blur();
+        if (activeEl && typeof activeEl.blur === 'function') {
+          activeEl.blur();
+        }
+        document.documentElement.classList.remove('keyboard-open');
         return;
       }
 

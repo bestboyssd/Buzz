@@ -247,7 +247,6 @@ export function AllBills() {
                             <motion.div
                               initial={perfMode ? false : { opacity: 0, y: 10, scale: 0.97 }}
                               animate={{ opacity: 1, y: 0, scale: 1 }}
-                              whileHover={perfMode || isConfirmingThisBill ? undefined : { y: -1.5, scale: 1.005 }}
                               whileTap={perfMode || isConfirmingThisBill ? undefined : { scale: 0.985 }}
                               transition={
                                 perfMode
@@ -260,7 +259,7 @@ export function AllBills() {
                                       delay: Math.min(idx * 0.025, 0.15),
                                     }
                               }
-                              className={`glass-card p-4 flex flex-col cursor-pointer group transform-gpu transition-colors ${
+                              className={`glass-card p-4 flex flex-col cursor-pointer group transition-colors ${
                                 isConfirmingThisBill
                                   ? 'ring-1 ring-red-500/35 dark:ring-red-500/40 bg-red-50/40 dark:bg-red-950/20'
                                   : ''

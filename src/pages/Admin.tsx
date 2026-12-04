@@ -204,7 +204,26 @@ export function Admin() {
   const [isViewingAccounts, setIsViewingAccounts] = useState(false);
 
   // Activity Logs, Sync Conflicts, Product Buy Costs & Backup State
-  const [isAIAssistantOpen, setIsAIAssistantOpen] = useState(false);
+  const [isAIAssistantOpen, setIsAIAssistantOpenState] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem("buzz_ai_assistant_open") === "true";
+    } catch {
+      return false;
+    }
+  });
+  const setIsAIAssistantOpen = (open: boolean | ((prev: boolean) => boolean)) => {
+    setIsAIAssistantOpenState((prev) => {
+      const next = typeof open === "function" ? open(prev) : open;
+      try {
+        if (next) {
+          sessionStorage.setItem("buzz_ai_assistant_open", "true");
+        } else {
+          sessionStorage.removeItem("buzz_ai_assistant_open");
+        }
+      } catch {}
+      return next;
+    });
+  };
   const [isViewingActivityLogs, setIsViewingActivityLogs] = useState(false);
   const [isViewingSyncConflicts, setIsViewingSyncConflicts] = useState(false);
   const [isViewingProductCosts, setIsViewingProductCosts] = useState(() => {
@@ -633,10 +652,27 @@ export function Admin() {
         collection(db, "settings"),
         (snap) => {
           if (!isMounted) return;
+          const changes = snap.docChanges();
+          if (
+            changes.length > 0 &&
+            changes.every((c) => {
+              const id = c.doc.id;
+              return (
+                id.startsWith("ai_rpc_req_") ||
+                id.startsWith("ai_chat_history_") ||
+                id.startsWith("chat_media_") ||
+                id.startsWith("alert_acks_")
+              );
+            })
+          ) {
+            return;
+          }
           const list = buildUnifiedAccountsList(snap.docs);
           setAccounts(list);
           setAccountsPermissionError(false);
-          localStorage.setItem("admin_cached_accounts", JSON.stringify(list));
+          try {
+            localStorage.setItem("admin_cached_accounts", JSON.stringify(list));
+          } catch {}
           setAccountsLoading(false);
         },
         (err) => {
@@ -4689,7 +4725,7 @@ export function Admin() {
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: -6, scale: 0.99, transition: { duration: 0.14, ease: [0.32, 0, 0.67, 0] } }}
           transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-          className="min-h-full flex flex-col pb-2 px-4 pt-10 w-full max-w-lg mx-auto transform-gpu"
+          className="min-h-full flex flex-col pb-2 px-4 pt-10 w-full max-w-lg mx-auto"
         >
           {/* Header */}
           <motion.header
@@ -4776,10 +4812,9 @@ export function Admin() {
               <motion.div
                 initial={{ opacity: 0, y: 12, scale: 0.96 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
-                whileHover={{ y: -2, scale: 1.015 }}
                 whileTap={{ scale: 0.985 }}
                 transition={{ type: "spring", stiffness: 460, damping: 30, delay: 0.04 }}
-                className="p-3.5 rounded-[22px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-0.5 shadow-2xs transform-gpu"
+                className="p-3.5 rounded-[22px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-0.5 shadow-2xs"
               >
                 <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-500 dark:text-slate-400">
                   Needs Resolution
@@ -4800,10 +4835,9 @@ export function Admin() {
               <motion.div
                 initial={{ opacity: 0, y: 12, scale: 0.96 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
-                whileHover={{ y: -2, scale: 1.015 }}
                 whileTap={{ scale: 0.985 }}
                 transition={{ type: "spring", stiffness: 460, damping: 30, delay: 0.08 }}
-                className="p-3.5 rounded-[22px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-0.5 shadow-2xs transform-gpu"
+                className="p-3.5 rounded-[22px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-0.5 shadow-2xs"
               >
                 <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-500 dark:text-slate-400">
                   Total Recorded
@@ -5016,7 +5050,6 @@ export function Admin() {
                             key={conflict.id || `conflict_${idx}`}
                             initial={{ opacity: 0, y: 14, scale: 0.97 }}
                             animate={{ opacity: 1, y: 0, scale: 1 }}
-                            whileHover={{ y: -2 }}
                             whileTap={{ scale: 0.985 }}
                             transition={{
                               type: "spring",
@@ -5025,7 +5058,7 @@ export function Admin() {
                               mass: 0.65,
                               delay: Math.min(idx * 0.035, 0.22),
                             }}
-                            className={`bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] rounded-[24px] overflow-hidden border shadow-[0_2px_10px_rgba(15,23,42,0.04)] dark:shadow-[0_10px_28px_-12px_rgba(0,0,0,0.65)] transition-[background-color,border-color,box-shadow] duration-150 transform-gpu ${
+                            className={`bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] rounded-[24px] overflow-hidden border shadow-[0_2px_10px_rgba(15,23,42,0.04)] dark:shadow-[0_10px_28px_-12px_rgba(0,0,0,0.65)] transition-[background-color,border-color,box-shadow] duration-150 ${
                               isUnresolved
                                 ? "border-amber-500/40 dark:border-amber-400/30"
                                 : "border-slate-200/80 dark:border-white/[0.08]"
@@ -5388,7 +5421,7 @@ export function Admin() {
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: -6, scale: 0.99, transition: { duration: 0.14, ease: [0.32, 0, 0.67, 0] } }}
           transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-          className="min-h-full flex flex-col pb-2 px-4 pt-10 w-full max-w-lg mx-auto transform-gpu"
+          className="min-h-full flex flex-col pb-2 px-4 pt-10 w-full max-w-lg mx-auto"
         >
           {/* Header */}
           <motion.header
@@ -5697,7 +5730,6 @@ export function Admin() {
                             <motion.div
                               initial={{ opacity: 0, y: 14, scale: 0.97 }}
                               animate={{ opacity: 1, y: 0, scale: 1 }}
-                              whileHover={{ y: -2 }}
                               whileTap={{ scale: 0.985 }}
                               transition={{
                                 type: "spring",
@@ -5706,7 +5738,7 @@ export function Admin() {
                                 mass: 0.65,
                                 delay: Math.min(idx * 0.028, 0.22),
                               }}
-                              className="p-4 glass-card rounded-[24px] flex flex-col gap-2 transform-gpu"
+                              className="p-4 glass-card rounded-[24px] flex flex-col gap-2"
                             >
                               <div className="flex items-center justify-between gap-2">
                                 <span
@@ -5829,7 +5861,7 @@ export function Admin() {
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: -6, scale: 0.99, transition: { duration: 0.14, ease: [0.32, 0, 0.67, 0] } }}
           transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-          className="min-h-full flex flex-col pb-4 px-4 pt-12 w-full max-w-lg mx-auto [overflow-anchor:none] transform-gpu"
+          className="min-h-full flex flex-col pb-4 px-4 pt-12 w-full max-w-lg mx-auto [overflow-anchor:none]"
         >
           {/* Header */}
           <motion.header
@@ -5895,10 +5927,9 @@ export function Admin() {
               <motion.div
                 initial={{ opacity: 0, y: 12, scale: 0.96 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
-                whileHover={{ y: -2, scale: 1.015 }}
                 whileTap={{ scale: 0.985 }}
                 transition={{ type: "spring", stiffness: 460, damping: 30, delay: 0.04 }}
-                className="p-4 rounded-[24px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-1 shadow-2xs transform-gpu"
+                className="p-4 rounded-[24px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-1 shadow-2xs"
               >
                 <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-500 dark:text-slate-400">
                   Total Registered
@@ -5913,10 +5944,9 @@ export function Admin() {
               <motion.div
                 initial={{ opacity: 0, y: 12, scale: 0.96 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
-                whileHover={{ y: -2, scale: 1.015 }}
                 whileTap={{ scale: 0.985 }}
                 transition={{ type: "spring", stiffness: 460, damping: 30, delay: 0.08 }}
-                className="p-4 rounded-[24px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-1 shadow-2xs transform-gpu"
+                className="p-4 rounded-[24px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-1 shadow-2xs"
               >
                 <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-500 dark:text-slate-400">
                   Blocked / Locked
@@ -6014,14 +6044,11 @@ export function Admin() {
                 </p>
               </div>
             ) : (
-              <motion.div
+              <div
                 key="accounts-list-state"
-                animate={{
-                  opacity: isRefreshingAccounts ? 0.72 : 1,
-                  scale: isRefreshingAccounts ? 0.992 : 1,
-                }}
-                transition={{ duration: 0.22 }}
-                className="space-y-3.5 [overflow-anchor:none]"
+                className={`space-y-3.5 [overflow-anchor:none] transition-opacity duration-200 ${
+                  isRefreshingAccounts ? "opacity-75" : "opacity-100"
+                }`}
               >
                 {filteredAccounts.map((acc, idx) => {
                   const isBlocked = Boolean(!acc.isAdmin && acc.isBlocked);
@@ -6050,7 +6077,7 @@ export function Admin() {
                         mass: 0.65,
                         delay: Math.min(idx * 0.025, 0.16),
                       }}
-                      className={`p-4 sm:p-5 bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 rounded-[28px] flex flex-col gap-3.5 overflow-hidden border shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none ${
+                      className={`p-4 sm:p-5 bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 rounded-[28px] flex flex-col gap-3.5 border shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none ${
                         isBlocked
                           ? "border-rose-500/35 dark:border-rose-500/30"
                           : "border-slate-200/80 dark:border-white/[0.08]"
@@ -6061,20 +6088,16 @@ export function Admin() {
                           {/* Profile Image with unclipped outer wrapper for Block / Lock badge */}
                           <div className="relative w-14 h-14 flex-shrink-0">
                             <div
-                              className={`w-full h-full rounded-full overflow-hidden bg-gradient-to-tr from-slate-100 to-slate-200 dark:from-slate-800 dark:to-slate-700 flex items-center justify-center border-2 border-white dark:border-slate-800 shadow-[0_4px_12px_rgba(0,0,0,0.06)] relative ${
+                              className={`w-full h-full rounded-full overflow-hidden bg-gradient-to-tr from-slate-100 to-slate-200 dark:from-slate-800 dark:to-slate-700 flex items-center justify-center border-2 border-white dark:border-slate-800 shadow-[0_4px_12px_rgba(0,0,0,0.06)] ${
                                 isBlocked ? "opacity-60 grayscale-[35%]" : ""
                               }`}
                             >
-                              <User
-                                size={22}
-                                className="text-slate-400 dark:text-slate-500 absolute"
-                              />
-                              {acc.customPhotoURL && (
+                              {acc.customPhotoURL ? (
                                 <img
                                   key={`${acc.uid}_${acc.customPhotoURL.length}_${acc.customPhotoURL.slice(-40)}`}
                                   src={acc.customPhotoURL}
                                   alt={acc.displayName}
-                                  className="w-full h-full object-cover absolute inset-0 z-10 rounded-full"
+                                  className="w-full h-full object-cover rounded-full"
                                   referrerPolicy="no-referrer"
                                   decoding="async"
                                   onLoad={(e) => {
@@ -6102,17 +6125,22 @@ export function Admin() {
                                       img.src = `${base}/api/avatar-proxy?url=${encodeURIComponent(acc.customPhotoURL)}`;
                                       return;
                                     }
-                                    img.style.opacity = "0";
+                                    img.style.display = "none";
                                   }}
+                                />
+                              ) : (
+                                <User
+                                  size={22}
+                                  className="text-slate-400 dark:text-slate-500"
                                 />
                               )}
                             </div>
                             {isBlocked ? (
-                              <div className="absolute -bottom-0.5 -right-0.5 w-6 h-6 bg-rose-600 text-white rounded-full flex items-center justify-center shadow-md border-2 border-white dark:border-slate-800 z-20">
+                              <div className="absolute -bottom-0.5 -right-0.5 w-6 h-6 bg-rose-600 text-white rounded-full flex items-center justify-center shadow-md border-2 border-white dark:border-slate-800">
                                 <Ban size={11} className="stroke-[3]" />
                               </div>
                             ) : isLocked ? (
-                              <div className="absolute -bottom-0.5 -right-0.5 w-6 h-6 bg-amber-500 text-white rounded-full flex items-center justify-center shadow-md border-2 border-white dark:border-slate-800 z-20">
+                              <div className="absolute -bottom-0.5 -right-0.5 w-6 h-6 bg-amber-500 text-white rounded-full flex items-center justify-center shadow-md border-2 border-white dark:border-slate-800">
                                 <Lock size={11} className="stroke-[3]" />
                               </div>
                             ) : null}
@@ -6136,15 +6164,15 @@ export function Admin() {
 
                             {/* Heartbeat & Status badges */}
                             <div className="mt-1.5 flex items-center gap-2 flex-wrap">
-                              <span className="relative flex h-2 w-2 shrink-0">
-                                {isBlocked ? (
-                                  <span className="relative inline-flex rounded-full h-2 w-2 bg-rose-500" />
-                                ) : isOnline ? (
-                                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.65)]" />
-                                ) : (
-                                  <span className="relative inline-flex rounded-full h-2 w-2 bg-slate-400 dark:bg-slate-500" />
-                                )}
-                              </span>
+                              <span
+                                className={`inline-block rounded-full h-2 w-2 shrink-0 ${
+                                  isBlocked
+                                    ? "bg-rose-500"
+                                    : isOnline
+                                    ? "bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.65)]"
+                                    : "bg-slate-400 dark:bg-slate-500"
+                                }`}
+                              />
                               <span
                                 className={`text-[10px] font-extrabold uppercase tracking-widest ${
                                   isBlocked
@@ -6261,7 +6289,7 @@ export function Admin() {
                     </motion.div>
                   );
                 })}
-              </motion.div>
+              </div>
             )}
           </div>
 
@@ -6681,7 +6709,7 @@ export function Admin() {
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: -6, scale: 0.99, transition: { duration: 0.14, ease: [0.32, 0, 0.67, 0] } }}
           transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-          className="min-h-full flex flex-col pb-6 px-4 pt-10 w-full max-w-lg mx-auto [overflow-anchor:none] transform-gpu"
+          className="min-h-full flex flex-col pb-6 px-4 pt-10 w-full max-w-lg mx-auto [overflow-anchor:none]"
         >
           {/* Clean Single-Line Header */}
           <motion.header
@@ -6736,10 +6764,9 @@ export function Admin() {
               <motion.div
                 initial={{ opacity: 0, y: 12, scale: 0.96 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
-                whileHover={{ y: -2, scale: 1.015 }}
                 whileTap={{ scale: 0.985 }}
                 transition={{ type: "spring", stiffness: 460, damping: 30, delay: 0.04 }}
-                className="p-3.5 rounded-[22px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-0.5 transform-gpu"
+                className="p-3.5 rounded-[22px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-0.5"
               >
                 <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-500 dark:text-slate-400">
                   Price Saved
@@ -6756,10 +6783,9 @@ export function Admin() {
               <motion.div
                 initial={{ opacity: 0, y: 12, scale: 0.96 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
-                whileHover={{ y: -2, scale: 1.015 }}
                 whileTap={{ scale: 0.985 }}
                 transition={{ type: "spring", stiffness: 460, damping: 30, delay: 0.08 }}
-                className="p-3.5 rounded-[22px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-0.5 transform-gpu"
+                className="p-3.5 rounded-[22px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-0.5"
               >
                 <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-500 dark:text-slate-400">
                   Needs Buy Price
@@ -7214,7 +7240,7 @@ export function Admin() {
           transition: { duration: 0.14, ease: [0.32, 0, 0.67, 0] },
         }}
         transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-        className="pb-2 px-4 pt-12 max-w-lg mx-auto transform-gpu"
+        className="pb-2 px-4 pt-12 max-w-lg mx-auto"
       >
         <motion.header
           initial={{ opacity: 0, y: -14, scale: 0.97 }}
@@ -7250,14 +7276,13 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileHover={{ y: -3, scale: 1.018 }}
-            whileTap={{ scale: 0.965 }}
+            whileTap={{ scale: 0.975 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.02 }}
             onClick={() => {
               triggerHaptic("heavy");
               setIsAIAssistantOpen(true);
             }}
-            className="w-full relative overflow-hidden p-6 rounded-[2rem] bg-gradient-to-br from-indigo-500/10 via-purple-500/10 to-pink-500/10 active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] border-2 border-indigo-500/30 dark:border-indigo-400/30 shadow-lg shadow-indigo-500/5 hover:border-indigo-500 dark:hover:border-indigo-400 transition-[background-color,border-color,box-shadow] duration-150 flex items-center gap-5 text-left group cursor-pointer transform-gpu"
+            className="w-full relative overflow-hidden p-6 rounded-[2rem] bg-gradient-to-br from-indigo-500/10 via-purple-500/10 to-pink-500/10 active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] border-2 border-indigo-500/30 dark:border-indigo-400/30 shadow-lg shadow-indigo-500/5 hover:border-indigo-500 dark:hover:border-indigo-400 transition-[background-color,border-color,box-shadow] duration-150 flex items-center gap-5 text-left group cursor-pointer"
           >
             <div className="absolute top-0 right-0 w-32 h-32 bg-gradient-to-bl from-indigo-500/20 via-purple-500/10 to-transparent rounded-bl-full pointer-events-none blur-xl" />
             
@@ -7279,8 +7304,7 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileHover={{ y: -2.5, scale: 1.015 }}
-            whileTap={{ scale: 0.965 }}
+            whileTap={{ scale: 0.975 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.05 }}
             onClick={() => {
               triggerHaptic("medium");
@@ -7304,8 +7328,7 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileHover={{ y: -2.5, scale: 1.015 }}
-            whileTap={{ scale: 0.965 }}
+            whileTap={{ scale: 0.975 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.08 }}
             onClick={() => {
               triggerHaptic("medium");
@@ -7331,8 +7354,7 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileHover={{ y: -2.5, scale: 1.015 }}
-            whileTap={{ scale: 0.965 }}
+            whileTap={{ scale: 0.975 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.11 }}
             onClick={() => {
               triggerHaptic("medium");
@@ -7356,8 +7378,7 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileHover={{ y: -2.5, scale: 1.015 }}
-            whileTap={{ scale: 0.965 }}
+            whileTap={{ scale: 0.975 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.14 }}
             onClick={() => {
               if (!isRealAdmin) {
@@ -7396,8 +7417,7 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileHover={{ y: -2.5, scale: 1.015 }}
-            whileTap={{ scale: 0.965 }}
+            whileTap={{ scale: 0.975 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.17 }}
             onClick={() => {
               triggerHaptic("medium");
@@ -7421,8 +7441,7 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileHover={{ y: -2.5, scale: 1.015 }}
-            whileTap={{ scale: 0.965 }}
+            whileTap={{ scale: 0.975 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.2 }}
             onClick={() => {
               triggerHaptic("medium");
@@ -7450,8 +7469,7 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileHover={{ y: -2.5, scale: 1.015 }}
-            whileTap={{ scale: 0.965 }}
+            whileTap={{ scale: 0.975 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.23 }}
             onClick={() => {
               triggerHaptic("medium");
@@ -7478,8 +7496,7 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileHover={{ y: -2.5, scale: 1.015 }}
-            whileTap={{ scale: 0.965 }}
+            whileTap={{ scale: 0.975 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.26 }}
             onClick={() => {
               triggerHaptic("medium");
@@ -7516,8 +7533,7 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileHover={{ y: -2.5, scale: 1.015 }}
-            whileTap={{ scale: 0.965 }}
+            whileTap={{ scale: 0.975 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.29 }}
             onClick={() => {
               triggerHaptic("medium");
@@ -7543,8 +7559,7 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileHover={{ y: -2.5, scale: 1.015 }}
-            whileTap={{ scale: 0.965 }}
+            whileTap={{ scale: 0.975 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.32 }}
             onClick={() => {
               triggerHaptic("medium");
@@ -7568,8 +7583,7 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileHover={{ y: -2.5, scale: 1.015 }}
-            whileTap={{ scale: 0.965 }}
+            whileTap={{ scale: 0.975 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.35 }}
             onClick={() => {
               if (!isRealAdmin) {
@@ -7600,8 +7614,7 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileHover={{ y: -2.5, scale: 1.015 }}
-            whileTap={{ scale: 0.965 }}
+            whileTap={{ scale: 0.975 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.38 }}
             onClick={() => {
               if (!isRealAdmin) {
@@ -7615,7 +7628,7 @@ export function Admin() {
               setDeleteConfMode("products");
               setDangerConfirmText("");
             }}
-            className="w-full h-[112px] p-6 flex items-center gap-6 group border border-red-500/25 bg-red-500/[0.04] dark:bg-red-500/[0.06] hover:bg-red-500/[0.08] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] hover:border-red-500 transition-[background-color,border-color,box-shadow] duration-150 rounded-[1.5rem] shadow-sm shadow-red-500/5 hover:shadow-red-500/10 cursor-pointer transform-gpu"
+            className="w-full h-[112px] p-6 flex items-center gap-6 group border border-red-500/25 bg-red-500/[0.04] dark:bg-red-500/[0.06] hover:bg-red-500/[0.08] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] hover:border-red-500 transition-[background-color,border-color,box-shadow] duration-150 rounded-[1.5rem] shadow-sm shadow-red-500/5 hover:shadow-red-500/10 cursor-pointer"
           >
             <div className="w-16 h-16 shrink-0 rounded-2xl bg-red-100 dark:bg-red-500/20 flex items-center justify-center text-red-600 dark:text-red-400 group-hover:scale-110 group-hover:rotate-3 transition-transform duration-300 shadow-inner">
               <Trash2 size={32} />
@@ -8398,16 +8411,6 @@ export function Admin() {
           )}
 
           </AnimatePresence>
-
-          <AdminAIAssistant
-            isOpen={isAIAssistantOpen}
-            onClose={() => setIsAIAssistantOpen(false)}
-            accounts={accounts}
-            activityLogs={activityLogs}
-            onProductUpdated={() => {
-              // Trigger refresh / feedback if needed
-            }}
-          />
           </>,
           document.body
         )}
@@ -8433,6 +8436,20 @@ export function Admin() {
           );
         })()}
       </AnimatePresence>
+      {effectiveIsAuthenticated &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <AdminAIAssistant
+            isOpen={isAIAssistantOpen}
+            onClose={() => setIsAIAssistantOpen(false)}
+            accounts={accounts}
+            activityLogs={activityLogs}
+            onProductUpdated={() => {
+              // Trigger refresh / feedback if needed
+            }}
+          />,
+          document.body
+        )}
       {renderActionFeedbackPortal()}
     </>
   );

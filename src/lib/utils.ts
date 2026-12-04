@@ -637,10 +637,7 @@ export function useOptimizedTransition(customTransition?: any) {
 }
 
 export function useHardwareAcceleration() {
-    if (isPerformanceModeEnabled()) {
-        return "";
-    }
-    return "transform-gpu will-change-transform";
+    return "";
 }
 
 /**

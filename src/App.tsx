@@ -118,24 +118,6 @@ function AnimatedRoutes({ performanceMode }: { performanceMode: boolean }) {
     }
   }, [location.pathname, isAdmin, isRealAdmin]);
 
-  if (performanceMode) {
-    return (
-      <Routes location={location}>
-        <Route path="/" element={<Home />} />
-        <Route path="/checkout" element={<Checkout />} />
-        <Route path="/products" element={<Products />} />
-        <Route path="/history" element={<History />} />
-        <Route path="/admin" element={<Admin />} />
-        <Route path="/all-bills" element={<AllBills />} />
-        <Route path="/analytics" element={<Analytics />} />
-        <Route path="/other-costs" element={<OtherCosts />} />
-        <Route path="/settings" element={<Settings />} />
-        <Route path="/account" element={<Account />} />
-        <Route path="/privacy" element={<PrivacyPolicy />} />
-      </Routes>
-    );
-  }
-
   return (
     <AnimatePresence mode="wait" initial={false}>
       <Routes location={location} key={location.pathname}>

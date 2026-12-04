@@ -1496,10 +1496,16 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             ).catch(() => {});
           } else {
             let profileIsAdmin = false;
+            const normSnapEmailForRole = String(savedEmail || user.email || "").trim().toLowerCase();
             if (data.isAdmin !== undefined) {
               profileIsAdmin = data.isAdmin === true;
             } else if (data.role !== undefined) {
               profileIsAdmin = data.role === "admin";
+            } else if (
+              normSnapEmailForRole &&
+              localStorage.getItem(`is_admin_email_${normSnapEmailForRole}`) === "true"
+            ) {
+              profileIsAdmin = true;
             } else {
               profileIsAdmin = isAcctOwner;
             }
@@ -1522,11 +1528,14 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
           // Document not yet present in local cache before initial server write/fetch completes — preserve current cached admin state
           return;
         }
+        const wasPreviouslyRealAdmin =
+          localStorage.getItem(`is_real_admin_cached_${user.uid}`) === "true";
         localStorage.removeItem("tempAdminAuth");
         localStorage.removeItem(`tempAdminAuth_${user.uid}`);
         if (userIsRealAdmin) {
           sessionStorage.setItem("adminAuth", "true");
-        } else {
+        } else if (wasPreviouslyRealAdmin) {
+          // Only clear adminAuth if an account was actively demoted from Admin to normal User
           sessionStorage.removeItem("adminAuth");
           window.dispatchEvent(new Event("adminAuthChanged"));
         }

@@ -129,7 +129,6 @@ export function History() {
         <motion.div
           initial={perfMode ? false : { y: 14, opacity: 0, scale: 0.96 }}
           animate={{ y: 0, opacity: 1, scale: 1 }}
-          whileHover={perfMode ? undefined : { y: -2, scale: 1.01 }}
           transition={perfMode ? { duration: 0 } : { type: "spring", stiffness: 460, damping: 30, delay: 0.04 }}
         >
           <StatCard
@@ -142,7 +141,6 @@ export function History() {
         <motion.div
           initial={perfMode ? false : { y: 14, opacity: 0, scale: 0.96 }}
           animate={{ y: 0, opacity: 1, scale: 1 }}
-          whileHover={perfMode ? undefined : { y: -2, scale: 1.01 }}
           transition={perfMode ? { duration: 0 } : { type: "spring", stiffness: 460, damping: 30, delay: 0.08 }}
         >
           <StatCard
@@ -220,7 +218,6 @@ export function History() {
                     <motion.div
                       initial={perfMode ? false : { opacity: 0, y: 10, scale: 0.97 }}
                       animate={{ opacity: 1, y: 0, scale: 1 }}
-                      whileHover={perfMode ? undefined : { y: -1.5, scale: 1.005 }}
                       whileTap={perfMode ? undefined : { scale: 0.985 }}
                       transition={
                         perfMode
@@ -237,7 +234,7 @@ export function History() {
                         triggerHaptic('medium');
                         setSelectedBill(bill);
                       }}
-                      className="glass-card p-3.5 sm:p-4 flex items-center justify-between gap-3 cursor-pointer group transform-gpu"
+                      className="glass-card p-3.5 sm:p-4 flex items-center justify-between gap-3 cursor-pointer group"
                     >
                       <div className="flex gap-3.5 items-center min-w-0">
                         <div className="w-12 h-12 shrink-0 rounded-2xl bg-indigo-50/90 dark:bg-indigo-500/15 border border-indigo-100 dark:border-indigo-500/20 flex items-center justify-center text-indigo-600 dark:text-indigo-400 text-xs font-extrabold font-mono tabular-nums group-hover:scale-105 transition-transform">

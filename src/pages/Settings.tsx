@@ -342,7 +342,7 @@ export function Settings() {
           ? { duration: 0 }
           : { duration: 0.22, ease: [0.22, 1, 0.36, 1] }
       }
-      className="pb-2 px-4 pt-12 max-w-lg mx-auto transform-gpu"
+      className="pb-2 px-4 pt-12 max-w-lg mx-auto"
     >
       <motion.header
         initial={performanceMode ? false : { opacity: 0, y: 12 }}

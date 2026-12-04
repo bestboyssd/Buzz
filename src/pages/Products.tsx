@@ -503,7 +503,6 @@ export function Products() {
                   layout={perfMode ? false : "position"}
                   initial={perfMode ? false : { opacity: 0, y: 10 }}
                   animate={{ opacity: 1, y: 0 }}
-                  whileHover={perfMode ? undefined : { y: -1.5, scale: 1.006 }}
                   whileTap={perfMode ? undefined : { scale: 0.985 }}
                   transition={
                     perfMode
@@ -517,7 +516,7 @@ export function Products() {
                           delay: Math.min(idx * 0.016, 0.1),
                         }
                   }
-                  className={`bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border rounded-[28px] shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none p-3.5 sm:p-4 min-h-[118px] sm:min-h-[124px] flex items-center gap-3.5 overflow-hidden relative group text-slate-800 transform-gpu ${
+                  className={`bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border rounded-[28px] shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none p-3.5 sm:p-4 min-h-[118px] sm:min-h-[124px] flex items-center gap-3.5 overflow-hidden relative group text-slate-800 ${
                     isOutOfStock
                       ? "border-red-500/40 dark:border-red-500/35"
                       : isLowStock

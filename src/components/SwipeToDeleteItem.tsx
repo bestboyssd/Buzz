@@ -211,7 +211,7 @@ export function SwipeToDeleteItem({
         onDrag={handleDrag}
         onDragEnd={handleDragEnd}
         onClick={handleClickCapture}
-        className={`relative z-10 ${roundedClassName} will-change-transform`}
+        className={`relative z-10 ${roundedClassName}`}
       >
         {children}
       </motion.div>

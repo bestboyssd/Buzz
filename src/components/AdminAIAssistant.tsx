@@ -1231,7 +1231,7 @@ export function AdminAIAssistant({
     setSynthesizingId(null);
   };
 
-  // Close lightbox or drawer on Escape key press
+  // Close lightbox, popup, recording, or drawer on Escape key press
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -1241,13 +1241,40 @@ export function AdminAIAssistant({
           setPreviewLightbox(null);
           return;
         }
+        if (selectionPopup) {
+          setSelectionPopup(null);
+          return;
+        }
+        if (isRecording) {
+          recordingCancelledRef.current = true;
+          latestSpokenTextRef.current = "";
+          audioChunksRef.current = [];
+          setIsTranscribing(false);
+          setInput(baseInputRef.current || "");
+          if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+            try {
+              mediaRecorderRef.current.stop();
+            } catch {}
+          }
+          if (streamRef.current) {
+            streamRef.current.getTracks().forEach((track) => track.stop());
+            streamRef.current = null;
+          }
+          setIsRecording(false);
+          setRecordingSeconds(0);
+          return;
+        }
+        if (document.activeElement === inputRef.current) {
+          inputRef.current?.blur();
+          return;
+        }
         stopAllSpeechPlayback();
         onClose();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose, previewLightbox]);
+  }, [isOpen, onClose, previewLightbox, selectionPopup, isRecording]);
 
   // Sync Accounts Directory
   useEffect(() => {
@@ -1261,6 +1288,10 @@ export function AdminAIAssistant({
     const unsubSettings = onSnapshot(
       collection(db, "settings"),
       (snap) => {
+        const hasProfileChange =
+          snap.docChanges().length === 0 ||
+          snap.docChanges().some((c) => c.doc.id.startsWith("profile_"));
+        if (!hasProfileChange) return;
         const list: any[] = [];
         snap.forEach((d) => {
           const id = d.id;
@@ -1329,11 +1360,45 @@ export function AdminAIAssistant({
         setPreviewLightbox(null);
         return;
       }
+      if (selectionPopup) {
+        setSelectionPopup(null);
+        return;
+      }
+      if (isRecording) {
+        recordingCancelledRef.current = true;
+        latestSpokenTextRef.current = "";
+        audioChunksRef.current = [];
+        setIsTranscribing(false);
+        setInput(baseInputRef.current || "");
+        if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+          try {
+            mediaRecorderRef.current.stop();
+          } catch {}
+        }
+        if (streamRef.current) {
+          streamRef.current.getTracks().forEach((track) => track.stop());
+          streamRef.current = null;
+        }
+        setIsRecording(false);
+        setRecordingSeconds(0);
+        return;
+      }
+      if (
+        isKeyboardOpen ||
+        document.documentElement.classList.contains("keyboard-open") ||
+        document.activeElement === inputRef.current
+      ) {
+        inputRef.current?.blur();
+        setIsKeyboardOpen(false);
+        document.documentElement.classList.remove("keyboard-open");
+        return;
+      }
+      stopAllSpeechPlayback();
       onClose();
     };
     window.addEventListener("androidBackPress", handleAndroidBack);
     return () => window.removeEventListener("androidBackPress", handleAndroidBack);
-  }, [isOpen, onClose, previewLightbox]);
+  }, [isOpen, onClose, previewLightbox, selectionPopup, isRecording, isKeyboardOpen]);
 
   // Sync Other Expenses in real-time for financial context
   useEffect(() => {

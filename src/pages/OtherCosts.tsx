@@ -365,7 +365,7 @@ export function OtherCosts() {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -4, scale: 0.992, transition: { duration: 0.11, ease: [0.32, 0, 0.67, 0] } }}
             transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-            className="min-h-full flex flex-col pb-2 px-4 pt-12 w-full max-w-lg mx-auto transform-gpu will-change-transform"
+            className="min-h-full flex flex-col pb-2 px-4 pt-12 w-full max-w-lg mx-auto"
         >
             <header className="mb-8 flex items-center justify-between pl-2">
                 <div className="flex items-center gap-4">
@@ -415,7 +415,6 @@ export function OtherCosts() {
             <motion.div
                 initial={{ opacity: 0, y: 12, scale: 0.98 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
-                whileHover={{ y: -2 }}
                 transition={{ type: 'spring', stiffness: 460, damping: 32, mass: 0.7 }}
                 className="glass-card p-6 mb-6 flex justify-between items-center bg-gradient-to-tr from-rose-500/20 via-rose-500/5 to-transparent border-rose-500/10"
             >
@@ -721,7 +720,6 @@ export function OtherCosts() {
                                 initial={perfMode ? false : { opacity: 0, y: 12, scale: 0.97 }}
                                 animate={{ opacity: 1, y: 0, scale: 1 }}
                                 exit={perfMode ? undefined : { opacity: 0, scale: 0.94, y: -6, transition: { duration: 0.16 } }}
-                                whileHover={perfMode ? undefined : { y: -1.5 }}
                                 whileTap={perfMode ? undefined : { scale: 0.985 }}
                                 transition={
                                     perfMode
@@ -735,7 +733,7 @@ export function OtherCosts() {
                                           }
                                 }
                                 key={item.id || `cost_${idx}`}
-                                className="glass-card p-4 relative overflow-hidden group hover:border-slate-300 dark:hover:border-slate-800 transform-gpu"
+                                className="glass-card p-4 relative overflow-hidden group hover:border-slate-300 dark:hover:border-slate-800"
                             >
                                 {/* Top Row: Icon + Title/Meta + Amount (+ Delete for standard costs) */}
                                 <div className="flex items-center justify-between gap-3">
