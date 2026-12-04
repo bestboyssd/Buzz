@@ -177,6 +177,7 @@ export const syncOfflinePendingBills = async (): Promise<void> => {
                                 productName: data?.name || req.name,
                                 prevStock: currentStock,
                                 nextStock,
+                                category: data?.category,
                             });
 
                             updatedProductsForCache.push({
@@ -516,6 +517,7 @@ export const resolveSyncConflictForceApprove = async (
                     productName: pData?.name || agg.fallbackName,
                     prevStock: curStock,
                     nextStock,
+                    category: pData?.category,
                 });
                 window.dispatchEvent(
                     new CustomEvent('offlineStockAdjust', {

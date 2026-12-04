@@ -518,12 +518,23 @@ export function pruneRestockedStockEvents(events, productsList = [], now = Date.
   const cutoff = now - EVENT_RETENTION_MS;
   const stockById = new Map();
   const stockByName = new Map();
+  const categoryById = new Map();
+  const categoryByName = new Map();
 
   for (const p of Array.isArray(productsList) ? productsList : []) {
     if (!p) continue;
     const stockVal = Math.max(0, Number(p.stock ?? 0) || 0);
-    if (p.id) stockById.set(String(p.id).trim(), stockVal);
-    if (p.name) stockByName.set(String(p.name).trim().toLowerCase(), stockVal);
+    const catVal = String(p.category || "").trim().toLowerCase();
+    if (p.id) {
+      const cleanId = String(p.id).trim();
+      stockById.set(cleanId, stockVal);
+      categoryById.set(cleanId, catVal);
+    }
+    if (p.name) {
+      const cleanName = String(p.name).trim().toLowerCase();
+      stockByName.set(cleanName, stockVal);
+      categoryByName.set(cleanName, catVal);
+    }
   }
 
   return (Array.isArray(events) ? events : []).filter((ev) => {
@@ -539,12 +550,18 @@ export function pruneRestockedStockEvents(events, productsList = [], now = Date.
       if (liveStock === undefined && pname && stockByName.has(pname)) {
         liveStock = stockByName.get(pname);
       }
+      let prodCat = pid && categoryById.has(pid) ? categoryById.get(pid) : undefined;
+      if (prodCat === undefined && pname && categoryByName.has(pname)) {
+        prodCat = categoryByName.get(pname);
+      }
+      const isFrozen = prodCat === "frozen";
+      const lowThreshold = isFrozen ? 50 : 10;
       if (liveStock !== undefined) {
         const sev = String(ev.severity || "").trim().toLowerCase();
         if (sev === "out_of_stock" && liveStock > 0) return false;
         if (sev === "critical_low" && liveStock > 3) return false;
-        if (sev === "low_stock" && liveStock > 10) return false;
-        if (!sev && liveStock > 10) return false;
+        if (sev === "low_stock" && liveStock > lowThreshold) return false;
+        if (!sev && liveStock > lowThreshold) return false;
       }
     }
     return true;
@@ -1333,13 +1350,15 @@ async function handleEventsStream(request, url, env) {
 // 2. SERVER-AUTHORITATIVE STOCK DEDUCTION & THRESHOLD DETECTOR
 // ============================================================================
 
-export function classifyStockDrop(prevStock, nextStock) {
+export function classifyStockDrop(prevStock, nextStock, category = "") {
   const prev = Math.max(0, Number(prevStock) || 0);
   const next = Math.max(0, Number(nextStock) || 0);
   if (next >= prev) return null;
   if (next === 0 && prev > 0) return "out_of_stock";
   if (next > 0 && next <= 3 && prev > 3) return "critical_low";
-  if (next > 3 && next <= 10 && prev > 10) return "low_stock";
+  const isFrozen = String(category || "").trim().toLowerCase() === "frozen";
+  const lowThreshold = isFrozen ? 50 : 10;
+  if (next > 3 && next <= lowThreshold && prev > lowThreshold) return "low_stock";
   return null;
 }
 
@@ -1367,6 +1386,7 @@ async function handleAtomicCheckout(request, env) {
   for (const item of items) {
     const productId = String(item?.productId || "").trim();
     const productName = String(item?.productName || item?.name || "Product").trim();
+    const category = String(item?.category || "").trim();
     const qty = Math.max(0, Number(item?.quantity) || 0);
     if (!productId || qty <= 0) continue;
 
@@ -1383,10 +1403,10 @@ async function handleAtomicCheckout(request, env) {
       : Math.max(0, Number(reportedPrev ?? cachedEntry?.stock ?? qty));
     const nextStock = Math.max(0, prevStock - qty);
 
-    stockMap[productId] = { stock: nextStock, name: productName, updatedAt: now };
+    stockMap[productId] = { stock: nextStock, name: productName, category: category || cachedEntry?.category || "", updatedAt: now };
     results.push({ productId, productName, prevStock, nextStock, deducted: qty });
 
-    const severity = classifyStockDrop(prevStock, nextStock);
+    const severity = classifyStockDrop(prevStock, nextStock, category || cachedEntry?.category || "");
     if (severity) {
       const title =
         severity === "out_of_stock"
@@ -2107,7 +2127,8 @@ async function runDailyMorningReminders(env) {
   const outOfStock = validProducts.filter((p) => (Number(p.stock) || 0) <= 0);
   const lowStock = validProducts.filter((p) => {
     const s = Number(p.stock) || 0;
-    return s > 0 && s <= 10;
+    const isFrozen = String(p.category || "").trim().toLowerCase() === "frozen";
+    return s > 0 && s <= (isFrozen ? 50 : 10);
   });
   const allAttention = [...outOfStock, ...lowStock];
   if (allAttention.length > 0) {
@@ -2281,7 +2302,11 @@ function buildStoreSystemPrompt(ctx = {}) {
   const accounts = Array.isArray(ctx.accounts) ? ctx.accounts : [];
 
   const outOfStock = products.filter((p) => Number(p.stock) <= 0);
-  const lowStock = products.filter((p) => Number(p.stock) > 0 && Number(p.stock) <= 5);
+  const lowStock = products.filter((p) => {
+    const s = Number(p.stock) || 0;
+    const isFrozen = String(p.category || "").trim().toLowerCase() === "frozen";
+    return s > 0 && s <= (isFrozen ? 50 : 5);
+  });
   const totalRevenueToday = Number(ctx.totalRevenueToday || 0);
   const billsCountToday = Number(ctx.billsCountToday || 0);
   const totalExpense = expenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
@@ -2337,7 +2362,7 @@ ${currentUserBlock}
 REAL-TIME LIVE STORE DATA:
 - Active Catalog Size: ${products.length} products
 - Out-of-Stock Products (0 units): ${outOfStock.length} items
-- Low-Stock Products (<=5 units): ${lowStock.length} items
+- Low-Stock Products (<=50 units for Frozen, <=5 units for Fresh/Cold Drinks): ${lowStock.length} items
 - Today's Gross Sales Revenue: ₹${totalRevenueToday.toLocaleString("en-IN")}
 - Today's Completed Bills/Orders: ${billsCountToday}
 - Recorded Expenses/Other Costs: ₹${totalExpense.toLocaleString("en-IN")} (${expenses.length} records)

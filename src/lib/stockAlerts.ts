@@ -4,11 +4,25 @@ import { publishCloudflareEvents } from './cloudflareEvents';
 
 export type StockAlertSeverity = 'out_of_stock' | 'critical_low' | 'low_stock';
 
+export const FROZEN_LOW_STOCK_THRESHOLD = 50;
+export const DEFAULT_LOW_STOCK_THRESHOLD = 10;
+
+export function isFrozenProductCategory(category?: string | null): boolean {
+  return String(category || '').trim().toLowerCase() === 'frozen';
+}
+
+export function getLowStockAlertThreshold(category?: string | null): number {
+  return isFrozenProductCategory(category)
+    ? FROZEN_LOW_STOCK_THRESHOLD
+    : DEFAULT_LOW_STOCK_THRESHOLD;
+}
+
 export interface StockTransitionInput {
   productId: string;
   productName: string;
   prevStock: number;
   nextStock: number;
+  category?: string;
 }
 
 export interface StockAlertFeedEntry {
@@ -28,17 +42,20 @@ const LOCAL_TRANSITION_TTL_MS = 30 * 1000;
 
 /**
  * Determines whether a stock level drop crosses a threshold that warrants an instant alert.
+ * Frozen items trigger `low_stock` when dropping to <= 50 (from > 50); non-frozen items trigger at <= 10 (from > 10).
  */
 export function classifyStockTransition(
   prevStock: number,
-  nextStock: number
+  nextStock: number,
+  category?: string | null
 ): StockAlertSeverity | null {
   const prev = Math.max(0, Number(prevStock) || 0);
   const next = Math.max(0, Number(nextStock) || 0);
   if (next >= prev) return null;
   if (next === 0 && prev > 0) return 'out_of_stock';
   if (next > 0 && next <= 3 && prev > 3) return 'critical_low';
-  if (next > 3 && next <= 10 && prev > 10) return 'low_stock';
+  const lowThreshold = getLowStockAlertThreshold(category);
+  if (next > 3 && next <= lowThreshold && prev > lowThreshold) return 'low_stock';
   return null;
 }
 
@@ -154,7 +171,7 @@ export async function publishStockTransitionAlerts(
     if (!t?.productId) continue;
     const prevStock = Math.max(0, Number(t.prevStock) || 0);
     const nextStock = Math.max(0, Number(t.nextStock) || 0);
-    const type = classifyStockTransition(prevStock, nextStock);
+    const type = classifyStockTransition(prevStock, nextStock, t.category);
     if (!type) continue;
 
     if (wasStockTransitionRecentlyHandled(t.productId, type, nextStock)) {

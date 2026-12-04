@@ -624,7 +624,7 @@ export async function flushPendingCloudflareEvents(): Promise<void> {
  */
 export async function publishAtomicCheckoutToEdge(payload: {
   billId: string;
-  items: Array<{ productId: string; productName: string; quantity: number; prevStock?: number }>;
+  items: Array<{ productId: string; productName: string; quantity: number; prevStock?: number; category?: string }>;
   sourceUid?: string;
 }): Promise<boolean> {
   if (!payload?.items?.length) return true;
@@ -1023,7 +1023,7 @@ export function shouldDisplayInAppBroadcast(
  */
 export function isStaleOrRestockedStockEvent(
   ev: Partial<CloudflareStoreEvent> | null | undefined,
-  explicitProducts?: Array<{ id?: string; name?: string; stock?: number }>,
+  explicitProducts?: Array<{ id?: string; name?: string; stock?: number; category?: string }>,
   now: number = Date.now()
 ): boolean {
   if (!ev) return true;
@@ -1056,6 +1056,8 @@ export function isStaleOrRestockedStockEvent(
       });
       if (matched) {
         const liveStock = Math.max(0, Number(matched.stock ?? 0) || 0);
+        const isFrozen = String(matched.category || "").trim().toLowerCase() === "frozen";
+        const lowThreshold = isFrozen ? 50 : 10;
         const sev = String(ev.severity || "").trim().toLowerCase();
         const bodyLower = String(ev.body || "").toLowerCase();
         if ((sev === "out_of_stock" || bodyLower.includes("out of stock")) && liveStock > 0) {
@@ -1064,10 +1066,10 @@ export function isStaleOrRestockedStockEvent(
         if (sev === "critical_low" && liveStock > 3) {
           return true;
         }
-        if (sev === "low_stock" && liveStock > 10) {
+        if (sev === "low_stock" && liveStock > lowThreshold) {
           return true;
         }
-        if (!sev && liveStock > 10) {
+        if (!sev && liveStock > lowThreshold) {
           return true;
         }
       }

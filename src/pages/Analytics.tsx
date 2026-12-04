@@ -1048,6 +1048,8 @@ export function Analytics() {
       const recommendedBuyQty = Math.max(5, target14dStock - stock);
       const coveragePct = Math.min(100, Math.round((stock / Math.max(1, target14dStock)) * 100));
 
+      const isFrozenProd = String(p.category || '').trim().toLowerCase() === 'frozen';
+      const lowStockCutoff = isFrozenProd ? 50 : 5;
       let urgency: 'critical' | 'soon' | 'buffer' | 'healthy' = 'healthy';
       let statusLabel = 'Healthy stock';
       let reason = '';
@@ -1058,7 +1060,7 @@ export function Analytics() {
           units30d > 0
             ? `Sold ${units30d} units recently · Refill urgently`
             : '0 units on shelf · Refill to avoid missed sales';
-      } else if (stock <= 5 || (dailyVelocity > 0.4 && daysOfStockLeft <= 4)) {
+      } else if (stock <= lowStockCutoff || (dailyVelocity > 0.4 && daysOfStockLeft <= 4)) {
         urgency = 'soon';
         statusLabel = `Low stock (${stock} left)`;
         reason =

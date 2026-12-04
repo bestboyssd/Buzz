@@ -242,6 +242,7 @@ export const checkoutNewBill = async (
                             productName: data?.name || req.name,
                             prevStock: currentStock,
                             nextStock,
+                            category: data?.category,
                         });
 
                         updatedProductsForCache.push({
@@ -354,6 +355,7 @@ export const checkoutNewBill = async (
                         productName: t.productName,
                         quantity: Math.max(1, Number(t.prevStock) - Number(t.nextStock)),
                         prevStock: Number(t.prevStock),
+                        category: t.category,
                     })),
                     sourceUid: cashier?.uid,
                 })
@@ -1328,6 +1330,7 @@ export const updateBill = async (
                         productName: updatedProduct.name,
                         prevStock: currentStock,
                         nextStock: updatedProduct.stock,
+                        category: currentData?.category,
                     });
                 }
                 window.dispatchEvent(

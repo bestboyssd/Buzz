@@ -14,7 +14,7 @@ import {
 } from "./utils";
 
 describe("stockAlerts instant transition detection", () => {
-  it("classifies stock drops crossing out-of-stock, critical-low, and low-stock thresholds", () => {
+  it("classifies stock drops crossing out-of-stock, critical-low, and low-stock thresholds (including <= 50 for frozen items only)", () => {
     assert.equal(classifyStockTransition(5, 0), "out_of_stock");
     assert.equal(classifyStockTransition(1, 0), "out_of_stock");
     assert.equal(classifyStockTransition(0, 0), null);
@@ -23,6 +23,13 @@ describe("stockAlerts instant transition detection", () => {
     assert.equal(classifyStockTransition(15, 10), "low_stock");
     assert.equal(classifyStockTransition(9, 8), null);
     assert.equal(classifyStockTransition(2, 12), null);
+
+    // Frozen items trigger low_stock at <= 50 (from > 50), whereas non-frozen items do not
+    assert.equal(classifyStockTransition(60, 50, "frozen"), "low_stock");
+    assert.equal(classifyStockTransition(55, 40, "frozen"), "low_stock");
+    assert.equal(classifyStockTransition(48, 40, "frozen"), null);
+    assert.equal(classifyStockTransition(60, 50, "fresh"), null);
+    assert.equal(classifyStockTransition(60, 50, "cold drinks"), null);
   });
 
   it("formats clear notification titles and bodies for each severity", () => {

@@ -273,6 +273,7 @@ export const updateProduct = async (
             ? Math.max(0, knownPrevStock)
             : null;
     let prodNameForAlert = sanitizedData.name || '';
+    let prodCategoryForAlert = sanitizedData.category || '';
     if (sanitizedData.stock !== undefined) {
         try {
             const rawLocal = localStorage.getItem('local_products_fallback');
@@ -286,6 +287,7 @@ export const updateProduct = async (
                             prevStockForAlert = matchPrevStock;
                         }
                         if (!prodNameForAlert && match.name) prodNameForAlert = String(match.name);
+                        if (!prodCategoryForAlert && match.category) prodCategoryForAlert = String(match.category);
                         if (
                             !Array.isArray(sanitizedData.stockBatches) &&
                             (isFrozenCategory(sanitizedData.category || match.category) ||
@@ -327,6 +329,7 @@ export const updateProduct = async (
                 productName: prodNameForAlert || 'Product',
                 prevStock: prevStockForAlert,
                 nextStock: Number(sanitizedData.stock),
+                category: prodCategoryForAlert,
             },
         ]).catch(() => {});
     }

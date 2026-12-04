@@ -336,7 +336,11 @@ function buildClientSystemPrompt(ctx: StoreContext): string {
   const expenses = ctx.otherCosts || [];
   const accounts = ctx.accounts || [];
   const outOfStock = products.filter((p) => Number(p.stock) <= 0);
-  const lowStock = products.filter((p) => Number(p.stock) > 0 && Number(p.stock) <= 5);
+  const lowStock = products.filter((p) => {
+    const s = Number(p.stock) || 0;
+    const isFrozen = String(p.category || "").trim().toLowerCase() === "frozen";
+    return s > 0 && s <= (isFrozen ? 50 : 5);
+  });
   const todayExpenseTotal = expenses.reduce((s, e) => s + (Number(e.amount) || 0), 0);
 
   const currentUserBlock = ctx.currentUser
@@ -357,7 +361,7 @@ ${currentUserBlock}
 REAL-TIME LIVE STORE DATA:
 - Active Catalog Size: ${products.length} products
 - Out-of-Stock Products (0 units): ${outOfStock.length} items
-- Low-Stock Products (<=5 units): ${lowStock.length} items
+- Low-Stock Products (<=50 units for Frozen, <=5 units for Fresh/Cold Drinks): ${lowStock.length} items
 - Today's Total Sales Revenue: ₹${Number(ctx.totalRevenueToday || 0).toLocaleString("en-IN")}
 - Today's Completed Bills/Orders: ${Number(ctx.billsCountToday || 0)}
 - Recorded Expenses/Other Costs: ₹${todayExpenseTotal.toLocaleString("en-IN")} (${expenses.length} records)
@@ -1293,7 +1297,11 @@ function buildFallbackStoreReply(
   const products = compactedContext.products || [];
   const totalRevenue = Number(compactedContext.totalRevenueToday || 0);
   const billsToday = Number(compactedContext.billsCountToday || 0);
-  const lowStock = products.filter((p) => Number(p.stock) <= 5);
+  const lowStock = products.filter((p) => {
+    const s = Number(p.stock) || 0;
+    const isFrozen = String(p.category || "").trim().toLowerCase() === "frozen";
+    return s <= (isFrozen ? 50 : 5);
+  });
   return {
     reply: `**Store Snapshot:**\n• Active Catalog: **${products.length} products** (${lowStock.length} low/out of stock)\n• Today's Sales: **₹${totalRevenue.toLocaleString("en-IN")}** across **${billsToday} bills**\n\nYou can ask me to add products, update stock or prices, record expenses, or inspect recent bills.`,
     action: localRes?.action || null,
@@ -3587,13 +3595,17 @@ export function generateClientStoreResponse(
   // 11. Low stock / stock alerts
   if (p.includes("low stock") || p.includes("out of stock") || p.includes("depleted") || p.includes("stock alert")) {
     const outOfStock = products.filter((pr: any) => Number(pr.stock) <= 0);
-    const lowStock = products.filter((pr: any) => Number(pr.stock) > 0 && Number(pr.stock) <= 5);
+    const lowStock = products.filter((pr: any) => {
+      const s = Number(pr.stock) || 0;
+      const isFrozen = String(pr.category || "").trim().toLowerCase() === "frozen";
+      return s > 0 && s <= (isFrozen ? 50 : 5);
+    });
 
     if (outOfStock.length === 0 && lowStock.length === 0) {
       return {
         reply: "All inventory levels are healthy! There are currently no items out of stock or running low.",
         action: null,
-        thought: "Evaluated current stock across all catalog items against threshold (<= 5).",
+        thought: "Evaluated current stock across all catalog items against low-stock thresholds (<= 50 for Frozen, <= 5 for others).",
         thoughtDuration: 1,
       };
     }
@@ -3607,7 +3619,7 @@ export function generateClientStoreResponse(
       text += `\n`;
     }
     if (lowStock.length > 0) {
-      text += `**⚠️ Low Stock (≤ 5 units):**\n`;
+      text += `**⚠️ Low Stock (${lowStock.length} items):**\n`;
       lowStock.slice(0, 8).forEach((item: any) => {
         text += `• **${item.name}** — ${item.stock} units remaining (₹${item.price || 0})\n`;
       });

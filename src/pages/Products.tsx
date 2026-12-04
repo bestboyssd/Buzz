@@ -511,7 +511,9 @@ export function Products() {
           >
             {filteredProducts.map((product, idx) => {
               const pStock = Number(product.stock) || 0;
-              const isLowStock = pStock > 0 && pStock <= 5;
+              const isFrozenItem =
+                normalizeProductCategory(product.category, product.name) === "frozen";
+              const isLowStock = pStock > 0 && pStock <= (isFrozenItem ? 50 : 5);
               const isOutOfStock = pStock === 0;
 
               return (
@@ -571,8 +573,6 @@ export function Products() {
                   </div>
 
                   {(() => {
-                    const isFrozenItem =
-                      normalizeProductCategory(product.category, product.name) === "frozen";
                     const normalizedBatches =
                       product.trackBatches ||
                       (Array.isArray(product.stockBatches) && product.stockBatches.length > 0)
