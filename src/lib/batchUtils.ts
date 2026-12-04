@@ -230,25 +230,13 @@ export function getExpiryStatus(
       tone: 'red',
     };
   }
-  if (daysLeft === 1) {
-    return {
-      hasExpiry: true,
-      isExpired: false,
-      isExpiringSoon: true,
-      daysLeft: 1,
-      label: 'Expires tomorrow',
-      compactLabel: 'Exp 1d',
-      shortDate,
-      tone: 'amber',
-    };
-  }
   if (daysLeft <= EXPIRY_WARNING_DAYS) {
     return {
       hasExpiry: true,
       isExpired: false,
       isExpiringSoon: true,
       daysLeft,
-      label: `Expires in ${daysLeft} days`,
+      label: `${daysLeft}d shelf life`,
       compactLabel: `Exp ${daysLeft}d`,
       shortDate,
       tone: 'amber',

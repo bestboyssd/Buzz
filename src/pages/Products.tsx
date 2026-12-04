@@ -670,9 +670,7 @@ export function Products() {
                                   : activeLots.length === 0
                                     ? "bg-slate-500/10 text-slate-600 dark:text-slate-300 border-slate-500/20"
                                     : nextExpiry?.hasExpiry && nextExpiry.tone === "red"
-                                    ? "bg-rose-500/12 text-rose-600 dark:text-rose-300 border-rose-500/30"
-                                    : nextExpiry?.hasExpiry && nextExpiry.tone === "amber"
-                                      ? "bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/30"
+                                      ? "bg-rose-500/12 text-rose-600 dark:text-rose-300 border-rose-500/30"
                                       : isFrozenItem
                                         ? "bg-cyan-500/12 text-cyan-700 dark:text-cyan-300 border-cyan-500/30 hover:bg-cyan-500/20"
                                         : "bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/25 hover:bg-indigo-500/20"

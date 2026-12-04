@@ -36,7 +36,8 @@ import { Capacitor } from "@capacitor/core";
 import { SplashScreen } from "@capacitor/splash-screen";
 import { LocalNotifications } from "@capacitor/local-notifications";
 import { AlertOctagon, Bell, WifiOff, RefreshCw, AlertTriangle, IndianRupee, Download, ArrowRight, X, CheckCircle2 } from "lucide-react";
-import { useAppVersionCheck, triggerInstantApkDownload, cancelApkDownload } from "./lib/versionCheck";
+import { useAppVersionCheck, triggerInstantApkDownload, cancelApkDownload, parseReleaseNotes } from "./lib/versionCheck";
+import { renderInlineTokens } from "./components/ai/AiMarkdownContent";
 import {
   pullCloudflareEvents,
   startCloudflareEventStream,
@@ -2242,16 +2243,52 @@ function AppContent() {
                   </div>
                 </div>
 
-                {latestRelease.notes && (
-                  <div className="mt-3 pt-2.5 border-t border-slate-200/70 dark:border-white/[0.06] text-left">
-                    <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 mb-1">
-                      What's New
+                {latestRelease.notes && (() => {
+                  const parsedNotes = parseReleaseNotes(latestRelease.notes);
+                  if (parsedNotes.length === 0) return null;
+                  return (
+                    <div className="mt-3 pt-2.5 border-t border-slate-200/70 dark:border-white/[0.06] text-left">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 mb-2">
+                        What's New
+                      </div>
+                      <div className="max-h-44 sm:max-h-52 overflow-y-auto overscroll-contain pr-1.5 space-y-2 custom-scrollbar select-text">
+                        {parsedNotes.map((item, idx) => {
+                          if (item.type === "heading") {
+                            return (
+                              <div
+                                key={idx}
+                                className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-600 dark:text-indigo-400 pt-1 first:pt-0"
+                              >
+                                {renderInlineTokens(item.text)}
+                              </div>
+                            );
+                          }
+                          if (item.type === "bullet") {
+                            return (
+                              <div
+                                key={idx}
+                                className="flex items-start gap-2 text-xs text-slate-600 dark:text-slate-300 leading-relaxed"
+                              >
+                                <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-indigo-500 dark:bg-indigo-400 shrink-0" />
+                                <div className="flex-1 min-w-0">
+                                  {renderInlineTokens(item.text)}
+                                </div>
+                              </div>
+                            );
+                          }
+                          return (
+                            <p
+                              key={idx}
+                              className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed"
+                            >
+                              {renderInlineTokens(item.text)}
+                            </p>
+                          );
+                        })}
+                      </div>
                     </div>
-                    <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-3 leading-relaxed">
-                      {latestRelease.notes}
-                    </p>
-                  </div>
-                )}
+                  );
+                })()}
               </div>
 
               {/* In-App Download Progress Bar */}

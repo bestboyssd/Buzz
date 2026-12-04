@@ -148,6 +148,79 @@ export function compareSemver(a: string, b: string): number {
   return 0;
 }
 
+export interface ParsedReleaseNoteItem {
+  type: "heading" | "bullet" | "paragraph";
+  text: string;
+}
+
+export function parseReleaseNotes(rawNotes?: string | null): ParsedReleaseNoteItem[] {
+  if (!rawNotes || typeof rawNotes !== "string") return [];
+
+  const normalized = rawNotes
+    .replace(/\r\n?/g, "\n")
+    // Split inline headings that were collapsed onto a single line (e.g. "## Buzz v1.4.1 ### Fixes")
+    .replace(/([^\n#])\s+(#{1,4}\s+)/g, "$1\n$2")
+    // Split inline markdown bold bullets collapsed onto a heading or sentence (e.g. "### Fixes - **Admin**:")
+    .replace(/([^\n])\s+([-*•]\s+\*\*)/g, "$1\n$2")
+    // Split inline bullets after sentence-ending punctuation
+    .replace(/([.!?:])\s+([-*•]\s+[A-Z0-9*`])/g, "$1\n$2")
+    .trim();
+
+  if (!normalized) return [];
+
+  const lines = normalized.split("\n");
+  const allItems: (ParsedReleaseNoteItem & { isVersionOnlyHeading?: boolean })[] = [];
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || /^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) continue;
+
+    const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    if (headingMatch) {
+      const cleanHeading = headingMatch[2]
+        .trim()
+        .replace(/^\*\*(.+)\*\*$/, "$1")
+        .replace(/^__(.+)__$/, "$1")
+        .trim();
+      if (!cleanHeading) continue;
+
+      const isVersionOnlyHeading =
+        /^(?:buzz(?:\s+pos)?\s*[-–—:]?\s*)?(?:release\s*)?v?\d+\.\d+\.\d+(?:\.\d+)?$/i.test(
+          cleanHeading
+        );
+
+      allItems.push({
+        type: "heading",
+        text: cleanHeading,
+        isVersionOnlyHeading,
+      });
+      continue;
+    }
+
+    const bulletMatch = trimmed.match(/^(?:[-*•]|\d+\.)\s+(.+)$/);
+    if (bulletMatch) {
+      const cleanBullet = bulletMatch[1].trim();
+      if (cleanBullet) {
+        allItems.push({
+          type: "bullet",
+          text: cleanBullet,
+        });
+      }
+      continue;
+    }
+
+    allItems.push({
+      type: "paragraph",
+      text: trimmed,
+    });
+  }
+
+  const filtered = allItems.filter((item) => !item.isVersionOnlyHeading);
+  const finalItems = filtered.length > 0 ? filtered : allItems;
+
+  return finalItems.map(({ type, text }) => ({ type, text }));
+}
+
 export function getInitialBundledVersion(): string {
   try {
     const metaVer = extractCleanVersion((metadata as any)?.name) || "1.3.8";

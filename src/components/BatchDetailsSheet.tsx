@@ -85,6 +85,7 @@ export function BatchDetailsSheet({
 
   const totalStock = Math.max(0, Math.floor(Number(product?.stock) || 0));
   const [draftBatches, setDraftBatches] = useState<StockBatch[]>([]);
+  const [handleShake, setHandleShake] = useState(false);
 
   useEffect(() => {
     if (!isOpen || !product) return;
@@ -146,7 +147,7 @@ export function BatchDetailsSheet({
       {isOpen && product && (
         <div
           key="batch-sheet-root"
-          className="fixed inset-0 z-[10050] flex items-end sm:items-center justify-center p-0 sm:p-4"
+          className="fixed inset-0 z-[10050] flex items-end justify-center p-0"
         >
           <motion.div
             initial={perf ? false : { opacity: 0 }}
@@ -163,6 +164,13 @@ export function BatchDetailsSheet({
             dragListener={false}
             dragConstraints={{ top: 0, bottom: 0 }}
             dragElastic={{ top: 0.08, bottom: 0.45 }}
+            onDrag={(_, info) => {
+              if (info.offset.y < -35 && !handleShake) {
+                setHandleShake(true);
+                triggerHaptic("medium");
+                setTimeout(() => setHandleShake(false), 800);
+              }
+            }}
             onDragEnd={(_, info) => {
               if (
                 info.offset.y > 85 ||
@@ -177,22 +185,34 @@ export function BatchDetailsSheet({
             animate={perf ? undefined : "visible"}
             exit={perf ? undefined : "exit"}
             onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-lg max-h-[88dvh] relative z-10 flex flex-col rounded-t-[32px] sm:rounded-[30px] bg-white dark:bg-[#0c101b] border border-slate-200/80 dark:border-white/[0.08] shadow-[0_24px_80px_-16px_rgba(2,6,23,0.7)] overflow-hidden transform-gpu will-change-transform"
+            className="w-full max-w-lg max-h-[88dvh] relative z-10 flex flex-col rounded-t-[32px] rounded-b-none bg-white dark:bg-[#0c101b] border border-b-0 border-slate-200/80 dark:border-white/[0.08] shadow-[0_24px_80px_-16px_rgba(2,6,23,0.7)] overflow-visible transform-gpu will-change-transform"
           >
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute top-[calc(100%-2px)] inset-x-[-1px] h-[100dvh] bg-white dark:bg-[#0c101b] border-x border-slate-200/80 dark:border-white/[0.08]"
+            />
             {/* Mobile Drag Handle */}
             <motion.div
               variants={perf ? undefined : SHEET_ITEM_VARIANTS}
               onPointerDown={(e) => !perf && dragControls.start(e)}
-              className="flex justify-center pt-3 pb-1 cursor-row-resize touch-none select-none sm:hidden shrink-0"
+              className="flex justify-center pt-3 pb-1 cursor-row-resize touch-none select-none shrink-0"
             >
-              <div className="w-11 h-1.5 rounded-full bg-slate-300/90 dark:bg-white/15" />
+              <motion.div
+                animate={
+                  handleShake
+                    ? { x: [-6, 6, -6, 6, -3, 3, 0], y: [-2, 2, -2, 2, 0] }
+                    : {}
+                }
+                transition={{ duration: 0.4 }}
+                className="w-11 h-1.5 rounded-full bg-slate-300/90 dark:bg-white/15"
+              />
             </motion.div>
 
             {/* Clean Header */}
             <motion.div
               variants={perf ? undefined : SHEET_ITEM_VARIANTS}
               onPointerDown={(e) => !perf && dragControls.start(e)}
-              className="px-5 pt-3.5 pb-4 border-b border-slate-200/70 dark:border-white/[0.07] flex items-center gap-3.5 touch-none sm:touch-auto shrink-0"
+              className="px-5 pt-3.5 pb-4 border-b border-slate-200/70 dark:border-white/[0.07] flex items-center gap-3.5 touch-none select-none shrink-0"
             >
               <div className="w-12 h-12 rounded-2xl overflow-hidden bg-slate-100 dark:bg-slate-800/90 ring-1 ring-slate-200/80 dark:ring-white/10 shadow-sm shrink-0">
                 {getImageUrl(product.image) ? (
@@ -291,13 +311,11 @@ export function BatchDetailsSheet({
                       const barColor =
                         st.hasExpiry && st.tone === "red"
                           ? "bg-gradient-to-r from-rose-500 to-red-500"
-                          : st.hasExpiry && st.tone === "amber"
-                            ? "bg-gradient-to-r from-amber-400 to-orange-500"
-                            : idx === 0
-                              ? "bg-gradient-to-r from-indigo-500 to-violet-500"
-                              : idx % 2 === 1
-                                ? "bg-gradient-to-r from-cyan-500 to-sky-500"
-                                : "bg-gradient-to-r from-emerald-500 to-teal-500";
+                          : idx === 0
+                            ? "bg-gradient-to-r from-indigo-500 to-violet-500"
+                            : idx % 2 === 1
+                              ? "bg-gradient-to-r from-cyan-500 to-sky-500"
+                              : "bg-gradient-to-r from-emerald-500 to-teal-500";
                       return (
                         <div
                           key={b.id || idx}
@@ -327,13 +345,11 @@ export function BatchDetailsSheet({
                       const dotColor =
                         st.hasExpiry && st.tone === "red"
                           ? "bg-rose-500"
-                          : st.hasExpiry && st.tone === "amber"
-                            ? "bg-amber-500"
-                            : idx === 0
-                              ? "bg-indigo-500"
-                              : idx % 2 === 1
-                                ? "bg-cyan-500"
-                                : "bg-emerald-500";
+                          : idx === 0
+                            ? "bg-indigo-500"
+                            : idx % 2 === 1
+                              ? "bg-cyan-500"
+                              : "bg-emerald-500";
                       return (
                         <span
                           key={b.id || idx}
@@ -400,9 +416,7 @@ export function BatchDetailsSheet({
                     const cardTint =
                       expStatus.hasExpiry && expStatus.tone === "red"
                         ? "bg-rose-500/[0.04] dark:bg-rose-500/[0.06] border-rose-500/25"
-                        : expStatus.hasExpiry && expStatus.tone === "amber"
-                          ? "bg-amber-500/[0.04] dark:bg-amber-500/[0.05] border-amber-500/25"
-                          : "bg-white dark:bg-[#131929]/95 border-slate-200/80 dark:border-white/[0.08]";
+                        : "bg-white dark:bg-[#131929]/95 border-slate-200/80 dark:border-white/[0.08]";
 
                     const statusChipCls =
                       expStatus.hasExpiry && expStatus.tone === "red"
@@ -414,24 +428,20 @@ export function BatchDetailsSheet({
                     const batchBadgeCls =
                       expStatus.hasExpiry && expStatus.tone === "red"
                         ? "bg-rose-600 text-white"
-                        : expStatus.hasExpiry && expStatus.tone === "amber"
-                          ? "bg-amber-500 text-white"
-                          : idx === 0
-                            ? "bg-indigo-600 text-white"
-                            : idx % 2 === 1
-                              ? "bg-cyan-600 dark:bg-cyan-500 text-white"
-                              : "bg-emerald-600 dark:bg-emerald-500 text-white";
+                        : idx === 0
+                          ? "bg-indigo-600 text-white"
+                          : idx % 2 === 1
+                            ? "bg-cyan-600 dark:bg-cyan-500 text-white"
+                            : "bg-emerald-600 dark:bg-emerald-500 text-white";
 
                     const progressFillCls =
                       expStatus.hasExpiry && expStatus.tone === "red"
                         ? "bg-gradient-to-r from-rose-500 to-red-500"
-                        : expStatus.hasExpiry && expStatus.tone === "amber"
-                          ? "bg-gradient-to-r from-amber-400 to-orange-500"
-                          : idx === 0
-                            ? "bg-gradient-to-r from-indigo-500 to-violet-500"
-                            : idx % 2 === 1
-                              ? "bg-gradient-to-r from-cyan-500 to-sky-500"
-                              : "bg-gradient-to-r from-emerald-500 to-teal-500";
+                        : idx === 0
+                          ? "bg-gradient-to-r from-indigo-500 to-violet-500"
+                          : idx % 2 === 1
+                            ? "bg-gradient-to-r from-cyan-500 to-sky-500"
+                            : "bg-gradient-to-r from-emerald-500 to-teal-500";
 
                     return (
                       <div
@@ -442,7 +452,7 @@ export function BatchDetailsSheet({
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-2 min-w-0">
                             <span
-                              className={`inline-flex items-center px-2.5 py-0.5 rounded-lg text-xs font-bold tracking-tight shadow-xs ${batchBadgeCls}`}
+                              className={`inline-flex items-center px-2.5 py-0.5 rounded-lg text-xs font-bold tracking-tight shadow-xs whitespace-nowrap shrink-0 ${batchBadgeCls}`}
                             >
                               Batch {idx + 1}
                             </span>

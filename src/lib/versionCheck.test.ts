@@ -7,6 +7,7 @@ import {
   GITHUB_RELEASES_FALLBACK_URL,
   getOrSetOutdatedFirstSeen,
   computeGraceState,
+  parseReleaseNotes,
 } from "./versionCheck";
 
 import pkg from "../../package.json";
@@ -35,6 +36,24 @@ describe("versionCheck utilities", () => {
   it("uses a direct .apk download fallback URL instead of an HTML release page", () => {
     assert.ok(GITHUB_RELEASES_FALLBACK_URL.endsWith(".apk"));
     assert.ok(!GITHUB_RELEASES_FALLBACK_URL.endsWith("/releases/latest"));
+  });
+
+  it("parses both multi-line and inline-collapsed markdown release notes cleanly without raw ### headings", () => {
+    const collapsed =
+      "## Buzz v1.4.1 ### Fixes & Improvements - **Admin Panel & Buzz AI Animations**: Fixed Admin Dashboard entrance animations failing to trigger. - **Stock Batch Sync**: Updated latest batch reconciliation.";
+    const parsed = parseReleaseNotes(collapsed);
+
+    assert.deepEqual(parsed, [
+      { type: "heading", text: "Fixes & Improvements" },
+      {
+        type: "bullet",
+        text: "**Admin Panel & Buzz AI Animations**: Fixed Admin Dashboard entrance animations failing to trigger.",
+      },
+      {
+        type: "bullet",
+        text: "**Stock Batch Sync**: Updated latest batch reconciliation.",
+      },
+    ]);
   });
 
   it("preserves earliest outdated timestamp across newer release bumps and enforces lock after grace period", () => {
