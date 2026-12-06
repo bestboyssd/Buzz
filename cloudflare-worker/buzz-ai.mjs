@@ -1751,7 +1751,7 @@ async function handleLatestRelease(request, env) {
 
   const ghHeaders = {
     Accept: "application/vnd.github+json",
-    "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.1",
+    "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.2",
   };
 
   let payload = null;
@@ -1785,7 +1785,7 @@ async function handleLatestRelease(request, env) {
       const redir = await fetch("https://github.com/bestboyssd/Buzz/releases/latest", {
         method: "GET",
         redirect: "manual",
-        headers: { "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.1" },
+        headers: { "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.2" },
       });
       const loc = redir.headers.get("location") || "";
       const tagMatch = loc.match(/\/releases\/tag\/([^/?#]+)/i);
@@ -1800,7 +1800,7 @@ async function handleLatestRelease(request, env) {
           const releasePageRes = await fetch(htmlUrl, {
             headers: {
               Accept: "text/html",
-              "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.1",
+              "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.2",
             },
           });
           if (releasePageRes.ok) {
@@ -3904,7 +3904,7 @@ export default {
         status: "ok",
         ok: true,
         service: "buzz-ai-cloudflare-worker",
-        version: "1.4.1",
+        version: "1.4.2",
         provider: "google-gemini-api",
         model: CLOUDFLARE_GEMINI_MODEL,
         geminiConfigured: Boolean(getGeminiApiKey(env)),
