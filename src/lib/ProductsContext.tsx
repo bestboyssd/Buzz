@@ -30,6 +30,7 @@ import {
   type StockBatch,
 } from "./batchUtils";
 import { scheduleStoreSnapshotSyncToEdge } from "./cloudflareEvents";
+import { cancelNativeNotificationsForProduct } from "./utils";
 
 let cachedDeletedIdsSet: Set<string> | null = null;
 let cachedDeletedNamesSet: Set<string> | null = null;
@@ -1007,11 +1008,20 @@ export function ProductsProvider({ children }: { children: React.ReactNode }) {
           setProducts(cleanData);
           persistLocalProductsFallback(cleanData);
 
-          // Update local stock cache snapshot; OS stock-drop notifications are pushed exclusively by the Cloudflare Server Hub.
+          // Update local stock cache snapshot & cancel obsolete native tray notifications when products restock or run out
           const nextStockMap: Record<string, number> = { ...lastSeenStocks.current };
           for (const prod of cleanData) {
             if (!prod?.id) continue;
-            nextStockMap[prod.id] = Math.max(0, Number(prod.stock) || 0);
+            const prevSeen = lastSeenStocks.current[prod.id];
+            const nextStockVal = Math.max(0, Number(prod.stock) || 0);
+            nextStockMap[prod.id] = nextStockVal;
+            const isFrz = isFrozenCategory(prod.category);
+            const lowThresh = isFrz ? 50 : 10;
+            if (prevSeen !== undefined && prevSeen > 0 && nextStockVal <= 0) {
+              cancelNativeNotificationsForProduct(prod.id, "expiry");
+            } else if (prevSeen !== undefined && prevSeen <= lowThresh && nextStockVal > lowThresh) {
+              cancelNativeNotificationsForProduct(prod.id, "stock");
+            }
           }
           lastSeenStocks.current = nextStockMap;
           try {

@@ -15,6 +15,7 @@ import {
   shouldDisplayInAppBroadcast,
   isStaleOrRestockedStockEvent,
   isAcknowledgedByAccount,
+  evolveEventBatch,
 } from "./cloudflareEvents";
 
 describe("Server-side Notification Hub (Cloudflare BuzzNotificationHub)", () => {
@@ -618,6 +619,264 @@ describe("Server-side Notification Hub (Cloudflare BuzzNotificationHub)", () => 
         now: now + 50,
       }),
       true
+    );
+  });
+
+  it("evolves offline/missed stock notifications from low_stock -> out_of_stock and clears expiry alerts when out of stock", () => {
+    const now = 1700000000000;
+
+    // 1. Offline flush / rapid transition: low_stock followed by out_of_stock for the same product
+    //    must ONLY keep & emit the evolved out_of_stock alert (never both!)
+    const store1 = appendEventsToState(
+      { lastCursor: 0, events: [] },
+      [
+        {
+          id: "stk_low_1",
+          kind: "stock",
+          severity: "low_stock",
+          title: "📉 Low Stock Alert",
+          body: '"Luchi" is running low (40 left).',
+          productId: "p_luchi",
+          productName: "Luchi",
+          stock: 40,
+          timestamp: now,
+        },
+        {
+          id: "exp_luchi_1",
+          kind: "expiry_reminder",
+          severity: "normal",
+          title: "⏰ Expiring in 3d: Luchi (40 pcs)",
+          body: '40 pcs of "Luchi" will expire in 3 days.',
+          productId: "p_luchi",
+          productName: "Luchi",
+          batchId: "batch_1",
+          stock: 40,
+          timestamp: now + 100,
+        },
+        {
+          id: "stk_oos_1",
+          kind: "stock",
+          severity: "out_of_stock",
+          title: "🚫 Out of Stock Alert",
+          body: '"Luchi" just ran out of stock (0 left)!',
+          productId: "p_luchi",
+          productName: "Luchi",
+          stock: 0,
+          timestamp: now + 500,
+        },
+      ],
+      now + 500
+    );
+
+    assert.equal(store1.added.length, 1);
+    assert.equal(store1.added[0].id, "stk_oos_1");
+    assert.equal(store1.nextStore.events.length, 1);
+    assert.equal(store1.nextStore.events[0].severity, "out_of_stock");
+
+    // 2. Late-arriving/stale low_stock for p_luchi while already out_of_stock must be dropped
+    const delayedLow = appendEventsToState(
+      store1.nextStore,
+      [
+        {
+          id: "stk_low_delayed",
+          kind: "stock",
+          severity: "low_stock",
+          title: "📉 Low Stock Alert",
+          body: '"Luchi" is running low (45 left).',
+          productId: "p_luchi",
+          productName: "Luchi",
+          stock: 45,
+          timestamp: now + 100,
+        },
+      ],
+      now + 600
+    );
+    assert.equal(delayedLow.added.length, 0);
+    assert.equal(delayedLow.nextStore.events.length, 1);
+
+    // 3. pruneRestockedStockEvents clears superseded low_stock when stock fell to <=3 or 0,
+    //    AND clears expiry_reminder when live stock is 0
+    const buffered = [
+      {
+        id: "low_p1",
+        kind: "stock",
+        severity: "low_stock",
+        productId: "p1",
+        stock: 30,
+        timestamp: now,
+        cursor: now,
+      },
+      {
+        id: "exp_p1",
+        kind: "expiry_reminder",
+        productId: "p1",
+        batchId: "b1",
+        timestamp: now + 1,
+        cursor: now + 1,
+      },
+      {
+        id: "oos_p1",
+        kind: "stock",
+        severity: "out_of_stock",
+        productId: "p1",
+        stock: 0,
+        timestamp: now + 2,
+        cursor: now + 2,
+      },
+    ];
+    const prunedAfterOos = pruneRestockedStockEvents(
+      buffered,
+      [{ id: "p1", name: "Dalpuri", category: "frozen", stock: 0, stockBatches: [{ id: "b1", remainingQty: 10 }] }],
+      now + 5000
+    );
+    assert.deepEqual(
+      prunedAfterOos.map((e: any) => e.id),
+      ["oos_p1"]
+    );
+
+    // 4. Client evolveEventBatch collapses pending offline stock transitions cleanly
+    const evolvedClient = evolveEventBatch([
+      {
+        id: "e1",
+        kind: "stock",
+        severity: "low_stock",
+        title: "Low",
+        body: "Low",
+        productId: "p1",
+        stock: 8,
+        timestamp: now,
+      },
+      {
+        id: "e2",
+        kind: "stock",
+        severity: "out_of_stock",
+        title: "OOS",
+        body: "OOS",
+        productId: "p1",
+        stock: 0,
+        timestamp: now + 1000,
+      },
+    ]);
+    assert.equal(evolvedClient.length, 1);
+    assert.equal(evolvedClient[0].id, "e2");
+
+    // 5. Client isStaleOrRestockedStockEvent treats expiry_reminder & low_stock as stale once stock is 0
+    (globalThis as any).localStorage = {
+      getItem(k: string) {
+        if (k === "local_products_fallback") {
+          return JSON.stringify([{ id: "p1", name: "Dalpuri", category: "frozen", stock: 0 }]);
+        }
+        return null;
+      },
+    };
+    assert.equal(
+      isStaleOrRestockedStockEvent({
+        id: "low_p1",
+        kind: "stock",
+        severity: "low_stock",
+        productId: "p1",
+        stock: 40,
+        timestamp: Date.now(),
+      }),
+      true
+    );
+    assert.equal(
+      isStaleOrRestockedStockEvent({
+        id: "exp_p1",
+        kind: "expiry_reminder",
+        productId: "p1",
+        batchId: "b1",
+        timestamp: Date.now(),
+      }),
+      true
+    );
+  });
+
+  it("syncs foreground seenCursor across two phones of the same account without hiding future events or blocking other accounts", () => {
+    const now = 1700000000000;
+    const store1 = appendEventsToState(
+      { lastCursor: 0, events: [] },
+      [
+        {
+          id: "stk_1",
+          kind: "stock",
+          severity: "low_stock",
+          title: "📉 Low Stock Alert",
+          body: "Item low",
+          productId: "p_a",
+          stock: 5,
+          timestamp: now,
+        },
+        {
+          id: "exp_1",
+          kind: "expiry_reminder",
+          title: "⏰ Expiring",
+          body: "Expiring",
+          productId: "p_b",
+          batchId: "b_b",
+          timestamp: now + 1,
+        },
+      ],
+      now + 1
+    ).nextStore;
+
+    // Phone 1 opens app and reports seenCursor = store1.lastCursor
+    const seenState = acknowledgeEventsInState(
+      store1,
+      {
+        uid: "owner_uid",
+        email: "owner@shop.com",
+        kind: "seen_cursor",
+        seenCursor: store1.lastCursor,
+      },
+      now + 50
+    ).nextStore;
+
+    // Phone 2 (same email, older local cursor) opens later -> receives 0 old alerts!
+    const phone2Replay = filterEventsForClient(
+      seenState.events,
+      { since: 1, uid: "owner_uid", email: "owner@shop.com", role: "superadmin", isRealAdmin: true, deviceId: "phone_2" },
+      now + 100,
+      seenState.accountAcks
+    );
+    assert.deepEqual(phone2Replay, []);
+
+    // A different user account STILL receives its own events
+    const brotherEvents = filterEventsForClient(
+      seenState.events,
+      { since: 1, uid: "brother_uid", email: "brother@shop.com", role: "superadmin", isRealAdmin: true, deviceId: "phone_bro" },
+      now + 100,
+      seenState.accountAcks
+    );
+    assert.equal(brotherEvents.length, 2);
+
+    // A NEW alert created after seenCursor STILL delivers to Phone 1 & Phone 2
+    const store2 = appendEventsToState(
+      seenState,
+      [
+        {
+          id: "stk_new",
+          kind: "stock",
+          severity: "out_of_stock",
+          title: "🚫 Out of Stock Alert",
+          body: "New OOS",
+          productId: "p_c",
+          stock: 0,
+          timestamp: now + 500,
+        },
+      ],
+      now + 500
+    ).nextStore;
+
+    const phone2Future = filterEventsForClient(
+      store2.events,
+      { since: 1, uid: "owner_uid", email: "owner@shop.com", role: "superadmin", isRealAdmin: true, deviceId: "phone_2" },
+      now + 600,
+      store2.accountAcks
+    );
+    assert.deepEqual(
+      phone2Future.map((e: any) => e.id),
+      ["stk_new"]
     );
   });
 });

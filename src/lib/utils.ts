@@ -4,6 +4,12 @@ import { LocalNotifications } from '@capacitor/local-notifications';
 import { Capacitor } from '@capacitor/core';
 import { auth } from './firebase';
 
+// TODO(zero-delay-dupe): On Capacitor.isNativePlatform(), keep JS showLocalNotification strictly for
+// foreground (`visibilityState === 'visible'`) in-app banners only—do not post background OS tray
+// notifications here since BuzzRealtimeSyncService/BuzzNotificationWorker owns native background OS
+// alerts (otherwise MainActivity.onPause `resumeTimers()` + native worker race and double-post).
+// Also skip Service Worker registration in src/main.tsx on Capacitor native & coordinate hidden Web tabs.
+
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
 }
@@ -296,10 +302,45 @@ export interface InAppNotificationDetail {
     timestamp: number;
 }
 
+export function buildNotificationSlotKey(params: {
+    kind?: string;
+    productId?: string;
+    batchId?: string;
+    canonicalKey?: string;
+    fallbackKey?: string;
+}): string {
+    const cleanKind = String(params.kind || 'stock').trim().toLowerCase();
+    const pid = String(params.productId || '').trim();
+    const bid = String(params.batchId || '').trim();
+    if (cleanKind === 'stock' && pid) {
+        return `slot_stock_${pid}`;
+    }
+    if (cleanKind === 'expiry_reminder' && pid && bid) {
+        return `slot_expiry_${pid}_${bid}`;
+    }
+    return String(params.canonicalKey || params.fallbackKey || '').trim();
+}
+
+export function cancelNativeNotificationsForProduct(
+    productId: string,
+    scope: 'stock' | 'expiry' | 'all' = 'all'
+): void {
+    try {
+        const cleanPid = String(productId || '').trim();
+        if (!cleanPid || typeof window === 'undefined' || !Capacitor.isNativePlatform()) return;
+        const nativeExporter = (window as any).AndroidExporter;
+        if (nativeExporter && typeof nativeExporter.cancelProductNotifications === 'function') {
+            nativeExporter.cancelProductNotifications(cleanPid, scope);
+        }
+    } catch {}
+}
+
 export interface ShowLocalNotificationOptions {
     suppressInAppBanner?: boolean;
     tone?: InAppNotificationTone;
     force?: boolean;
+    allowSystemWhenVisible?: boolean;
+    slotKey?: string;
 }
 
 export function inferInAppNotificationTone(
@@ -449,13 +490,19 @@ export const showLocalNotification = async (
         inferAndMarkNativeTag(dedupeTag);
 
         // Always show a foreground in-app notification banner when the app is visible,
-        // so installed PWAs and native Android APKs never silently miss alerts.
+        // and never spam the OS/phone notification shade while the user already has the app open.
         const isPageVisible =
             typeof document === 'undefined' || document.visibilityState === 'visible';
         if (!options?.suppressInAppBanner && isPageVisible) {
             dispatchInAppNotificationBanner(
                 buildInAppNotificationPayload(title, body, dedupeTag, options?.tone, now)
             );
+        }
+
+        // On native Capacitor Android, BuzzNotificationWorker exclusively owns background OS notifications;
+        // JS showLocalNotification handles only foreground in-app banners unless explicitly allowed.
+        if ((isPageVisible || Capacitor.isNativePlatform()) && !options?.allowSystemWhenVisible) {
+            return;
         }
 
         const deliverWebNotification = async (uniqueTag: string) => {
@@ -510,10 +557,11 @@ export const showLocalNotification = async (
         // Enqueue delivery sequentially with a 300ms spacing so Android & Browser never drop or collapse burst notifications
         notificationQueuePromise = notificationQueuePromise
             .then(async () => {
-                const notifId = dedupeTag
-                    ? getDeterministicNotificationId(dedupeTag)
+                const effectiveSlotKey = String(options?.slotKey || dedupeTag || '').trim();
+                const notifId = effectiveSlotKey
+                    ? getDeterministicNotificationId(effectiveSlotKey)
                     : getUniqueNotificationId(key);
-                const uniqueTag = dedupeTag || `${key}_${notifId}`;
+                const uniqueTag = effectiveSlotKey || `${key}_${notifId}`;
 
                 if (Capacitor.isNativePlatform()) {
                     try {

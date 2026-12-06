@@ -192,6 +192,21 @@ describe("v1.4.0 Lot-Free Per-Batch 10-Day Frozen Expiry & 6-Day Quantity Alert 
     assert.equal(alertEv.title.toLowerCase().includes("lot"), false);
     assert.equal(alertEv.body.toLowerCase().includes("lot"), false);
 
+    // 4b. Once live stock is 0 (Out of Stock), collectBatchExpiryEvents MUST emit 0 expiry alerts
+    // even if a leftover batch entry still has remainingQty > 0
+    const oosExpiryEvents = collectBatchExpiryEvents(
+      [
+        {
+          ...dalpuriWith2Batches,
+          stock: 0,
+          stockBatches: saleAfter20.updatedStockBatches,
+        },
+      ],
+      day6,
+      "2026-12-06"
+    );
+    assert.equal(oosExpiryEvents.length, 0);
+
     // 5. Selling 80 more pcs consumes all 70 pcs of Batch 1 and 10 pcs of Batch 2
     const saleAfter80More = consumeStockBatchesForSale(
       {

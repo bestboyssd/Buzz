@@ -839,8 +839,8 @@ export function useAppVersionCheck() {
           const firstSeen = getOrSetOutdatedFirstSeen(release.version, currentVer);
           const { remainingGraceMs: remMs } = computeGraceState(firstSeen, Date.now());
           const notifKey = `buzz_outdated_notified_${release.version}`;
-          if (sessionStorage.getItem(notifKey) !== "true") {
-            sessionStorage.setItem(notifKey, "true");
+          if (localStorage.getItem(notifKey) !== "true") {
+            localStorage.setItem(notifKey, "true");
             showLocalNotification(
               remMs > 0
                 ? `Update Available (v${release.version})`

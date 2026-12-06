@@ -39,6 +39,10 @@ import java.util.Set;
  * Pulls exclusively from the 24/7 Cloudflare Durable Object Notification Hub (/api/events/pull)
  * using a unified monotonic server cursor & canonical keys shared synchronously with the JS WebView.
  * Zero legacy Firestore REST polling -> zero duplicate notifications.
+ *
+ * TODO(zero-delay-dupe): Replace separate wasEventIdHandled/wasAlertHandled + markAlertHandled calls with
+ * a single atomic synchronized `tryClaimAlert(context, kind, evId, canonicalKey, ts)` method, and ensure
+ * BuzzNotificationWorker exclusively owns native background OS alerts while JS owns foreground banners only.
  */
 public class BuzzNotificationWorker extends Worker {
     public static final String CHANNEL_ID = "buzz_pos_alerts_high_v3";
@@ -224,6 +228,110 @@ public class BuzzNotificationWorker extends Worker {
         return safe.isEmpty() ? "stock" : safe;
     }
 
+    public static boolean tryClaimAlert(Context context, String kind, String evId, String canonicalKey, long timestamp) {
+        if (context == null) return false;
+        synchronized (PREFS_LOCK) {
+            SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            long now = System.currentTimeMillis();
+            long ts = timestamp > 0L ? timestamp : now;
+            if (timestamp > 0L) {
+                if (now - timestamp >= 86400000L) {
+                    return false;
+                }
+                long installBaseline = prefs.getLong("install_baseline_ts", 0L);
+                if (installBaseline > 0L && timestamp < installBaseline - 5000L) {
+                    return false;
+                }
+            }
+
+            String cleanId = evId != null ? evId.trim() : "";
+            String cleanKey = canonicalKey != null ? canonicalKey.trim() : "";
+            Set<String> handledIds = prefs.getStringSet("notified_event_ids", new HashSet<>());
+            if (!cleanId.isEmpty() && handledIds.contains(cleanId)) {
+                return false;
+            }
+
+            String safeKind = normalizeKind(kind);
+            if ("broadcast".equals(safeKind)) {
+                Set<String> keys = prefs.getStringSet("notified_broadcast_keys", new HashSet<>());
+                if ((!cleanId.isEmpty() && keys.contains(cleanId)) || (!cleanKey.isEmpty() && keys.contains(cleanKey))) {
+                    return false;
+                }
+            } else if ("digest".equals(safeKind)) {
+                Set<String> keys = prefs.getStringSet("notified_digest_keys", new HashSet<>());
+                if ((!cleanId.isEmpty() && keys.contains(cleanId)) || (!cleanKey.isEmpty() && keys.contains(cleanKey))) {
+                    return false;
+                }
+            } else if ("reminder".equals(safeKind)) {
+                Set<String> keys = prefs.getStringSet("notified_reminder_keys", new HashSet<>());
+                if ((!cleanId.isEmpty() && keys.contains(cleanId)) || (!cleanKey.isEmpty() && keys.contains(cleanKey))) {
+                    return false;
+                }
+            } else if ("security".equals(safeKind)) {
+                Set<String> keys = prefs.getStringSet("notified_security_keys", new HashSet<>());
+                if ((!cleanId.isEmpty() && keys.contains(cleanId)) || (!cleanKey.isEmpty() && keys.contains(cleanKey))) {
+                    return false;
+                }
+            } else if ("conflict".equals(safeKind)) {
+                Set<String> keys = prefs.getStringSet("notified_conflict_keys", new HashSet<>());
+                if ((!cleanId.isEmpty() && keys.contains(cleanId)) || (!cleanKey.isEmpty() && keys.contains(cleanKey))) {
+                    return false;
+                }
+            } else if ("stock".equals(safeKind)) {
+                Set<String> keys = prefs.getStringSet("notified_stock_keys", new HashSet<>());
+                if (!cleanId.isEmpty() && (cleanId.startsWith("stock_canonical_") ? wasCanonicalStockRecentlyHandled(prefs, cleanId, now) : keys.contains(cleanId))) {
+                    return false;
+                }
+                if (!cleanKey.isEmpty() && (cleanKey.startsWith("stock_canonical_") ? wasCanonicalStockRecentlyHandled(prefs, cleanKey, now) : keys.contains(cleanKey))) {
+                    return false;
+                }
+            }
+
+            SharedPreferences.Editor editor = prefs.edit();
+            if (!cleanId.isEmpty()) {
+                Set<String> nextIds = new HashSet<>(handledIds);
+                nextIds.add(cleanId);
+                editor.putStringSet("notified_event_ids", trimStringSet(nextIds, 300));
+            }
+            for (String candidateKey : new String[]{cleanId, cleanKey}) {
+                if (candidateKey == null || candidateKey.isEmpty()) continue;
+                if ("broadcast".equals(safeKind)) {
+                    if (ts > prefs.getLong("last_broadcast_ts", 0L)) editor.putLong("last_broadcast_ts", ts);
+                    Set<String> set = new HashSet<>(prefs.getStringSet("notified_broadcast_keys", new HashSet<>()));
+                    set.add(candidateKey);
+                    editor.putStringSet("notified_broadcast_keys", trimStringSet(set, 200));
+                } else if ("security".equals(safeKind)) {
+                    if (ts > prefs.getLong("last_security_ts", 0L)) editor.putLong("last_security_ts", ts);
+                    Set<String> set = new HashSet<>(prefs.getStringSet("notified_security_keys", new HashSet<>()));
+                    set.add(candidateKey);
+                    editor.putStringSet("notified_security_keys", trimStringSet(set, 200));
+                } else if ("conflict".equals(safeKind)) {
+                    Set<String> set = new HashSet<>(prefs.getStringSet("notified_conflict_keys", new HashSet<>()));
+                    set.add(candidateKey);
+                    editor.putStringSet("notified_conflict_keys", trimStringSet(set, 200));
+                } else if ("digest".equals(safeKind)) {
+                    Set<String> set = new HashSet<>(prefs.getStringSet("notified_digest_keys", new HashSet<>()));
+                    set.add(candidateKey);
+                    editor.putStringSet("notified_digest_keys", trimStringSet(set, 200));
+                } else if ("reminder".equals(safeKind)) {
+                    Set<String> set = new HashSet<>(prefs.getStringSet("notified_reminder_keys", new HashSet<>()));
+                    set.add(candidateKey);
+                    editor.putStringSet("notified_reminder_keys", trimStringSet(set, 200));
+                } else if ("stock".equals(safeKind)) {
+                    if (candidateKey.startsWith("stock_canonical_")) {
+                        recordCanonicalStockHandled(prefs, editor, candidateKey, ts);
+                    } else {
+                        Set<String> set = new HashSet<>(prefs.getStringSet("notified_stock_keys", new HashSet<>()));
+                        set.add(candidateKey);
+                        editor.putStringSet("notified_stock_keys", trimStringSet(set, 250));
+                    }
+                }
+            }
+            editor.commit();
+            return true;
+        }
+    }
+
     public static void markAlertHandled(Context context, String kind, String key, long timestamp) {
         if (context == null) return;
         synchronized (PREFS_LOCK) {
@@ -283,6 +391,113 @@ public class BuzzNotificationWorker extends Worker {
                 }
             }
             editor.apply();
+        }
+    }
+
+    private static void markEventIdHandled(Context context, String evId) {
+        if (context == null || evId == null || evId.trim().isEmpty()) return;
+        synchronized (PREFS_LOCK) {
+            SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            Set<String> set = new HashSet<>(prefs.getStringSet("notified_event_ids", new HashSet<>()));
+            set.add(evId.trim());
+            prefs.edit().putStringSet("notified_event_ids", trimStringSet(set, 300)).apply();
+        }
+    }
+
+    private static boolean wasEventIdHandled(Context context, String evId) {
+        if (context == null || evId == null || evId.trim().isEmpty()) return false;
+        synchronized (PREFS_LOCK) {
+            SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            return prefs.getStringSet("notified_event_ids", new HashSet<>()).contains(evId.trim());
+        }
+    }
+
+    public static String slotKeyForEvent(
+            String rawKind,
+            String productId,
+            String batchId,
+            String canonicalKey,
+            String evId
+    ) {
+        String kind = rawKind != null ? rawKind.trim().toLowerCase(Locale.US) : "stock";
+        String pid = productId != null ? productId.trim() : "";
+        String bid = batchId != null ? batchId.trim() : "";
+        String cKey = canonicalKey != null ? canonicalKey.trim() : "";
+        String id = evId != null ? evId.trim() : "";
+        if ("stock".equals(kind) && !pid.isEmpty()) {
+            return "slot_stock_" + pid;
+        }
+        if ("expiry_reminder".equals(kind) && !pid.isEmpty() && !bid.isEmpty()) {
+            return "slot_expiry_" + pid + "_" + bid;
+        }
+        return !cKey.isEmpty() ? cKey : id;
+    }
+
+    public static String slotKeyForEvent(JSONObject ev) {
+        if (ev == null) return "";
+        return slotKeyForEvent(
+                ev.optString("kind", "stock"),
+                ev.optString("productId", ""),
+                ev.optString("batchId", ""),
+                ev.optString("canonicalKey", ""),
+                ev.optString("id", "")
+        );
+    }
+
+    private static void recordExpirySlotKeyForProduct(Context context, String productId, String slotKey) {
+        if (context == null || productId == null || productId.isEmpty() || slotKey == null || slotKey.isEmpty()) return;
+        synchronized (PREFS_LOCK) {
+            try {
+                SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                JSONObject map = new JSONObject(prefs.getString("expiry_slot_keys_json", "{}"));
+                JSONArray arr = map.optJSONArray(productId);
+                if (arr == null) arr = new JSONArray();
+                boolean exists = false;
+                for (int i = 0; i < arr.length(); i++) {
+                    if (slotKey.equals(arr.optString(i, ""))) {
+                        exists = true;
+                        break;
+                    }
+                }
+                if (!exists) {
+                    arr.put(slotKey);
+                    map.put(productId, arr);
+                    prefs.edit().putString("expiry_slot_keys_json", map.toString()).apply();
+                }
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    public static void cancelProductNotifications(Context context, String productId, String scope) {
+        if (context == null || productId == null || productId.trim().isEmpty()) return;
+        String cleanPid = productId.trim();
+        String cleanScope = scope != null ? scope.trim().toLowerCase(Locale.US) : "all";
+        try {
+            NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+            if ("stock".equals(cleanScope) || "all".equals(cleanScope)) {
+                if (nm != null) {
+                    nm.cancel(deterministicId("slot_stock_" + cleanPid));
+                }
+            }
+            if ("expiry".equals(cleanScope) || "all".equals(cleanScope)) {
+                synchronized (PREFS_LOCK) {
+                    SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                    JSONObject map = new JSONObject(prefs.getString("expiry_slot_keys_json", "{}"));
+                    JSONArray arr = map.optJSONArray(cleanPid);
+                    if (arr != null && nm != null) {
+                        for (int i = 0; i < arr.length(); i++) {
+                            String slotKey = arr.optString(i, "");
+                            if (!slotKey.isEmpty()) {
+                                nm.cancel(deterministicId(slotKey));
+                            }
+                        }
+                    }
+                    map.remove(cleanPid);
+                    prefs.edit().putString("expiry_slot_keys_json", map.toString()).apply();
+                }
+            }
+        } catch (Exception ignored) {
         }
     }
 
@@ -416,7 +631,7 @@ public class BuzzNotificationWorker extends Worker {
     }
 
     public static void runAlertCheckNow(Context context) {
-        if (context == null) return;
+        if (context == null || MainActivity.isAppInForeground) return;
         if (!IS_RUNNING_CHECK.compareAndSet(false, true)) {
             return;
         }
@@ -620,6 +835,30 @@ public class BuzzNotificationWorker extends Worker {
             JSONArray events = resp.optJSONArray("events");
             long maxSeenCursor = Math.max(lastCursor, latestCursor);
             if (events != null) {
+                // First pass: evolve stock transitions & suppress expiry reminders for Out-of-Stock products
+                java.util.HashMap<String, Integer> latestStockIdxByProduct = new java.util.HashMap<>();
+                java.util.HashMap<String, Integer> latestExpiryIdxByBatch = new java.util.HashMap<>();
+                Set<String> oosProducts = new HashSet<>();
+
+                for (int i = 0; i < events.length(); i++) {
+                    JSONObject ev = events.optJSONObject(i);
+                    if (ev == null) continue;
+                    String rawKind = ev.optString("kind", "stock").trim().toLowerCase(Locale.US);
+                    String pidKey = ev.optString("productId", ev.optString("productName", "")).trim().toLowerCase(Locale.US);
+                    if ("stock".equals(rawKind) && !pidKey.isEmpty()) {
+                        latestStockIdxByProduct.put(pidKey, i);
+                        String sev = ev.optString("severity", "").trim().toLowerCase(Locale.US);
+                        if ("out_of_stock".equals(sev) || (ev.has("stock") && ev.optInt("stock", 1) <= 0)) {
+                            oosProducts.add(pidKey);
+                        } else {
+                            oosProducts.remove(pidKey);
+                        }
+                    } else if ("expiry_reminder".equals(rawKind) && !pidKey.isEmpty()) {
+                        String batchKey = pidKey + "::" + ev.optString("batchId", "").trim().toLowerCase(Locale.US);
+                        latestExpiryIdxByBatch.put(batchKey, i);
+                    }
+                }
+
                 for (int i = 0; i < events.length(); i++) {
                     JSONObject ev = events.optJSONObject(i);
                     if (ev == null) continue;
@@ -628,13 +867,43 @@ public class BuzzNotificationWorker extends Worker {
                         maxSeenCursor = evCursor;
                     }
                     String evId = ev.optString("id", "").trim();
-                    String kind = normalizeKind(ev.optString("kind", "stock"));
+                    String rawKind = ev.optString("kind", "stock").trim().toLowerCase(Locale.US);
+                    String kind = normalizeKind(rawKind);
                     String canonicalKey = ev.optString("canonicalKey", evId).trim();
                     if (canonicalKey.isEmpty()) canonicalKey = evId;
                     long ts = ev.optLong("timestamp", evCursor > 0L ? evCursor : System.currentTimeMillis());
 
                     if (evId.isEmpty()) continue;
+
+                    String pidRaw = ev.optString("productId", "").trim();
+                    String pidKey = !pidRaw.isEmpty()
+                            ? pidRaw.toLowerCase(Locale.US)
+                            : ev.optString("productName", "").trim().toLowerCase(Locale.US);
+
+                    if ("stock".equals(rawKind) && !pidKey.isEmpty()) {
+                        Integer winnerIdx = latestStockIdxByProduct.get(pidKey);
+                        if (winnerIdx != null && winnerIdx != i) {
+                            markEventIdHandled(context, evId);
+                            continue;
+                        }
+                        if (oosProducts.contains(pidKey) && !pidRaw.isEmpty()) {
+                            cancelProductNotifications(context, pidRaw, "expiry");
+                        }
+                    } else if ("expiry_reminder".equals(rawKind) && !pidKey.isEmpty()) {
+                        if (oosProducts.contains(pidKey)) {
+                            markEventIdHandled(context, evId);
+                            continue;
+                        }
+                        String batchKey = pidKey + "::" + ev.optString("batchId", "").trim().toLowerCase(Locale.US);
+                        Integer winnerIdx = latestExpiryIdxByBatch.get(batchKey);
+                        if (winnerIdx != null && winnerIdx != i) {
+                            markEventIdHandled(context, evId);
+                            continue;
+                        }
+                    }
+
                     if (isEventAcknowledgedByAccount(ev, currentUid, currentEmail)) {
+                        markEventIdHandled(context, evId);
                         markAlertHandled(context, kind, evId, ts);
                         markAlertHandled(context, kind, canonicalKey, ts);
                         continue;
@@ -642,16 +911,18 @@ public class BuzzNotificationWorker extends Worker {
                     if (!doesEventMatchNativeRole(ev, currentUid, currentEmail, isAdmin, isRealAdmin, deviceId)) {
                         continue;
                     }
-                    if (wasAlertHandled(context, kind, evId, ts) || wasAlertHandled(context, kind, canonicalKey, ts)) {
+                    if (!tryClaimAlert(context, kind, evId, canonicalKey, ts)) {
                         continue;
                     }
 
-                    markAlertHandled(context, kind, evId, ts);
-                    markAlertHandled(context, kind, canonicalKey, ts);
+                    String slotKey = slotKeyForEvent(ev);
+                    if ("expiry_reminder".equals(rawKind) && !pidRaw.isEmpty() && !slotKey.isEmpty()) {
+                        recordExpirySlotKeyForProduct(context, pidRaw, slotKey);
+                    }
 
                     String title = ev.optString("title", "Buzz POS Alert");
                     String body = ev.optString("body", "");
-                    sendNotification(context, deterministicId(canonicalKey), title, body);
+                    sendNotification(context, deterministicId(slotKey), title, body);
                 }
             }
 

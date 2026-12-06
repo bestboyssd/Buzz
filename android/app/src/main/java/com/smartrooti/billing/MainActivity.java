@@ -230,6 +230,20 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public boolean cancelProductNotifications(String productId, String scope) {
+            try {
+                BuzzNotificationWorker.cancelProductNotifications(
+                    getApplicationContext(),
+                    productId,
+                    scope
+                );
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
         public boolean isNativePrintAvailable() {
             return true;
         }

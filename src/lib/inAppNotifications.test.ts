@@ -189,4 +189,51 @@ describe("In-App Notifications & Fresh-Install Recovery", () => {
     advanceUnifiedEventCursor(uid, 9999999999999);
     assert.equal(getUnifiedEventCursor(uid).cursor, 9999999999999);
   });
+
+  it("suppresses OS Notification calls when page is visible so app-open relies solely on in-app banners", async () => {
+    let osNotificationCount = 0;
+    const MockNotification = class {
+      static permission = "granted";
+      constructor() {
+        osNotificationCount += 1;
+      }
+    };
+    const prevGlobalNotif = (globalThis as any).Notification;
+    (globalThis as any).Notification = MockNotification;
+    (globalThis as any).window.Notification = MockNotification;
+
+    try {
+      const inAppReceived: any[] = [];
+      (globalThis as any).window.addEventListener("buzzInAppNotification", (e: any) => {
+        inAppReceived.push(e.detail);
+      });
+
+      (globalThis as any).document = { visibilityState: "visible" };
+      await showLocalNotification(
+        "🚫 Out of Stock Alert",
+        "Visible app open test",
+        "/pwa-192x192.png",
+        "fg_test_1"
+      );
+      assert.equal(inAppReceived.length, 1);
+      assert.equal(osNotificationCount, 0);
+
+      (globalThis as any).document = { visibilityState: "hidden" };
+      await showLocalNotification(
+        "🚫 Out of Stock Alert",
+        "Hidden app OS test",
+        "/pwa-192x192.png",
+        "bg_test_1"
+      );
+      await new Promise((r) => setTimeout(r, 350));
+      assert.equal(osNotificationCount, 1);
+    } finally {
+      if (prevGlobalNotif === undefined) {
+        delete (globalThis as any).Notification;
+      } else {
+        (globalThis as any).Notification = prevGlobalNotif;
+      }
+      delete (globalThis as any).window.Notification;
+    }
+  });
 });

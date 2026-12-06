@@ -8,6 +8,7 @@ const CLOUDFLARE_EVENTS_PULL_URL = "https://buzz-ai.dassusuman2009.workers.dev/a
 
 let notifConfig = null;
 let lastCursor = 0;
+let lastActiveTabWsAt = 0;
 const swNotifiedKeys = new Set();
 
 async function saveStateToCache() {
@@ -17,6 +18,7 @@ async function saveStateToCache() {
     const payload = {
       notifConfig,
       lastCursor,
+      lastActiveTabWsAt,
       notifiedKeys: Array.from(swNotifiedKeys).slice(-400),
       savedAt: Date.now(),
     };
@@ -45,6 +47,9 @@ async function restoreStateFromCache() {
     if (data && Number(data.lastCursor) > lastCursor) {
       lastCursor = Number(data.lastCursor);
     }
+    if (data && Number(data.lastActiveTabWsAt) > 0) {
+      lastActiveTabWsAt = Number(data.lastActiveTabWsAt);
+    }
     if (data && Array.isArray(data.notifiedKeys)) {
       data.notifiedKeys.forEach((k) => swNotifiedKeys.add(String(k)));
     }
@@ -54,10 +59,11 @@ async function restoreStateFromCache() {
   }
 }
 
-async function showSwNotification(title, body, canonicalKey) {
-  const tag = String(canonicalKey || "").trim();
-  if (!tag || swNotifiedKeys.has(tag)) return;
-  swNotifiedKeys.add(tag);
+async function showSwNotification(title, body, canonicalKey, slotKey) {
+  const dedupeId = String(canonicalKey || "").trim();
+  const tag = String(slotKey || dedupeId).trim();
+  if (!dedupeId || swNotifiedKeys.has(dedupeId)) return;
+  swNotifiedKeys.add(dedupeId);
   await saveStateToCache();
   try {
     await self.registration.showNotification(title || "Buzz POS Alert", {
@@ -65,9 +71,9 @@ async function showSwNotification(title, body, canonicalKey) {
       icon: "/pwa-192x192.png",
       badge: "/pwa-192x192.png",
       tag,
-      renotify: false,
+      renotify: Boolean(slotKey && slotKey !== dedupeId),
       vibrate: [180, 80, 180],
-      data: { url: "/", tag, timestamp: Date.now() },
+      data: { url: "/", tag: dedupeId, timestamp: Date.now() },
     });
   } catch {
     // Ignore permission errors if revoked
@@ -78,11 +84,14 @@ async function checkBackgroundNotifications() {
   const cfg = notifConfig || (await restoreStateFromCache());
   if (!cfg || !cfg.userUid || cfg.notificationsEnabled === false) return;
 
-  // When any app window is visible, foreground WebSocket handles instant delivery
+  // When any visible window OR an open tab's live WebSocket (within 35s) is active, let the open client own delivery
   try {
     const clientList = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     const hasVisibleClient = clientList.some((c) => c.visibilityState === "visible");
     if (hasVisibleClient) return;
+    if (clientList.length > 0 && lastActiveTabWsAt > 0 && Date.now() - lastActiveTabWsAt < 35000) {
+      return;
+    }
   } catch {}
 
   const uid = String(cfg.userUid || "").trim();
@@ -117,9 +126,33 @@ async function checkBackgroundNotifications() {
     }
 
     const now = Date.now();
-    const events = Array.isArray(data.events) ? data.events : [];
+    const rawEvents = Array.isArray(data.events) ? data.events : [];
+    const latestStockIdxByPid = new Map();
+    const latestExpiryIdxByBatch = new Map();
+    const oosPids = new Set();
+
+    for (let i = 0; i < rawEvents.length; i++) {
+      const e = rawEvents[i];
+      if (!e) continue;
+      const k = String(e.kind || "stock").trim().toLowerCase();
+      const pid = String(e.productId || e.productName || "").trim().toLowerCase();
+      if (k === "stock" && pid) {
+        latestStockIdxByPid.set(pid, i);
+        const sev = String(e.severity || "").trim().toLowerCase();
+        if (sev === "out_of_stock" || (e.stock !== undefined && Number(e.stock) <= 0)) {
+          oosPids.add(pid);
+        } else {
+          oosPids.delete(pid);
+        }
+      } else if (k === "expiry_reminder" && pid) {
+        const bk = `${pid}::${String(e.batchId || "").trim().toLowerCase()}`;
+        latestExpiryIdxByBatch.set(bk, i);
+      }
+    }
+
     let maxSeen = Math.max(lastCursor, latestCursor);
-    for (const ev of events) {
+    for (let i = 0; i < rawEvents.length; i++) {
+      const ev = rawEvents[i];
       if (!ev || !ev.id) continue;
       const evCursor = Number(ev.cursor || 0);
       if (evCursor > maxSeen) maxSeen = evCursor;
@@ -130,6 +163,22 @@ async function checkBackgroundNotifications() {
 
       // Client-side defense-in-depth: strictly enforce role/audience boundaries
       const kind = String(ev.kind || "stock").trim().toLowerCase();
+      const pidKey = String(ev.productId || ev.productName || "").trim().toLowerCase();
+      if (kind === "stock" && pidKey && latestStockIdxByPid.get(pidKey) !== i) {
+        swNotifiedKeys.add(String(ev.id));
+        continue;
+      }
+      if (kind === "expiry_reminder" && pidKey) {
+        if (oosPids.has(pidKey)) {
+          swNotifiedKeys.add(String(ev.id));
+          continue;
+        }
+        const bk = `${pidKey}::${String(ev.batchId || "").trim().toLowerCase()}`;
+        if (latestExpiryIdxByBatch.get(bk) !== i) {
+          swNotifiedKeys.add(String(ev.id));
+          continue;
+        }
+      }
       const evId = String(ev.id || "").trim().toLowerCase();
       const canonical = String(ev.canonicalKey || "").trim().toLowerCase();
       const targetAudience = String(ev.targetAudience || "all").trim().toLowerCase();
@@ -194,7 +243,15 @@ async function checkBackgroundNotifications() {
         continue;
       }
       swNotifiedKeys.add(String(ev.id));
-      await showSwNotification(ev.title || "Buzz POS Alert", ev.body || "", canonicalKey);
+      const rawPid = String(ev.productId || "").trim();
+      const rawBid = String(ev.batchId || "").trim();
+      const slotKey =
+        kind === "stock" && rawPid
+          ? `slot_stock_${rawPid}`
+          : kind === "expiry_reminder" && rawPid && rawBid
+          ? `slot_expiry_${rawPid}_${rawBid}`
+          : canonicalKey;
+      await showSwNotification(ev.title || "Buzz POS Alert", ev.body || "", canonicalKey, slotKey);
     }
 
     if (maxSeen > lastCursor) {
@@ -231,10 +288,22 @@ self.addEventListener("message", (event) => {
     if (data.canonicalKey) {
       swNotifiedKeys.add(String(data.canonicalKey));
     }
+    if (Array.isArray(data.handledKeys)) {
+      for (const hk of data.handledKeys) {
+        if (hk) swNotifiedKeys.add(String(hk));
+      }
+    }
+    if (typeof data.wsActiveAt === "number") {
+      lastActiveTabWsAt = data.wsActiveAt;
+    }
+    event.waitUntil(saveStateToCache());
+  } else if (data.type === "WS_ACTIVE_HEARTBEAT") {
+    lastActiveTabWsAt = Number(data.ts || 0);
     event.waitUntil(saveStateToCache());
   } else if (data.type === "CLEAR_NOTIFICATION_CONTEXT") {
     notifConfig = null;
     lastCursor = 0;
+    lastActiveTabWsAt = 0;
     swNotifiedKeys.clear();
     event.waitUntil(saveStateToCache());
   } else if (data.type === "CHECK_NOTIFICATIONS_NOW") {

@@ -355,6 +355,7 @@ export const checkoutNewBill = async (
                         productName: t.productName,
                         quantity: Math.max(1, Number(t.prevStock) - Number(t.nextStock)),
                         prevStock: Number(t.prevStock),
+                        nextStock: Number(t.nextStock),
                         category: t.category,
                     })),
                     sourceUid: cashier?.uid,

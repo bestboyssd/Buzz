@@ -255,6 +255,19 @@ export function normalizeServerEvent(item, now = Date.now()) {
   };
 }
 
+function getStockSeverityRank(ev) {
+  const sev = String(ev?.severity || "").trim().toLowerCase();
+  if (sev === "out_of_stock") return 3;
+  if (sev === "critical_low") return 2;
+  if (sev === "low_stock") return 1;
+  if (ev?.stock !== undefined && ev?.stock !== null) {
+    const s = Math.max(0, Number(ev.stock) || 0);
+    if (s <= 0) return 3;
+    if (s <= 3) return 2;
+  }
+  return 1;
+}
+
 export function appendEventsToState(store, rawInputs, now = Date.now()) {
   const inputs = Array.isArray(rawInputs) ? rawInputs : [rawInputs];
   const currentEvents = Array.isArray(store?.events) ? [...store.events] : [];
@@ -267,6 +280,11 @@ export function appendEventsToState(store, rawInputs, now = Date.now()) {
   for (const rawItem of inputs) {
     const normalized = normalizeServerEvent(rawItem, now);
     if (!normalized) continue;
+    if (normalized.productId) {
+      normalized.batchId = rawItem?.batchId ? String(rawItem.batchId).trim() : normalized.batchId;
+    } else if (rawItem?.batchId) {
+      normalized.batchId = String(rawItem.batchId).trim();
+    }
 
     const dedupeWindowMs = getDedupeWindowMs(normalized.kind);
     const isDuplicate = currentEvents.some((existing) => {
@@ -288,13 +306,79 @@ export function appendEventsToState(store, rawInputs, now = Date.now()) {
       continue;
     }
 
-    // When a new stock transition arrives for a product, supersede any older buffered stock alert for the same product
+    // Evolving stock notifications: keep only the latest/highest evolved state per product,
+    // reject out-of-order stale lower-severity drops, and clear superseded expiry alerts on Out-of-Stock.
     if (normalized.kind === "stock" && normalized.productId) {
       const targetPid = String(normalized.productId).trim();
+      const incomingRank = getStockSeverityRank(normalized);
+      const staleLowerOrder = currentEvents.some((existing) => {
+        if (!existing || String(existing.kind || "stock") !== "stock") return false;
+        if (String(existing.productId || "").trim() !== targetPid) return false;
+        const exTs = Number(existing.timestamp || 0);
+        if (exTs > normalized.timestamp) return true;
+        if (Math.abs(exTs - normalized.timestamp) <= 15000 && getStockSeverityRank(existing) > incomingRank) {
+          return true;
+        }
+        return false;
+      });
+      if (staleLowerOrder) {
+        duplicatesSkipped.push(normalized.canonicalKey);
+        continue;
+      }
+
+      const isNowOutOfStock =
+        normalized.severity === "out_of_stock" ||
+        (normalized.stock !== undefined && Number(normalized.stock) <= 0);
+
       for (let i = currentEvents.length - 1; i >= 0; i--) {
         const existing = currentEvents[i];
-        if (existing && String(existing.kind || "stock") === "stock" && String(existing.productId || "").trim() === targetPid) {
+        if (!existing || String(existing.productId || "").trim() !== targetPid) continue;
+        const exKind = String(existing.kind || "stock").trim().toLowerCase();
+        if (exKind === "stock" || (isNowOutOfStock && exKind === "expiry_reminder")) {
           currentEvents.splice(i, 1);
+        }
+      }
+      for (let i = added.length - 1; i >= 0; i--) {
+        const existingAdded = added[i];
+        if (!existingAdded || String(existingAdded.productId || "").trim() !== targetPid) continue;
+        const exKind = String(existingAdded.kind || "stock").trim().toLowerCase();
+        if (exKind === "stock" || (isNowOutOfStock && exKind === "expiry_reminder")) {
+          added.splice(i, 1);
+        }
+      }
+    }
+
+    // Expiry alerts cannot stay/emit for products that already evolved to Out-of-Stock,
+    // and each (productId, batchId) evolves cleanly to its latest stage.
+    if (normalized.kind === "expiry_reminder" && normalized.productId) {
+      const targetPid = String(normalized.productId).trim();
+      const targetBatch = String(normalized.batchId || "").trim();
+      const alreadyOos = currentEvents.some(
+        (existing) =>
+          existing &&
+          String(existing.kind || "stock").trim().toLowerCase() === "stock" &&
+          String(existing.productId || "").trim() === targetPid &&
+          (existing.severity === "out_of_stock" || (existing.stock !== undefined && Number(existing.stock) <= 0)) &&
+          now - Number(existing.timestamp || existing.cursor || 0) < EVENT_RETENTION_MS
+      );
+      if (alreadyOos) {
+        duplicatesSkipped.push(normalized.canonicalKey);
+        continue;
+      }
+      for (let i = currentEvents.length - 1; i >= 0; i--) {
+        const existing = currentEvents[i];
+        if (!existing || String(existing.kind || "").trim().toLowerCase() !== "expiry_reminder") continue;
+        if (String(existing.productId || "").trim() !== targetPid) continue;
+        if (!targetBatch || !existing.batchId || String(existing.batchId).trim() === targetBatch) {
+          currentEvents.splice(i, 1);
+        }
+      }
+      for (let i = added.length - 1; i >= 0; i--) {
+        const existingAdded = added[i];
+        if (!existingAdded || String(existingAdded.kind || "").trim().toLowerCase() !== "expiry_reminder") continue;
+        if (String(existingAdded.productId || "").trim() !== targetPid) continue;
+        if (!targetBatch || !existingAdded.batchId || String(existingAdded.batchId).trim() === targetBatch) {
+          added.splice(i, 1);
         }
       }
     }
@@ -347,6 +431,7 @@ export function acknowledgeEventsInState(store, ackPayload = {}, now = Date.now(
 
   const kind = String(ackPayload.kind || "").trim().toLowerCase();
   const ts = Number(ackPayload.timestamp) > 0 ? Number(ackPayload.timestamp) : now;
+  const seenCursor = Math.floor(Math.max(0, Number(ackPayload.seenCursor || 0) || 0));
   const eventIds = Array.from(
     new Set(
       [
@@ -428,9 +513,10 @@ export function acknowledgeEventsInState(store, ackPayload = {}, now = Date.now(
     for (const k of [...eventIds, ...canonicalKeys]) {
       nextKeys[k.toLowerCase()] = Math.max(Number(nextKeys[k.toLowerCase()] || 0), ts);
     }
-    if (kind) {
+    if (kind && kind !== "seen_cursor") {
       nextLastTs[kind] = Math.max(Number(nextLastTs[kind] || 0), ts);
     }
+    const nextSeenCursor = Math.max(Number(prevEntry.seenCursor || 0), seenCursor);
 
     // Trim keys to latest 250 entries within retention window
     const cutoff = now - EVENT_RETENTION_MS;
@@ -444,6 +530,7 @@ export function acknowledgeEventsInState(store, ackPayload = {}, now = Date.now(
     nextAccountAcks[acctId] = {
       keys: cleanKeys,
       lastTsByKind: nextLastTs,
+      ...(nextSeenCursor > 0 ? { seenCursor: nextSeenCursor } : {}),
       updatedAt: now,
     };
   }
@@ -454,6 +541,7 @@ export function acknowledgeEventsInState(store, ackPayload = {}, now = Date.now(
     kind: kind || "stock",
     eventIds,
     canonicalKeys,
+    ...(seenCursor > 0 ? { seenCursor } : {}),
     timestamp: ts,
     deviceId: String(ackPayload.deviceId || "").trim(),
   };
@@ -497,6 +585,10 @@ export function isEventAcknowledgedForClient(ev, client = {}, accountAcks = null
     ].filter(Boolean);
 
     for (const bucket of acctBuckets) {
+      const evCursor = Number(ev.cursor || 0);
+      if (evCursor > 0 && Number(bucket.seenCursor || 0) >= evCursor) {
+        return true;
+      }
       const keys = bucket.keys || {};
       if (evId && Number(keys[evId] || 0) > 0) return true;
       if (evKey && Number(keys[evKey] || 0) > 0) return true;
@@ -520,6 +612,8 @@ export function pruneRestockedStockEvents(events, productsList = [], now = Date.
   const stockByName = new Map();
   const categoryById = new Map();
   const categoryByName = new Map();
+  const productById = new Map();
+  const productByName = new Map();
 
   for (const p of Array.isArray(productsList) ? productsList : []) {
     if (!p) continue;
@@ -529,13 +623,22 @@ export function pruneRestockedStockEvents(events, productsList = [], now = Date.
       const cleanId = String(p.id).trim();
       stockById.set(cleanId, stockVal);
       categoryById.set(cleanId, catVal);
+      productById.set(cleanId, p);
     }
     if (p.name) {
       const cleanName = String(p.name).trim().toLowerCase();
       stockByName.set(cleanName, stockVal);
       categoryByName.set(cleanName, catVal);
+      productByName.set(cleanName, p);
     }
   }
+
+  const hasOutOfStockAttention = Array.from(stockById.values()).some((s) => s <= 0);
+  const hasAnyLowAttention = Array.from(productById.values()).some((p) => {
+    const s = Math.max(0, Number(p?.stock ?? 0) || 0);
+    const isFrz = String(p?.category || "").trim().toLowerCase() === "frozen";
+    return s <= (isFrz ? 50 : 10);
+  });
 
   return (Array.isArray(events) ? events : []).filter((ev) => {
     if (!ev) return false;
@@ -543,25 +646,48 @@ export function pruneRestockedStockEvents(events, productsList = [], now = Date.
     if (!evTs || evTs <= cutoff) return false;
 
     const kind = String(ev.kind || "stock").trim().toLowerCase();
+    const pid = String(ev.productId || "").trim();
+    const pname = String(ev.productName || "").trim().toLowerCase();
+    let liveStock = pid && stockById.has(pid) ? stockById.get(pid) : undefined;
+    if (liveStock === undefined && pname && stockByName.has(pname)) {
+      liveStock = stockByName.get(pname);
+    }
+    let prodCat = pid && categoryById.has(pid) ? categoryById.get(pid) : undefined;
+    if (prodCat === undefined && pname && categoryByName.has(pname)) {
+      prodCat = categoryByName.get(pname);
+    }
+    const matchedProd = (pid && productById.get(pid)) || (pname && productByName.get(pname)) || null;
+    const isFrozen = prodCat === "frozen";
+    const lowThreshold = isFrozen ? 50 : 10;
+
     if (kind === "stock") {
-      const pid = String(ev.productId || "").trim();
-      const pname = String(ev.productName || "").trim().toLowerCase();
-      let liveStock = pid && stockById.has(pid) ? stockById.get(pid) : undefined;
-      if (liveStock === undefined && pname && stockByName.has(pname)) {
-        liveStock = stockByName.get(pname);
-      }
-      let prodCat = pid && categoryById.has(pid) ? categoryById.get(pid) : undefined;
-      if (prodCat === undefined && pname && categoryByName.has(pname)) {
-        prodCat = categoryByName.get(pname);
-      }
-      const isFrozen = prodCat === "frozen";
-      const lowThreshold = isFrozen ? 50 : 10;
       if (liveStock !== undefined) {
+        if (matchedProd?.deleted) return false;
         const sev = String(ev.severity || "").trim().toLowerCase();
+        // Evolve strictly: keep ONLY events matching the product's CURRENT live severity bracket
         if (sev === "out_of_stock" && liveStock > 0) return false;
-        if (sev === "critical_low" && liveStock > 3) return false;
-        if (sev === "low_stock" && liveStock > lowThreshold) return false;
-        if (!sev && liveStock > lowThreshold) return false;
+        if (sev === "critical_low" && (liveStock > 3 || liveStock <= 0)) return false;
+        if (sev === "low_stock" && (liveStock > lowThreshold || liveStock <= 3)) return false;
+        if (!sev && (liveStock > lowThreshold || liveStock <= 3)) return false;
+      }
+    } else if (kind === "expiry_reminder") {
+      if (matchedProd && matchedProd.deleted) return false;
+      if (liveStock !== undefined && liveStock <= 0) {
+        return false;
+      }
+      if (matchedProd && ev.batchId && Array.isArray(matchedProd.stockBatches)) {
+        const targetBatchId = String(ev.batchId).trim();
+        const batchEntry = matchedProd.stockBatches.find(
+          (b) => b && String(b.id || "").trim() === targetBatchId
+        );
+        if (!batchEntry || Math.max(0, Number(batchEntry.remainingQty ?? batchEntry.quantity ?? 0) || 0) <= 0) {
+          return false;
+        }
+      }
+    } else if (kind === "stock_reminder" && productById.size > 0) {
+      if (!hasAnyLowAttention) return false;
+      if (String(ev.severity || "").toLowerCase() === "high" && !hasOutOfStockAttention) {
+        return false;
       }
     }
     return true;
@@ -1362,6 +1488,8 @@ export function classifyStockDrop(prevStock, nextStock, category = "") {
   return null;
 }
 
+const PROCESSED_BILLS_KV_KEY = "pos:processed_bills_v1";
+
 async function handleAtomicCheckout(request, env) {
   const body = await request.json().catch(() => null);
   const items = Array.isArray(body?.items) ? body.items : [];
@@ -1369,8 +1497,30 @@ async function handleAtomicCheckout(request, env) {
 
   const sourceUid = String(body?.sourceUid || "").trim();
   const sourceDeviceId = String(body?.sourceDeviceId || "").trim();
-  const billId = String(body?.billId || `bill_${Date.now()}`).trim();
+  const rawBillId = String(body?.billId || "").trim();
+  const billId = rawBillId || `bill_${Date.now()}`;
   const now = Date.now();
+
+  let processedBills = {};
+  if (rawBillId && env?.BUZZ_EVENTS_KV) {
+    try {
+      const savedBills = await env.BUZZ_EVENTS_KV.get(PROCESSED_BILLS_KV_KEY, "json");
+      if (savedBills && typeof savedBills === "object") {
+        processedBills = savedBills;
+        const prevEntry = processedBills[rawBillId];
+        if (prevEntry && now - Number(prevEntry.ts || 0) < 15 * 60 * 1000) {
+          return jsonResponse({
+            ok: true,
+            billId,
+            deduplicated: true,
+            deductions: Array.isArray(prevEntry.deductions) ? prevEntry.deductions : [],
+            alertsPublished: 0,
+            latestCursor: Number(prevEntry.latestCursor || 0),
+          });
+        }
+      }
+    } catch {}
+  }
 
   let stockMap = {};
   if (env?.BUZZ_EVENTS_KV) {
@@ -1391,8 +1541,9 @@ async function handleAtomicCheckout(request, env) {
     if (!productId || qty <= 0) continue;
 
     const reportedPrev = item?.prevStock !== undefined ? Number(item.prevStock) : undefined;
+    const reportedNext = item?.nextStock !== undefined ? Number(item.nextStock) : undefined;
     const cachedEntry = stockMap[productId];
-    // If another phone billed this same product within the last 10 seconds, use the lower authoritative count
+    // If another phone billed this same product within the last 15 seconds, use the lower authoritative count
     const useCached =
       cachedEntry &&
       now - Number(cachedEntry.updatedAt || 0) < 15000 &&
@@ -1401,7 +1552,11 @@ async function handleAtomicCheckout(request, env) {
     const prevStock = useCached
       ? Math.max(0, Number(cachedEntry.stock) || 0)
       : Math.max(0, Number(reportedPrev ?? cachedEntry?.stock ?? qty));
-    const nextStock = Math.max(0, prevStock - qty);
+    // When no concurrent checkout ran and client provided the committed post-transaction nextStock, align with Firestore!
+    const nextStock =
+      !useCached && reportedNext !== undefined && Number.isFinite(reportedNext)
+        ? Math.max(0, Math.floor(reportedNext))
+        : Math.max(0, prevStock - qty);
 
     stockMap[productId] = { stock: nextStock, name: productName, category: category || cachedEntry?.category || "", updatedAt: now };
     results.push({ productId, productName, prevStock, nextStock, deducted: qty });
@@ -1443,9 +1598,40 @@ async function handleAtomicCheckout(request, env) {
     await env.BUZZ_EVENTS_KV.put(STOCK_STATE_KV_KEY, JSON.stringify(stockMap));
   }
 
+  // Always evolve/prune stale lower-severity stock or expiry alerts for items whose stock dropped in checkout
+  if (results.length > 0) {
+    try {
+      const evolvedProducts = results.map((r) => ({
+        id: r.productId,
+        name: r.productName,
+        stock: r.nextStock,
+        category: stockMap[r.productId]?.category || "",
+      }));
+      const stub = getNotificationHubStub(env);
+      if (stub) {
+        await stub.fetch("https://hub.internal/prune-stock", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ products: evolvedProducts }),
+        });
+      }
+    } catch {}
+  }
+
   let published = { added: [], latestCursor: 0 };
   if (alertEvents.length > 0) {
     published = await appendEventsToHub(env, alertEvents);
+  }
+
+  if (rawBillId && env?.BUZZ_EVENTS_KV) {
+    try {
+      const billEntries = Object.entries(processedBills)
+        .filter(([, v]) => v && now - Number(v.ts || 0) < 15 * 60 * 1000)
+        .slice(-199);
+      const nextBillsMap = Object.fromEntries(billEntries);
+      nextBillsMap[rawBillId] = { ts: now, deductions: results, latestCursor: published.latestCursor };
+      await env.BUZZ_EVENTS_KV.put(PROCESSED_BILLS_KV_KEY, JSON.stringify(nextBillsMap));
+    } catch {}
   }
 
   return jsonResponse({
@@ -1901,6 +2087,9 @@ export function collectBatchExpiryEvents(products, now = Date.now(), businessDat
   const todayIstStart = getIstDayStartMs(now);
   for (const prod of products) {
     if (!prod || !prod.id || prod.deleted) continue;
+    const hasExplicitStock = prod.stock !== undefined && prod.stock !== null;
+    const liveStock = hasExplicitStock ? Math.max(0, Math.floor(Number(prod.stock) || 0)) : Infinity;
+    if (hasExplicitStock && liveStock <= 0) continue;
     const batches = Array.isArray(prod.stockBatches) ? prod.stockBatches : [];
     if (batches.length === 0) continue;
     const prodName = String(prod.name || "Product").trim() || "Product";
@@ -1908,7 +2097,8 @@ export function collectBatchExpiryEvents(products, now = Date.now(), businessDat
     for (let i = 0; i < batches.length; i++) {
       const b = batches[i];
       if (!b || typeof b !== "object") continue;
-      const rem = Math.max(0, Math.floor(Number(b.remainingQty ?? b.quantity ?? 0) || 0));
+      const rawRem = Math.max(0, Math.floor(Number(b.remainingQty ?? b.quantity ?? 0) || 0));
+      const rem = hasExplicitStock ? Math.min(rawRem, liveStock) : rawRem;
       const exp = Number(b.expiresAt || 0);
       if (rem <= 0 || exp <= 0) continue;
       const expIstStart = getIstDayStartMs(exp);
@@ -2000,6 +2190,7 @@ async function handleStoreSync(request, env) {
           stockState[String(p.id)] = {
             stock: Math.max(0, Number(p.stock ?? 0) || 0),
             name: String(p.name || ""),
+            category: String(p.category || ""),
             updatedAt: now,
           };
         }
@@ -2034,7 +2225,7 @@ async function handleStoreSync(request, env) {
   }
 
   if (syncedProducts.length > 0) {
-    // Prune any buffered out-of-stock / low-stock events for products that have since been restocked
+    // Prune any buffered out-of-stock / low-stock / superseded expiry events for products that restocked or ran out
     try {
       const stub = getNotificationHubStub(env);
       if (stub) {
@@ -2054,18 +2245,14 @@ async function handleStoreSync(request, env) {
         }
       }
     } catch {}
-
-    const expiryEvents = collectBatchExpiryEvents(syncedProducts, now, businessDate);
-    if (expiryEvents.length > 0) {
-      const res = await appendEventsToHub(env, expiryEvents);
-      expiryPublished = res.added.length;
-    }
   }
 
+  // Note: Expiry and daily reminders are emitted strictly by the scheduled server cron (`30 3 * * *`)
+  // and never emitted just because someone opened the app and synced snapshots.
   return jsonResponse({
     ok: true,
     productsSynced: syncedProducts.length,
-    expiryAlertsPublished: expiryPublished,
+    expiryAlertsPublished: 0,
     updatedAt: now,
   });
 }

@@ -29,4 +29,41 @@ public class BuzzNotificationWorkerTest {
             assertEquals(id, BuzzNotificationWorker.deterministicId(key));
         }
     }
+
+    @Test
+    public void evolvingSlotKeysReuseSameIdPerProductAndBatch() {
+        String lowSlot = BuzzNotificationWorker.slotKeyForEvent(
+            "stock",
+            "prod_luchi",
+            "",
+            "stock_canonical_low_stock_prod_luchi_40",
+            "s1"
+        );
+        String oosSlot = BuzzNotificationWorker.slotKeyForEvent(
+            "stock",
+            "prod_luchi",
+            "",
+            "stock_canonical_out_of_stock_prod_luchi_0",
+            "s2"
+        );
+        assertEquals(lowSlot, oosSlot);
+        assertEquals("slot_stock_prod_luchi", lowSlot);
+
+        String expSoonSlot = BuzzNotificationWorker.slotKeyForEvent(
+            "expiry_reminder",
+            "prod_luchi",
+            "batch_1",
+            "expiry_prod_luchi_batch_1_d2_2026-12-06",
+            "e1"
+        );
+        String expTodaySlot = BuzzNotificationWorker.slotKeyForEvent(
+            "expiry_reminder",
+            "prod_luchi",
+            "batch_1",
+            "expiry_prod_luchi_batch_1_today_2026-12-08",
+            "e2"
+        );
+        assertEquals(expSoonSlot, expTodaySlot);
+        assertEquals("slot_expiry_prod_luchi_batch_1", expTodaySlot);
+    }
 }

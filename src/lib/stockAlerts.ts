@@ -1,5 +1,11 @@
 import { auth } from './firebase';
-import { getDeviceId, buildCanonicalStockKey, showLocalNotification } from './utils';
+import {
+  getDeviceId,
+  buildCanonicalStockKey,
+  showLocalNotification,
+  buildNotificationSlotKey,
+  cancelNativeNotificationsForProduct,
+} from './utils';
 import { publishCloudflareEvents } from './cloudflareEvents';
 
 export type StockAlertSeverity = 'out_of_stock' | 'critical_low' | 'low_stock';
@@ -165,12 +171,15 @@ export async function publishStockTransitionAlerts(
   const now = Date.now();
   const currentUid = auth.currentUser?.uid || '';
   const deviceId = getDeviceId();
-  const entries: StockAlertFeedEntry[] = [];
+  const entriesByProduct = new Map<string, StockAlertFeedEntry>();
 
   for (const t of transitions) {
     if (!t?.productId) continue;
     const prevStock = Math.max(0, Number(t.prevStock) || 0);
     const nextStock = Math.max(0, Number(t.nextStock) || 0);
+    if (nextStock <= 0) {
+      cancelNativeNotificationsForProduct(String(t.productId), 'expiry');
+    }
     const type = classifyStockTransition(prevStock, nextStock, t.category);
     if (!type) continue;
 
@@ -181,7 +190,7 @@ export async function publishStockTransitionAlerts(
 
     const productName = String(t.productName || 'Product').trim() || 'Product';
     const eventId = `stock_${type}_${t.productId}_${nextStock}_${now}`;
-    entries.push({
+    entriesByProduct.set(String(t.productId), {
       id: eventId,
       productId: String(t.productId),
       productName,
@@ -194,6 +203,7 @@ export async function publishStockTransitionAlerts(
     });
   }
 
+  const entries = Array.from(entriesByProduct.values());
   if (entries.length === 0) return;
 
   const published = await publishCloudflareEvents(
@@ -218,12 +228,18 @@ export async function publishStockTransitionAlerts(
     })
   );
 
-  // If offline or edge hub temporarily unreachable, still show the alert locally right away
+  // If offline or edge hub temporarily unreachable, still notify locally using evolving product slot
   if (!published) {
     for (const entry of entries) {
       const { title, body } = formatStockAlertNotification(entry);
       const canonicalKey = buildCanonicalStockKey(entry.type, entry.productId, entry.stock);
-      showLocalNotification(title, body, '/pwa-192x192.png', canonicalKey).catch(() => {});
+      showLocalNotification(title, body, '/pwa-192x192.png', canonicalKey, {
+        slotKey: buildNotificationSlotKey({
+          kind: 'stock',
+          productId: entry.productId,
+          canonicalKey,
+        }),
+      }).catch(() => {});
     }
   }
 }

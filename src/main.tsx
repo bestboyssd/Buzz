@@ -1,12 +1,13 @@
 import {StrictMode} from 'react';
 import {createRoot} from 'react-dom/client';
+import { Capacitor } from '@capacitor/core';
 import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
 import { initializeNativeApp } from './lib/capacitor';
 
-// Register Workbox Service Worker in production; in dev mode, unregister any stale dev service workers so Vite pre-bundled chunks are never mixed across restarts
-if (import.meta.env.PROD) {
+// Register Workbox Service Worker in Web/PWA production only; never register Web SW inside native Capacitor Android APKs
+if (import.meta.env.PROD && !Capacitor.isNativePlatform()) {
   registerSW({
     immediate: true,
     onRegisteredSW(swUrl, registration) {

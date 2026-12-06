@@ -6,6 +6,8 @@ import {
   wasNativeAlertHandled,
   getSharedNativeEventCursor,
   setSharedNativeEventCursor,
+  buildNotificationSlotKey,
+  cancelNativeNotificationsForProduct,
   type NativeAlertKind,
 } from "./utils";
 
@@ -38,6 +40,7 @@ export interface CloudflareStoreEventInput {
   sourceDeviceId?: string;
   productId?: string;
   productName?: string;
+  batchId?: string;
   stock?: number;
   timestamp?: number;
 }
@@ -291,11 +294,14 @@ export async function acknowledgeCloudflareEvent(payload: {
   eventIds?: string[];
   canonicalKey?: string;
   canonicalKeys?: string[];
+  seenCursor?: number;
   timestamp?: number;
 }): Promise<boolean> {
   const uid = String(payload.uid || "").trim();
   const email = normalizeAccountEmail(payload.email);
   if (!uid && !email) return false;
+
+  const seenCursor = Math.floor(Math.max(0, Number(payload.seenCursor || 0) || 0));
 
   const eventIds = Array.from(
     new Set(
@@ -319,13 +325,15 @@ export async function acknowledgeCloudflareEvent(payload: {
   );
   const ts = Number(payload.timestamp) > 0 ? Number(payload.timestamp) : Date.now();
 
-  recordLocalAccountAlertAck({
-    uid,
-    email,
-    kind: payload.kind,
-    keys: [...eventIds, ...canonicalKeys],
-    timestamp: ts,
-  });
+  if (String(payload.kind || "").trim().toLowerCase() !== "seen_cursor" || eventIds.length > 0 || canonicalKeys.length > 0) {
+    recordLocalAccountAlertAck({
+      uid,
+      email,
+      kind: payload.kind,
+      keys: [...eventIds, ...canonicalKeys],
+      timestamp: ts,
+    });
+  }
 
   try {
     const controller = new AbortController();
@@ -339,6 +347,7 @@ export async function acknowledgeCloudflareEvent(payload: {
         kind: String(payload.kind || "stock").trim().toLowerCase(),
         eventIds,
         canonicalKeys,
+        ...(seenCursor > 0 ? { seenCursor } : {}),
         timestamp: ts,
         deviceId: getDeviceId(),
       }),
@@ -435,12 +444,115 @@ function loadPendingQueue(): CloudflareStoreEventInput[] {
   }
 }
 
+const LAST_REPORTED_SEEN_CURSOR = new Map<string, number>();
+
+function syncForegroundSeenCursorToEdge(
+  uid: string,
+  email: string | undefined,
+  cursor: number
+): void {
+  const safeCursor = Math.floor(Number(cursor) || 0);
+  if (!uid || safeCursor <= 0) return;
+  if (typeof document === "undefined" || document.visibilityState !== "visible") return;
+  const prev = LAST_REPORTED_SEEN_CURSOR.get(uid) || 0;
+  if (safeCursor <= prev) return;
+  LAST_REPORTED_SEEN_CURSOR.set(uid, safeCursor);
+  acknowledgeCloudflareEvent({
+    uid,
+    email,
+    kind: "seen_cursor",
+    seenCursor: safeCursor,
+    timestamp: Date.now(),
+  }).catch(() => {});
+}
+
+export function evolveEventBatch<T extends CloudflareStoreEventInput>(events: T[]): T[] {
+  if (!Array.isArray(events) || events.length === 0) return [];
+  const latestStockIdxByProduct = new Map<string, number>();
+  const latestExpiryIdxByBatch = new Map<string, number>();
+  const outOfStockProductKeys = new Set<string>();
+  let latestBroadcastIdx = -1;
+
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i];
+    if (!ev) continue;
+    const kind = String(ev.kind || "stock").trim().toLowerCase();
+    const pid = String(ev.productId || ev.productName || "").trim().toLowerCase();
+
+    if (kind === "stock" && pid) {
+      const prevIdx = latestStockIdxByProduct.get(pid);
+      if (prevIdx === undefined) {
+        latestStockIdxByProduct.set(pid, i);
+      } else {
+        const prevEv = events[prevIdx];
+        const prevTs = Number((prevEv as any).cursor || prevEv.timestamp || 0);
+        const curTs = Number((ev as any).cursor || ev.timestamp || 0);
+        if (curTs >= prevTs) {
+          latestStockIdxByProduct.set(pid, i);
+        }
+      }
+      const winEv = events[latestStockIdxByProduct.get(pid)!];
+      const isOos =
+        String(winEv.severity || "").toLowerCase() === "out_of_stock" ||
+        (winEv.stock !== undefined && Number(winEv.stock) <= 0);
+      if (isOos) {
+        outOfStockProductKeys.add(pid);
+      } else {
+        outOfStockProductKeys.delete(pid);
+      }
+    } else if (kind === "expiry_reminder" && pid) {
+      const bKey = `${pid}::${String(ev.batchId || "").trim().toLowerCase()}`;
+      const prevIdx = latestExpiryIdxByBatch.get(bKey);
+      if (prevIdx === undefined) {
+        latestExpiryIdxByBatch.set(bKey, i);
+      } else {
+        const prevEv = events[prevIdx];
+        const prevTs = Number((prevEv as any).cursor || prevEv.timestamp || 0);
+        const curTs = Number((ev as any).cursor || ev.timestamp || 0);
+        if (curTs >= prevTs) {
+          latestExpiryIdxByBatch.set(bKey, i);
+        }
+      }
+    } else if (kind === "broadcast") {
+      if (latestBroadcastIdx === -1) {
+        latestBroadcastIdx = i;
+      } else {
+        const prevB = events[latestBroadcastIdx];
+        const prevTs = Number((prevB as any).cursor || prevB.timestamp || 0);
+        const curTs = Number((ev as any).cursor || ev.timestamp || 0);
+        if (curTs >= prevTs) {
+          latestBroadcastIdx = i;
+        }
+      }
+    }
+  }
+
+  return events.filter((ev, idx) => {
+    if (!ev) return false;
+    const kind = String(ev.kind || "stock").trim().toLowerCase();
+    const pid = String(ev.productId || ev.productName || "").trim().toLowerCase();
+    if (kind === "stock" && pid) {
+      return latestStockIdxByProduct.get(pid) === idx;
+    }
+    if (kind === "expiry_reminder" && pid) {
+      if (outOfStockProductKeys.has(pid)) return false;
+      const bKey = `${pid}::${String(ev.batchId || "").trim().toLowerCase()}`;
+      return latestExpiryIdxByBatch.get(bKey) === idx;
+    }
+    if (kind === "broadcast") {
+      return latestBroadcastIdx === idx;
+    }
+    return true;
+  });
+}
+
 function savePendingQueue(list: CloudflareStoreEventInput[]): void {
   try {
-    if (list.length === 0) {
+    const evolved = evolveEventBatch(list);
+    if (evolved.length === 0) {
       localStorage.removeItem(PENDING_PUBLISH_KEY);
     } else {
-      localStorage.setItem(PENDING_PUBLISH_KEY, JSON.stringify(list.slice(-40)));
+      localStorage.setItem(PENDING_PUBLISH_KEY, JSON.stringify(evolved.slice(-40)));
     }
   } catch {}
 }
@@ -523,7 +635,12 @@ export function getUnifiedEventCursor(uid: string): { cursor: number; isFirstSee
   };
 }
 
-function syncCursorToServiceWorker(cursor: number, canonicalKey?: string): void {
+function syncCursorToServiceWorker(
+  cursor: number,
+  canonicalKey?: string,
+  handledKeys?: string[],
+  wsActiveAt?: number
+): void {
   try {
     if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
     navigator.serviceWorker
@@ -534,6 +651,24 @@ function syncCursorToServiceWorker(cursor: number, canonicalKey?: string): void 
           type: "SYNC_EVENT_CURSOR",
           cursor,
           canonicalKey: canonicalKey || "",
+          ...(Array.isArray(handledKeys) && handledKeys.length > 0 ? { handledKeys } : {}),
+          ...(typeof wsActiveAt === "number" ? { wsActiveAt } : {}),
+        });
+      })
+      .catch(() => {});
+  } catch {}
+}
+
+function syncWebSocketHeartbeatToServiceWorker(activeAt: number): void {
+  try {
+    if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
+    navigator.serviceWorker
+      .getRegistration()
+      .then((reg) => {
+        const sw = reg?.active || reg?.waiting || navigator.serviceWorker.controller;
+        sw?.postMessage({
+          type: "WS_ACTIVE_HEARTBEAT",
+          ts: activeAt,
         });
       })
       .catch(() => {});
@@ -543,7 +678,8 @@ function syncCursorToServiceWorker(cursor: number, canonicalKey?: string): void 
 export function advanceUnifiedEventCursor(
   uid: string,
   nextCursor: number,
-  canonicalKey?: string
+  canonicalKey?: string,
+  handledKeys?: string[]
 ): void {
   const safeCursor = Math.floor(Number(nextCursor) || 0);
   if (safeCursor <= 0 || !uid) return;
@@ -552,7 +688,7 @@ export function advanceUnifiedEventCursor(
     const merged = Math.max(prevLocal, safeCursor);
     localStorage.setItem(getCursorStorageKey(uid), String(merged));
     setSharedNativeEventCursor(merged);
-    syncCursorToServiceWorker(merged, canonicalKey);
+    syncCursorToServiceWorker(merged, canonicalKey, handledKeys);
   } catch {}
 }
 
@@ -563,10 +699,11 @@ export function advanceUnifiedEventCursor(
 export async function publishCloudflareEvents(
   events: CloudflareStoreEventInput[]
 ): Promise<boolean> {
-  if (!Array.isArray(events) || events.length === 0) return true;
+  const evolvedInputs = evolveEventBatch(Array.isArray(events) ? events : []);
+  if (evolvedInputs.length === 0) return true;
 
   const deviceId = getDeviceId();
-  const stamped = events.map((ev) => ({
+  const stamped = evolvedInputs.map((ev) => ({
     ...ev,
     sourceDeviceId: ev.sourceDeviceId || deviceId,
     timestamp: ev.timestamp || Date.now(),
@@ -599,7 +736,7 @@ export async function publishCloudflareEvent(
 }
 
 export async function flushPendingCloudflareEvents(): Promise<void> {
-  const pending = loadPendingQueue();
+  const pending = evolveEventBatch(loadPendingQueue());
   if (pending.length === 0) return;
   try {
     const controller = new AbortController();
@@ -624,7 +761,7 @@ export async function flushPendingCloudflareEvents(): Promise<void> {
  */
 export async function publishAtomicCheckoutToEdge(payload: {
   billId: string;
-  items: Array<{ productId: string; productName: string; quantity: number; prevStock?: number; category?: string }>;
+  items: Array<{ productId: string; productName: string; quantity: number; prevStock?: number; nextStock?: number; category?: string }>;
   sourceUid?: string;
 }): Promise<boolean> {
   if (!payload?.items?.length) return true;
@@ -1023,7 +1160,7 @@ export function shouldDisplayInAppBroadcast(
  */
 export function isStaleOrRestockedStockEvent(
   ev: Partial<CloudflareStoreEvent> | null | undefined,
-  explicitProducts?: Array<{ id?: string; name?: string; stock?: number; category?: string }>,
+  explicitProducts?: Array<{ id?: string; name?: string; stock?: number; category?: string; stockBatches?: any[] }>,
   now: number = Date.now()
 ): boolean {
   if (!ev) return true;
@@ -1033,7 +1170,7 @@ export function isStaleOrRestockedStockEvent(
   }
 
   const kind = String(ev.kind || "stock").trim().toLowerCase();
-  if (kind === "stock") {
+  if (kind === "stock" || kind === "expiry_reminder") {
     let productsList = explicitProducts;
     if (!Array.isArray(productsList)) {
       try {
@@ -1056,6 +1193,18 @@ export function isStaleOrRestockedStockEvent(
       });
       if (matched) {
         const liveStock = Math.max(0, Number(matched.stock ?? 0) || 0);
+        if (kind === "expiry_reminder") {
+          if (liveStock <= 0) return true;
+          if (ev.batchId && Array.isArray(matched.stockBatches)) {
+            const targetBatch = String(ev.batchId).trim();
+            const batch = matched.stockBatches.find((b: any) => b && String(b.id || "").trim() === targetBatch);
+            if (!batch || Math.max(0, Number(batch.remainingQty ?? batch.quantity ?? 0) || 0) <= 0) {
+              return true;
+            }
+          }
+          return false;
+        }
+
         const isFrozen = String(matched.category || "").trim().toLowerCase() === "frozen";
         const lowThreshold = isFrozen ? 50 : 10;
         const sev = String(ev.severity || "").trim().toLowerCase();
@@ -1063,13 +1212,14 @@ export function isStaleOrRestockedStockEvent(
         if ((sev === "out_of_stock" || bodyLower.includes("out of stock")) && liveStock > 0) {
           return true;
         }
-        if (sev === "critical_low" && liveStock > 3) {
+        // Lower-severity stock alerts evolve out once live stock moves either UP above threshold OR DOWN to critical/zero
+        if (sev === "critical_low" && (liveStock > 3 || liveStock <= 0)) {
           return true;
         }
-        if (sev === "low_stock" && liveStock > lowThreshold) {
+        if (sev === "low_stock" && (liveStock > lowThreshold || liveStock <= 3)) {
           return true;
         }
-        if (!sev && liveStock > lowThreshold) {
+        if (!sev && (liveStock > lowThreshold || liveStock <= 3)) {
           return true;
         }
       }
@@ -1087,7 +1237,7 @@ function handleIncomingCloudflareEvent(
   const canonicalKey = String(ev.canonicalKey || ev.id).trim();
   const cursor = Number(ev.cursor || 0);
   if (cursor > 0) {
-    advanceUnifiedEventCursor(uid, cursor, canonicalKey);
+    advanceUnifiedEventCursor(uid, cursor, canonicalKey, [ev.id, canonicalKey]);
   }
 
   const now = Date.now();
@@ -1174,13 +1324,29 @@ function handleIncomingCloudflareEvent(
     } catch {}
   }
 
+  if (nativeKind === "stock" && ev.productId && (ev.severity === "out_of_stock" || (ev.stock !== undefined && Number(ev.stock) <= 0))) {
+    cancelNativeNotificationsForProduct(ev.productId, "expiry");
+  }
+
+  const slotKey = buildNotificationSlotKey({
+    kind: ev.kind,
+    productId: ev.productId,
+    batchId: ev.batchId,
+    canonicalKey,
+    fallbackKey: ev.id,
+  });
+
+  if (cursor > 0) {
+    syncForegroundSeenCursorToEdge(uid, clientRole?.email, cursor);
+  }
+
   const hasDedicatedModal = nativeKind === "broadcast" || nativeKind === "security";
   showLocalNotification(
     ev.title || "Buzz POS Alert",
     ev.body || "",
     "/pwa-192x192.png",
     canonicalKey,
-    { suppressInAppBanner: hasDedicatedModal }
+    { suppressInAppBanner: hasDedicatedModal, slotKey }
   ).catch(() => {});
 }
 
@@ -1259,37 +1425,13 @@ export async function pullCloudflareEvents(
       }
 
       const rawEvents: CloudflareStoreEvent[] = Array.isArray(data.events) ? data.events : [];
-      // Deduplicate batch: keep only the latest stock event per productId and only the latest broadcast
-      const latestStockByProduct = new Map<string, CloudflareStoreEvent>();
-      let latestBroadcast: CloudflareStoreEvent | null = null;
-      const otherEvents: CloudflareStoreEvent[] = [];
+      const dedupedEvents: CloudflareStoreEvent[] = evolveEventBatch(
+        rawEvents.filter((ev) => Boolean(ev && ev.id))
+      ).sort((a, b) => Number(a.cursor || a.timestamp || 0) - Number(b.cursor || b.timestamp || 0));
 
-      for (const ev of rawEvents) {
-        if (!ev || !ev.id) continue;
-        const kind = String(ev.kind || "stock").trim().toLowerCase();
-        if (kind === "stock") {
-          const pKey = String(ev.productId || ev.productName || ev.id).trim().toLowerCase();
-          const prev = latestStockByProduct.get(pKey);
-          if (!prev || Number(ev.cursor || ev.timestamp || 0) >= Number(prev.cursor || prev.timestamp || 0)) {
-            latestStockByProduct.set(pKey, ev);
-          }
-        } else if (kind === "broadcast") {
-          if (
-            !latestBroadcast ||
-            Number(ev.cursor || ev.timestamp || 0) >= Number(latestBroadcast.cursor || latestBroadcast.timestamp || 0)
-          ) {
-            latestBroadcast = ev;
-          }
-        } else {
-          otherEvents.push(ev);
-        }
+      if (dedupedEvents.length > 0 && latestCursor > 0) {
+        syncForegroundSeenCursorToEdge(uid, options?.email, latestCursor);
       }
-
-      const dedupedEvents: CloudflareStoreEvent[] = [
-        ...Array.from(latestStockByProduct.values()),
-        ...(latestBroadcast ? [latestBroadcast] : []),
-        ...otherEvents,
-      ].sort((a, b) => Number(a.cursor || a.timestamp || 0) - Number(b.cursor || b.timestamp || 0));
 
       const clientRole = {
         isAdmin: Boolean(isAdmin || options?.isRealAdmin),
@@ -1400,6 +1542,7 @@ export function startCloudflareEventStream(
         wsConnected = true;
         backoffMs = 2000;
         consecutiveWsFailures = 0;
+        syncWebSocketHeartbeatToServiceWorker(Date.now());
         flushPendingCloudflareEvents().catch(() => {});
 
         if (pingTimer) clearInterval(pingTimer);
@@ -1410,6 +1553,7 @@ export function startCloudflareEventStream(
         pingTimer = setInterval(() => {
           if (socket.readyState === WebSocket.OPEN) {
             try {
+              syncWebSocketHeartbeatToServiceWorker(Date.now());
               if (pongTimeoutTimer) clearTimeout(pongTimeoutTimer);
               pongTimeoutTimer = setTimeout(() => {
                 // Half-open dead socket detected (no pong within 6s): close & pull immediately
@@ -1436,6 +1580,7 @@ export function startCloudflareEventStream(
         try {
           const data = JSON.parse(String(msgEvent.data || "{}"));
           if (data?.type === "pong") {
+            syncWebSocketHeartbeatToServiceWorker(Date.now());
             return;
           }
           if (data?.type === "connected") {
@@ -1453,17 +1598,23 @@ export function startCloudflareEventStream(
             const isSameAccount =
               (ackUid && ackUid === uid) || (ackEmail && currentEmail && ackEmail === currentEmail);
             if (isSameAccount) {
+              const seenCursor = Number(ack.seenCursor || 0);
+              if (seenCursor > 0) {
+                advanceUnifiedEventCursor(uid, seenCursor);
+              }
               const keys = [
                 ...(Array.isArray(ack.eventIds) ? ack.eventIds : []),
                 ...(Array.isArray(ack.canonicalKeys) ? ack.canonicalKeys : []),
               ];
-              recordLocalAccountAlertAck({
-                uid,
-                email: currentEmail,
-                kind: String(ack.kind || "stock"),
-                keys,
-                timestamp: Number(ack.timestamp) || Date.now(),
-              });
+              if (String(ack.kind || "").trim().toLowerCase() !== "seen_cursor" || keys.length > 0) {
+                recordLocalAccountAlertAck({
+                  uid,
+                  email: currentEmail,
+                  kind: String(ack.kind || "stock"),
+                  keys,
+                  timestamp: Number(ack.timestamp) || Date.now(),
+                });
+              }
               if (typeof window !== "undefined") {
                 window.dispatchEvent(
                   new CustomEvent("buzzAccountAlertAcknowledged", { detail: ack })
@@ -1493,6 +1644,7 @@ export function startCloudflareEventStream(
           ws = null;
         }
         wsConnected = false;
+        syncWebSocketHeartbeatToServiceWorker(0);
         if (pingTimer) {
           clearInterval(pingTimer);
           pingTimer = null;
