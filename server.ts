@@ -3734,6 +3734,60 @@ export function getInstantGreetingReply(
   return null;
 }
 
+const CLOUDFLARE_EDGE_AI_URL =
+  process.env.CLOUDFLARE_EDGE_AI_URL || "https://buzz-ai.dassusuman2009.workers.dev";
+
+async function callCloudflareEdgeAiChat(
+  prompt: string,
+  snapshot: StoreSnapshot,
+  conversationHistory: any[] = [],
+  attachments: any[] = []
+): Promise<{ text: string; modelUsed: string }> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 16000);
+  try {
+    const res = await fetch(`${CLOUDFLARE_EDGE_AI_URL}/api/gemini/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        prompt,
+        conversationHistory,
+        attachments,
+        storeContext: {
+          products: snapshot.products,
+          recentBills: snapshot.recentBills,
+          otherCosts: snapshot.expenses,
+          accounts: snapshot.accounts,
+          activityLogs: snapshot.activityLogs,
+          totalRevenueToday: snapshot.todayRevenue,
+          billsCountToday: snapshot.todayBillsCount,
+          currentUser: snapshot.currentUser,
+        },
+      }),
+    });
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => "");
+      throw new Error(`Cloudflare Edge AI HTTP ${res.status}: ${errBody.slice(0, 140)}`);
+    }
+    const data: any = await res.json();
+    const reply = String(data?.reply || data?.text || "").trim();
+    if (!reply) {
+      throw new Error(String(data?.error || "Empty response from Cloudflare Edge AI."));
+    }
+    const rawWithAction =
+      data?.action && typeof data.action === "object"
+        ? `${reply}\n\`\`\`action\n${JSON.stringify(data.action)}\n\`\`\``
+        : reply;
+    return {
+      text: rawWithAction,
+      modelUsed: String(data?.model || data?.modelUsed || "gemini-3.5-flash-lite"),
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 // Execute AI Chat with Automatic Multi-Model Hedged Failover (100% Live AI — No Canned/Dummy Replies)
 export async function executeAiQuery(
   prompt: string,
@@ -3744,7 +3798,7 @@ export async function executeAiQuery(
   const hasDirectAttachments = Array.isArray(attachments) && attachments.length > 0;
 
   if (!getServerGeminiKey()) {
-    throw new Error("No GEMINI_API_KEY configured.");
+    return await callCloudflareEdgeAiChat(prompt, snapshot, conversationHistory, attachments);
   }
 
   const promptReferencesHistoryMedia =
@@ -3893,7 +3947,7 @@ export async function executeAiQuery(
       const formatted = formatGeminiServerError(err);
       lastModelError = formatted.message;
       if (formatted.isFatalKeyError) {
-        throw new Error(formatted.message);
+        break;
       }
       const errMsg = formatted.message;
       const isQuotaOrNotFound =
@@ -3906,6 +3960,10 @@ export async function executeAiQuery(
       console.warn(`Model ${model} attempt ${i + 1} failed. Error: ${errMsg.slice(0, 100)}`);
     }
   }
+
+  try {
+    return await callCloudflareEdgeAiChat(prompt, snapshot, conversationHistory, attachments);
+  } catch {}
 
   throw new Error(
     lastModelError
@@ -4780,16 +4838,39 @@ function pcmToWavBase64(pcmBase64: string, sampleRate: number = 24000): string {
   return Buffer.concat([header, pcmBuffer]).toString("base64");
 }
 
+async function callCloudflareEdgeAiTts(
+  cleanSpeech: string
+): Promise<{ audioBase64: string; mimeType: string } | null> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 14000);
+  try {
+    const res = await fetch(`${CLOUDFLARE_EDGE_AI_URL}/api/gemini/tts`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({ text: cleanSpeech }),
+    });
+    if (!res.ok) return null;
+    const data: any = await res.json();
+    if (typeof data?.audioBase64 === "string" && data.audioBase64.trim()) {
+      return {
+        audioBase64: data.audioBase64.trim(),
+        mimeType: String(data.mimeType || "audio/wav"),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 app.post("/api/gemini/tts", async (req, res) => {
   try {
     const { text } = req.body;
     if (!text || typeof text !== "string") {
       res.status(400).json({ error: "Missing or invalid 'text' in request body." });
-      return;
-    }
-
-    if (!getServerGeminiKey()) {
-      res.status(503).json({ error: "No GEMINI_API_KEY configured." });
       return;
     }
 
@@ -4808,61 +4889,68 @@ app.post("/api/gemini/tts", async (req, res) => {
       return;
     }
 
-    // Request natural neural audio from single consistent Gemini TTS model ("Kore" voice via v1beta)
-    // Pass ONLY clean speech text in parts[0].text and voice style in speechMetadata so instructions are never spoken aloud
-    let audioPart: any = null;
-    try {
-      const ttsResponse = await Promise.race([
-        getTtsAiClient().models.generateContent({
-          model: "gemini-3.8-flash-lite-tts",
-          contents: [
-            {
-              role: "user",
-              parts: [
-                {
-                  text: cleanSpeech,
-                  speechMetadata: {
-                    style: "Warm, clear, natural retail assistant speaking smoothly",
+    let payload: { audioBase64: string; mimeType: string } | null = null;
+
+    if (getServerGeminiKey()) {
+      let audioPart: any = null;
+      try {
+        const ttsResponse = await Promise.race([
+          getTtsAiClient().models.generateContent({
+            model: "gemini-3.8-flash-lite-tts",
+            contents: [
+              {
+                role: "user",
+                parts: [
+                  {
+                    text: cleanSpeech,
+                    speechMetadata: {
+                      style: "Warm, clear, natural retail assistant speaking smoothly",
+                    },
+                  } as any,
+                ],
+              },
+            ],
+            config: {
+              responseModalities: ["AUDIO"],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: {
+                    voiceName: "Kore",
                   },
-                } as any,
-              ],
-            },
-          ],
-          config: {
-            responseModalities: ["AUDIO"],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: {
-                  voiceName: "Kore",
                 },
               },
             },
-          },
-        }),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error("TTS request timed out")), 11500)
-        ),
-      ]);
+          }),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error("TTS request timed out")), 11500)
+          ),
+        ]);
 
-      const candidate = ttsResponse.candidates?.[0];
-      audioPart = candidate?.content?.parts?.find((p: any) => p.inlineData);
-    } catch (ttsErr) {
-      // Fallback handled by client
+        const candidate = ttsResponse.candidates?.[0];
+        audioPart = candidate?.content?.parts?.find((p: any) => p.inlineData);
+      } catch (ttsErr) {
+        // Fall through to Cloudflare Edge AI TTS
+      }
+
+      if (audioPart && audioPart.inlineData && audioPart.inlineData.data) {
+        const wavBase64 = pcmToWavBase64(audioPart.inlineData.data, 24000);
+        payload = {
+          audioBase64: wavBase64,
+          mimeType: "audio/wav",
+        };
+      }
     }
 
-    if (audioPart && audioPart.inlineData && audioPart.inlineData.data) {
-      const wavBase64 = pcmToWavBase64(audioPart.inlineData.data, 24000);
-      const payload = {
-        audioBase64: wavBase64,
-        mimeType: "audio/wav",
-      };
+    if (!payload) {
+      payload = await callCloudflareEdgeAiTts(cleanSpeech);
+    }
 
+    if (payload) {
       if (ttsMemoryCache.size > 60) {
         const oldest = ttsMemoryCache.keys().next().value;
         if (oldest) ttsMemoryCache.delete(oldest);
       }
       ttsMemoryCache.set(cacheKey, payload);
-
       res.json(payload);
       return;
     }
@@ -4883,6 +4971,36 @@ function hasDisallowedTranscriptScript(text: string): boolean {
   return DISALLOWED_TRANSCRIPT_SCRIPT_RE.test(String(text || ""));
 }
 
+async function callCloudflareEdgeAiTranscribe(
+  audioBase64: string,
+  mimeType: string,
+  vocabHints: string[] = []
+): Promise<string> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
+  try {
+    const res = await fetch(`${CLOUDFLARE_EDGE_AI_URL}/api/gemini/transcribe`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({ audioBase64, mimeType, vocabHints }),
+    });
+    if (!res.ok) {
+      throw new Error(`Cloudflare Edge transcribe HTTP ${res.status}`);
+    }
+    const data: any = await res.json();
+    const transcript = sanitizeTranscriptText(
+      typeof data?.transcript === "string" ? data.transcript : ""
+    );
+    if (!transcript) {
+      throw new Error("Empty transcript from Cloudflare Edge AI.");
+    }
+    return transcript;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 async function executeFastAudioTranscription(
   audioBase64: string,
   mimeType: string,
@@ -4899,6 +5017,11 @@ async function executeFastAudioTranscription(
         .filter((h) => h.length >= 2 && h.length <= 45)
         .slice(0, 45)
     : [];
+
+  if (!getServerGeminiKey()) {
+    return await callCloudflareEdgeAiTranscribe(cleanB64, cleanMime, cleanHints);
+  }
+
   const vocabSuffix =
     cleanHints.length > 0
       ? `\n7. STORE PRODUCT VOCABULARY (prefer these exact spellings if mentioned): ${cleanHints.join(", ")}.`
@@ -5024,6 +5147,9 @@ Output ONLY the final transcription text with no quotes or commentary.`;
         return await callTranscribeModel(fallbackModel, 6000, correctiveRetryPrompt);
       } catch {}
     }
+    try {
+      return await callCloudflareEdgeAiTranscribe(cleanB64, cleanMime, cleanHints);
+    } catch {}
     throw new Error("Could not transcribe audio clip in English, Bengali, or Hindi.");
   }
 }
@@ -5033,11 +5159,6 @@ app.post("/api/gemini/transcribe", async (req, res) => {
     const { audioBase64, mimeType = "audio/webm", vocabHints = [] } = req.body;
     if (!audioBase64) {
       res.status(400).json({ error: "Missing 'audioBase64' in request body." });
-      return;
-    }
-
-    if (!getServerGeminiKey()) {
-      res.status(503).json({ error: "Voice transcription service is not configured." });
       return;
     }
 
@@ -5069,27 +5190,10 @@ app.post("/api/gemini/analyze-media", async (req, res) => {
       return;
     }
 
-    if (!getServerGeminiKey()) {
-      res.status(503).json({ error: "Gemini API key is not configured on the server." });
-      return;
-    }
-
     const cleanMime = String(mimeType || "image/jpeg").split(";")[0].trim().toLowerCase();
     const isVideo = cleanMime.startsWith("video/");
     const mediaLabel = isVideo ? "video footage" : "image";
     const userQuestion = String(prompt || "").trim();
-
-    const analysisInstruction = `Analyze this uploaded ${mediaLabel} ("${fileName}") thoroughly.
-${userQuestion ? `User's specific request: "${userQuestion}"\n` : ""}
-Perform two comprehensive tasks:
-1. SUMMARY: Provide a clear, detailed summary of everything shown or happening in the ${mediaLabel} (visual scenes, UI elements, products, receipts, bills, actions, or spoken events).
-2. EXTRACTED & TRANSCRIBED TEXT: Extract ALL visible on-screen text (OCR from frames, receipts, labels, chat messages, numbers, prices) AND transcribe ALL spoken audio/dialogue heard in the footage verbatim in its original script (strictly English, Bengali/বাংলা, or Hindi/हिन्दी — NEVER misidentify Bengali speech as Punjabi), including English translations in parentheses if non-English text or speech is present. If no text or speech exists, state "No visible text or spoken audio detected."`;
-
-    const mediaModels = [
-      PRIMARY_AI_MODEL,
-      BACKUP_AI_MODEL,
-      TERTIARY_AI_MODEL,
-    ];
 
     let parsedResult: {
       summary: string;
@@ -5099,92 +5203,137 @@ Perform two comprehensive tasks:
       modelUsed?: string;
     } | null = null;
 
-    for (const modelName of mediaModels) {
-      try {
-        const response = await Promise.race([
-          getAiClient().models.generateContent({
-            model: modelName,
-            contents: {
-              parts: [
-                {
-                  inlineData: {
-                    mimeType: cleanMime,
-                    data: mediaBase64,
-                  },
-                },
-                {
-                  text: analysisInstruction,
-                },
-              ],
-            },
-            config: {
-              responseMimeType: "application/json",
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: {
-                  summary: {
-                    type: Type.STRING,
-                    description:
-                      "Detailed summary of the video footage or image content, visual context, and key findings.",
-                  },
-                  transcribedText: {
-                    type: Type.STRING,
-                    description:
-                      "Complete verbatim transcription of spoken audio/dialogue in the video AND all visible on-screen text (OCR) extracted from the video frames or image.",
-                  },
-                  detectedLanguage: {
-                    type: Type.STRING,
-                    description:
-                      "Primary language(s) detected in the text or audio (e.g., 'English', 'Bengali', 'Hindi', 'None').",
-                  },
-                  keyHighlights: {
-                    type: Type.ARRAY,
-                    items: { type: Type.STRING },
-                    description:
-                      "2 to 5 concise bullet highlights or actionable insights from the media.",
-                  },
-                },
-                required: ["summary", "transcribedText", "detectedLanguage", "keyHighlights"],
-              },
-            },
-          }),
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error(`Media analysis timeout on ${modelName}`)), 25000)
-          ),
-        ]);
+    if (getServerGeminiKey()) {
+      const analysisInstruction = `Analyze this uploaded ${mediaLabel} ("${fileName}") thoroughly.
+${userQuestion ? `User's specific request: "${userQuestion}"\n` : ""}
+Perform two comprehensive tasks:
+1. SUMMARY: Provide a clear, detailed summary of everything shown or happening in the ${mediaLabel} (visual scenes, UI elements, products, receipts, bills, actions, or spoken events).
+2. EXTRACTED & TRANSCRIBED TEXT: Extract ALL visible on-screen text (OCR from frames, receipts, labels, chat messages, numbers, prices) AND transcribe ALL spoken audio/dialogue heard in the footage verbatim in its original script (strictly English, Bengali/বাংলা, or Hindi/हिन्दी — NEVER misidentify Bengali speech as Punjabi), including English translations in parentheses if non-English text or speech is present. If no text or speech exists, state "No visible text or spoken audio detected."`;
 
-        const rawText = response.text;
-        if (rawText && rawText.trim()) {
-          try {
-            const jsonObj = JSON.parse(rawText.trim());
-            if (jsonObj && (jsonObj.summary || jsonObj.transcribedText)) {
+      const mediaModels = [
+        PRIMARY_AI_MODEL,
+        BACKUP_AI_MODEL,
+        TERTIARY_AI_MODEL,
+      ];
+
+      for (const modelName of mediaModels) {
+        try {
+          const response = await Promise.race([
+            getAiClient().models.generateContent({
+              model: modelName,
+              contents: {
+                parts: [
+                  {
+                    inlineData: {
+                      mimeType: cleanMime,
+                      data: mediaBase64,
+                    },
+                  },
+                  {
+                    text: analysisInstruction,
+                  },
+                ],
+              },
+              config: {
+                responseMimeType: "application/json",
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    summary: {
+                      type: Type.STRING,
+                      description:
+                        "Detailed summary of the video footage or image content, visual context, and key findings.",
+                    },
+                    transcribedText: {
+                      type: Type.STRING,
+                      description:
+                        "Complete verbatim transcription of spoken audio/dialogue in the video AND all visible on-screen text (OCR) extracted from the video frames or image.",
+                    },
+                    detectedLanguage: {
+                      type: Type.STRING,
+                      description:
+                        "Primary language(s) detected in the text or audio (e.g., 'English', 'Bengali', 'Hindi', 'None').",
+                    },
+                    keyHighlights: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                      description:
+                        "2 to 5 concise bullet highlights or actionable insights from the media.",
+                    },
+                  },
+                  required: ["summary", "transcribedText", "detectedLanguage", "keyHighlights"],
+                },
+              },
+            }),
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error(`Media analysis timeout on ${modelName}`)), 25000)
+            ),
+          ]);
+
+          const rawText = response.text;
+          if (rawText && rawText.trim()) {
+            try {
+              const jsonObj = JSON.parse(rawText.trim());
+              if (jsonObj && (jsonObj.summary || jsonObj.transcribedText)) {
+                parsedResult = {
+                  summary: String(jsonObj.summary || "Media analyzed successfully.").trim(),
+                  transcribedText: String(
+                    jsonObj.transcribedText || "No visible text or spoken audio detected."
+                  ).trim(),
+                  detectedLanguage: String(jsonObj.detectedLanguage || "Auto-detected").trim(),
+                  keyHighlights: Array.isArray(jsonObj.keyHighlights)
+                    ? jsonObj.keyHighlights.map((h: any) => String(h).trim()).filter(Boolean)
+                    : [],
+                  modelUsed: modelName,
+                };
+                break;
+              }
+            } catch {
               parsedResult = {
-                summary: String(jsonObj.summary || "Media analyzed successfully.").trim(),
-                transcribedText: String(
-                  jsonObj.transcribedText || "No visible text or spoken audio detected."
-                ).trim(),
-                detectedLanguage: String(jsonObj.detectedLanguage || "Auto-detected").trim(),
-                keyHighlights: Array.isArray(jsonObj.keyHighlights)
-                  ? jsonObj.keyHighlights.map((h: any) => String(h).trim()).filter(Boolean)
-                  : [],
+                summary: rawText.trim(),
+                transcribedText: rawText.trim(),
+                detectedLanguage: "Auto-detected",
+                keyHighlights: [],
                 modelUsed: modelName,
               };
               break;
             }
-          } catch {
+          }
+        } catch (modelErr: any) {
+          console.warn(`Media analysis failed on ${modelName}:`, modelErr?.message || modelErr);
+        }
+      }
+    }
+
+    if (!parsedResult) {
+      try {
+        const edgeRes = await fetch(`${CLOUDFLARE_EDGE_AI_URL}/api/gemini/analyze-media`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            mediaBase64,
+            mimeType: cleanMime,
+            fileName,
+            prompt: userQuestion,
+          }),
+        });
+        if (edgeRes.ok) {
+          const edgeJson: any = await edgeRes.json();
+          if (edgeJson && (edgeJson.summary || edgeJson.transcribedText)) {
             parsedResult = {
-              summary: rawText.trim(),
-              transcribedText: rawText.trim(),
-              detectedLanguage: "Auto-detected",
-              keyHighlights: [],
-              modelUsed: modelName,
+              summary: String(edgeJson.summary || "Media analyzed successfully.").trim(),
+              transcribedText: String(
+                edgeJson.transcribedText || "No visible text or spoken audio detected."
+              ).trim(),
+              detectedLanguage: String(edgeJson.detectedLanguage || "Auto-detected").trim(),
+              keyHighlights: Array.isArray(edgeJson.keyHighlights)
+                ? edgeJson.keyHighlights.map((h: any) => String(h).trim()).filter(Boolean)
+                : [],
+              modelUsed: String(edgeJson.model || "gemini-3.5-flash-lite"),
             };
-            break;
           }
         }
-      } catch (modelErr: any) {
-        console.warn(`Media analysis failed on ${modelName}:`, modelErr?.message || modelErr);
-      }
+      } catch {}
     }
 
     if (!parsedResult) {
@@ -5616,9 +5765,6 @@ if (typeof customElements !== 'undefined' && !customElements.get('vite-error-ove
             const reqType = String(data.type || "chat");
 
             if (reqType === "transcribe") {
-              if (!getServerGeminiKey()) {
-                throw new Error("Voice transcription service is not configured.");
-              }
               const audioBase64 = String(data.audioBase64 || "");
               const mimeType = String(data.mimeType || "audio/webm");
               const vocabHints = Array.isArray(data.vocabHints) ? data.vocabHints : [];
@@ -5639,9 +5785,6 @@ if (typeof customElements !== 'undefined' && !customElements.get('vite-error-ove
             }
 
             if (reqType === "tts") {
-              if (!getServerGeminiKey()) {
-                throw new Error("Voice synthesis service is not configured.");
-              }
               const cleanSpeech = formatSpeechText(String(data.text || "")).slice(0, 720);
               if (!cleanSpeech) {
                 throw new Error("Empty speech text.");
@@ -5661,47 +5804,55 @@ if (typeof customElements !== 'undefined' && !customElements.get('vite-error-ove
                 );
                 return;
               }
-              let audioPart: any = null;
-              try {
-                const ttsResponse = await Promise.race([
-                  getTtsAiClient().models.generateContent({
-                    model: "gemini-3.8-flash-lite-tts",
-                    contents: [
-                      {
-                        role: "user",
-                        parts: [
-                          {
-                            text: cleanSpeech,
-                            speechMetadata: {
-                              style: "Warm, clear, natural retail assistant speaking smoothly",
+              let payload: { audioBase64: string; mimeType: string } | null = null;
+              if (getServerGeminiKey()) {
+                let audioPart: any = null;
+                try {
+                  const ttsResponse = await Promise.race([
+                    getTtsAiClient().models.generateContent({
+                      model: "gemini-3.8-flash-lite-tts",
+                      contents: [
+                        {
+                          role: "user",
+                          parts: [
+                            {
+                              text: cleanSpeech,
+                              speechMetadata: {
+                                style: "Warm, clear, natural retail assistant speaking smoothly",
+                              },
+                            } as any,
+                          ],
+                        },
+                      ],
+                      config: {
+                        responseModalities: ["AUDIO"],
+                        speechConfig: {
+                          voiceConfig: {
+                            prebuiltVoiceConfig: {
+                              voiceName: "Kore",
                             },
-                          } as any,
-                        ],
-                      },
-                    ],
-                    config: {
-                      responseModalities: ["AUDIO"],
-                      speechConfig: {
-                        voiceConfig: {
-                          prebuiltVoiceConfig: {
-                            voiceName: "Kore",
                           },
                         },
                       },
-                    },
-                  }),
-                  new Promise<never>((_, reject) =>
-                    setTimeout(() => reject(new Error("TTS timeout")), 11500)
-                  ),
-                ]);
-                const candidate = ttsResponse.candidates?.[0];
-                audioPart = candidate?.content?.parts?.find((p: any) => p.inlineData);
-              } catch {}
-              if (!audioPart?.inlineData?.data) {
+                    }),
+                    new Promise<never>((_, reject) =>
+                      setTimeout(() => reject(new Error("TTS timeout")), 11500)
+                    ),
+                  ]);
+                  const candidate = ttsResponse.candidates?.[0];
+                  audioPart = candidate?.content?.parts?.find((p: any) => p.inlineData);
+                } catch {}
+                if (audioPart?.inlineData?.data) {
+                  const wavBase64 = pcmToWavBase64(audioPart.inlineData.data, 24000);
+                  payload = { audioBase64: wavBase64, mimeType: "audio/wav" };
+                }
+              }
+              if (!payload) {
+                payload = await callCloudflareEdgeAiTts(cleanSpeech);
+              }
+              if (!payload?.audioBase64) {
                 throw new Error("Voice synthesis temporarily unavailable.");
               }
-              const wavBase64 = pcmToWavBase64(audioPart.inlineData.data, 24000);
-              const payload = { audioBase64: wavBase64, mimeType: "audio/wav" };
               if (ttsMemoryCache.size > 60) {
                 const oldest = ttsMemoryCache.keys().next().value;
                 if (oldest) ttsMemoryCache.delete(oldest);
@@ -5711,8 +5862,8 @@ if (typeof customElements !== 'undefined' && !customElements.get('vite-error-ove
                 doc(db!, "settings", docSnap.id),
                 {
                   status: "completed",
-                  audioBase64: wavBase64,
-                  mimeType: "audio/wav",
+                  audioBase64: payload.audioBase64,
+                  mimeType: payload.mimeType,
                   completedAt: Date.now(),
                 },
                 { merge: true }

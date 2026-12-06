@@ -1544,37 +1544,34 @@ export function Analytics() {
         {/* Card Header: Gross Sales + Buy Prices Action */}
         <div className="p-4 pb-2 flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 block">
-              {activeTab === '30days' ? '30-Day Gross Sales' : '12-Month Gross Sales'}
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400 block">
+              {activeTab === '30days' ? '30-day gross sales' : '12-month gross sales'}
             </span>
             <motion.p
               key={`${activeTab}-${totalAmount}`}
               initial={{ opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ type: 'spring', stiffness: 500, damping: 30 }}
-              className="text-3xl font-black tracking-tight text-slate-900 dark:text-white mt-0.5 font-mono tabular-nums truncate"
+              className="text-3xl font-semibold tracking-tight text-slate-900 dark:text-white mt-0.5 font-mono tabular-nums truncate"
             >
               ₹{formatPrice(totalAmount)}
             </motion.p>
           </div>
 
-          <motion.button
-            whileHover={{ scale: 1.04, y: -1 }}
-            whileTap={{ scale: 0.95 }}
-            transition={{ type: 'spring', stiffness: 520, damping: 28 }}
+          <button
             type="button"
             onClick={() => {
               triggerHaptic('light');
               navigate('/admin?view=costs');
             }}
-            className="h-8 px-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 border border-slate-200/80 dark:border-slate-700/80 text-[11px] font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+            className="h-8 px-3 rounded-xl bg-slate-100 dark:bg-slate-800/90 hover:bg-slate-200/70 dark:hover:bg-slate-800 border border-slate-200/80 dark:border-white/[0.07] text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-[transform,background-color] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.98] cursor-pointer"
           >
-            <Tag size={12} className="text-indigo-600 dark:text-indigo-400" />
-            <span>Buy Prices</span>
+            <Tag size={13} strokeWidth={1.75} className="text-slate-500 dark:text-slate-400" />
+            <span>Buy prices</span>
             <span className="font-mono tabular-nums text-slate-400 dark:text-slate-500">
               {costConfigSummary.configuredCount}/{costConfigSummary.totalProducts}
             </span>
-          </motion.button>
+          </button>
         </div>
 
         {/* Trend Chart */}
@@ -1653,59 +1650,68 @@ export function Analytics() {
           )}
         </div>
 
-        {/* Integrated 3-Column Profit & Cost Strip */}
-        <div className="grid grid-cols-3 divide-x divide-slate-200/70 dark:divide-slate-800 border-t border-slate-200/70 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40">
-          <div className="p-3 text-center min-w-0 tactile-row">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 block whitespace-nowrap">
-              Buy Cost
-            </span>
-            <span className="text-sm font-extrabold font-mono tabular-nums text-slate-800 dark:text-slate-200 mt-0.5 block truncate">
-              ₹{formatPrice(totalCogs)}
-            </span>
-            <span className="text-[10px] font-mono tabular-nums text-slate-400 dark:text-slate-500 block whitespace-nowrap">
-              COGS total
-            </span>
+        {/* Unslopped P&L Ledger: 2-Column Cost & Margin Split + Full-Width Net Profit Bar */}
+        <div className="border-t border-slate-200/70 dark:border-white/[0.06] bg-slate-50/50 dark:bg-slate-950/30">
+          <div className="grid grid-cols-2 divide-x divide-slate-200/70 dark:divide-white/[0.06]">
+            {/* Left Column: Buy cost */}
+            <div className="px-4 py-3.5 min-w-0">
+              <span className="text-xs text-slate-500 dark:text-slate-400 block">
+                Buy cost
+              </span>
+              <span className="text-xl font-semibold font-mono tabular-nums tracking-tight text-slate-900 dark:text-slate-100 mt-1 block">
+                ₹{formatPrice(totalCogs)}
+              </span>
+              <span className="text-xs font-mono tabular-nums text-slate-400 dark:text-slate-500 mt-0.5 block">
+                COGS total
+              </span>
+            </div>
+
+            {/* Right Column: Product profit */}
+            <div className="px-4 py-3.5 min-w-0">
+              <span className="text-xs text-slate-500 dark:text-slate-400 block">
+                {grossProductProfit >= 0 ? 'Product profit' : 'Product loss'}
+              </span>
+              <span
+                className={`text-xl font-semibold font-mono tabular-nums tracking-tight mt-1 block ${
+                  grossProductProfit >= 0
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-rose-600 dark:text-rose-400'
+                }`}
+              >
+                {formatSignedMoney(grossProductProfit)}
+              </span>
+              <span
+                className={`text-xs font-mono tabular-nums mt-0.5 block ${
+                  grossProductProfit >= 0
+                    ? 'text-emerald-600/80 dark:text-emerald-400/80'
+                    : 'text-rose-600/80 dark:text-rose-400/80'
+                }`}
+              >
+                {grossMarginPct}% margin
+              </span>
+            </div>
           </div>
 
-          <div className="p-3 text-center min-w-0 tactile-row">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 block whitespace-nowrap">
-              {grossProductProfit >= 0 ? 'Product Profit' : 'Product Loss'}
-            </span>
+          {/* Bottom Full-Width Summary Row: Net Profit */}
+          <div className="px-4 py-3 border-t border-slate-200/70 dark:border-white/[0.06] bg-slate-100/60 dark:bg-white/[0.02] flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <span className="text-xs font-medium text-slate-800 dark:text-slate-200 block">
+                {netStoreProfit >= 0 ? 'Net profit' : 'Net loss'}
+              </span>
+              <span className="text-xs font-mono tabular-nums text-slate-400 dark:text-slate-500 block">
+                {otherCostsAmount > 0
+                  ? `After ₹${formatPrice(otherCostsAmount)} outlays`
+                  : 'After store outlays'}
+              </span>
+            </div>
             <span
-              className={`text-sm font-extrabold font-mono tabular-nums mt-0.5 block truncate ${
-                grossProductProfit >= 0
-                  ? 'text-emerald-600 dark:text-emerald-400'
-                  : 'text-rose-600 dark:text-rose-400'
-              }`}
-            >
-              {formatSignedMoney(grossProductProfit)}
-            </span>
-            <span
-              className={`text-[10px] font-mono tabular-nums font-semibold block whitespace-nowrap ${
-                grossProductProfit >= 0
-                  ? 'text-emerald-600/80 dark:text-emerald-400/80'
-                  : 'text-rose-600/80 dark:text-rose-400/80'
-              }`}
-            >
-              {grossMarginPct}% margin
-            </span>
-          </div>
-
-          <div className="p-3 text-center min-w-0 tactile-row">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 block whitespace-nowrap">
-              {netStoreProfit >= 0 ? 'Net Profit' : 'Net Loss'}
-            </span>
-            <span
-              className={`text-sm font-extrabold font-mono tabular-nums mt-0.5 block truncate ${
+              className={`text-xl font-semibold font-mono tabular-nums tracking-tight shrink-0 ${
                 netStoreProfit >= 0
                   ? 'text-indigo-600 dark:text-indigo-400'
                   : 'text-rose-600 dark:text-rose-400'
               }`}
             >
               {formatSignedMoney(netStoreProfit)}
-            </span>
-            <span className="text-[10px] font-mono tabular-nums text-slate-400 dark:text-slate-500 block truncate">
-              {otherCostsAmount > 0 ? `-₹${formatPrice(otherCostsAmount)} costs` : 'After outlays'}
             </span>
           </div>
         </div>
@@ -1809,12 +1815,6 @@ export function Analytics() {
                   : tab.id === 'patterns'
                   ? BarChart3
                   : Zap;
-              const urgentCount =
-                tab.id === 'buy_next'
-                  ? aiInsights.topWatchList
-                      .slice(0, 6)
-                      .filter((i) => i.urgency === 'critical' || i.urgency === 'soon').length
-                  : 0;
 
               return (
                 <button
@@ -1838,17 +1838,6 @@ export function Analytics() {
                     className={active ? 'text-indigo-600 dark:text-indigo-400 shrink-0' : 'shrink-0'}
                   />
                   <span>{tab.label}</span>
-                  {urgentCount > 0 && (
-                    <span
-                      className={`text-xs font-mono tabular-nums leading-none ${
-                        active
-                          ? 'text-indigo-600 dark:text-indigo-400'
-                          : 'text-rose-600 dark:text-rose-400'
-                      }`}
-                    >
-                      {urgentCount}
-                    </span>
-                  )}
                 </button>
               );
             })}
