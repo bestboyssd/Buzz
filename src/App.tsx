@@ -1250,10 +1250,38 @@ function AppContent() {
         }, 650);
       }
     };
+    const handleCloudflareSecurityEvent = (event: Event) => {
+      const ev = (event as CustomEvent)?.detail;
+      if (!ev) return;
+      const ts = Number(ev.timestamp || ev.cursor) || Date.now();
+      const rawId = String(ev.id || ev.canonicalKey || `sec_${ts}`).trim();
+      const cleanId = rawId.replace(/^security_alert_/, "");
+      const syntheticDoc = {
+        id: cleanId,
+        alertId: cleanId,
+        timestamp: ts,
+        message: String(ev.body || ev.title || "Security Alert"),
+        userUid: String(ev.sourceUid || ""),
+        userEmail: String(ev.sourceEmail || ""),
+        userName: String(ev.sourceName || ""),
+        deviceId: String(ev.sourceDeviceId || ""),
+        acknowledgedBy: Array.isArray(ev.acknowledgedByUids) ? ev.acknowledgedByUids : [],
+        acknowledgedEmails: Array.isArray(ev.acknowledgedByEmails) ? ev.acknowledgedByEmails : [],
+      };
+      const existsIdx = collectionAlertDocs.findIndex(
+        (d) => String(d?.id || d?.alertId || "") === cleanId
+      );
+      if (existsIdx === -1) {
+        collectionAlertDocs = [syntheticDoc, ...collectionAlertDocs];
+      }
+      evaluateActiveAlert(false);
+    };
+
     document.addEventListener("visibilitychange", handleWakeOrOnline);
     window.addEventListener("online", handleWakeOrOnline);
     window.addEventListener("focus", handleWakeOrOnline);
     window.addEventListener("appResumed", handleWakeOrOnline);
+    window.addEventListener("buzzSecurityEvent", handleCloudflareSecurityEvent);
 
     return () => {
       if (wakeAlertTimer) clearTimeout(wakeAlertTimer);
@@ -1263,6 +1291,7 @@ function AppContent() {
       window.removeEventListener("online", handleWakeOrOnline);
       window.removeEventListener("focus", handleWakeOrOnline);
       window.removeEventListener("appResumed", handleWakeOrOnline);
+      window.removeEventListener("buzzSecurityEvent", handleCloudflareSecurityEvent);
     };
   }, [user?.uid, user?.email, isRealAdmin]);
 

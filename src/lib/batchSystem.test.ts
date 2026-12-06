@@ -278,6 +278,39 @@ describe("v1.4.0 Lot-Free Per-Batch 10-Day Frozen Expiry & 6-Day Quantity Alert 
     assert.equal(editedTo160[0].remainingQty, 160);
     assert.equal(editedTo160[0].initialQty, 160);
     assert.equal(editedTo160[0].initialQty - editedTo160[0].remainingQty, 0);
+
+    // 4) With 1 batch (160 added, 160 left):
+    //    Increasing +20 via manual stock edit (160 -> 180) updates that single batch to 180 left AND 180 added (1 batch total)
+    const editedTo180Single = reconcileStockBatchesOnManualEdit(
+      { id: "dalpuri_single", name: "Dalpuri", stock: 160, category: "frozen", trackBatches: true, stockBatches: editedTo160 },
+      160,
+      180
+    );
+    assert.equal(editedTo180Single.length, 1);
+    assert.equal(editedTo180Single[0].remainingQty, 180);
+    assert.equal(editedTo180Single[0].initialQty, 180);
+
+    // 5) Same-day second batch merging:
+    //    If a batch was already added today (day3 morning: 50 pcs) and a second batch is added later today (day3 evening: 40 pcs),
+    //    it merges directly into today's existing batch rather than creating two separate batches for today!
+    const day3Evening = day3 + 6 * 3600 * 1000; // 6 hours later on the same calendar day (Dec 3)
+    const afterSecondTodayRestock = addStockBatchToProduct(
+      {
+        ...dalpuriAfterCreate,
+        stock: 140, // 90 in Batch 1 (Nov 30) + 50 in Batch 2 (Dec 3 morning)
+        stockBatches: batchesAfterRestock,
+      },
+      {
+        qtyPieces: 40,
+        addedAt: day3Evening,
+      }
+    );
+    // Still only 2 batches total (Batch 1 from Nov 30, and 1 combined batch for Dec 3 with 50 + 40 = 90 added & 90 left)
+    assert.equal(afterSecondTodayRestock.length, 2);
+    assert.equal(afterSecondTodayRestock[0].remainingQty, 90);
+    assert.equal(afterSecondTodayRestock[0].initialQty, 90);
+    assert.equal(afterSecondTodayRestock[1].remainingQty, 90);
+    assert.equal(afterSecondTodayRestock[1].initialQty, 90);
   });
 });
 

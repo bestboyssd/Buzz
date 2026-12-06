@@ -158,11 +158,19 @@ describe("In-App Notifications & Fresh-Install Recovery", () => {
     assert.equal(received[0].tone, "success");
   });
 
-  it("builds clean payloads with fallback title", () => {
-    const payload = buildInAppNotificationPayload("", "Stock synced", "sync_1", undefined, 1700000000000);
+  it("builds clean payloads with fallback title and slotKey for evolving banners", () => {
+    const payload = buildInAppNotificationPayload(
+      "",
+      "Stock synced",
+      "sync_1",
+      undefined,
+      1700000000000,
+      "slot_stock_p1"
+    );
     assert.equal(payload.title, "Buzz POS Alert");
     assert.equal(payload.body, "Stock synced");
     assert.equal(payload.timestamp, 1700000000000);
+    assert.equal(payload.slotKey, "slot_stock_p1");
   });
 
   it("seeds fresh-install Cloudflare event cursor cleanly even when server returns latestCursor=0", async () => {

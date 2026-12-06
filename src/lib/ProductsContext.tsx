@@ -26,6 +26,7 @@ import {
   normalizePackSize,
   normalizeStockBatches,
   normalizeUnitMode,
+  reconcileStockBatchesOnManualEdit,
   type ProductUnitMode,
   type StockBatch,
 } from "./batchUtils";
@@ -464,11 +465,21 @@ export const normalizeAndDedupeProducts = (items: any[]): Product[] => {
       isFrozen ||
       Boolean(item.trackBatches) ||
       (Array.isArray(item.stockBatches) && item.stockBatches.length > 0);
-    let resolvedStockBatches = resolvedTrackBatches
-      ? normalizeStockBatches(item.stockBatches, currentStock)
-      : Array.isArray(item.stockBatches)
-        ? normalizeStockBatches(item.stockBatches, currentStock)
-        : undefined;
+    let resolvedStockBatches =
+      Array.isArray(item.stockBatches) && item.stockBatches.length > 0
+        ? reconcileStockBatchesOnManualEdit(
+            {
+              ...item,
+              category: isFrozen ? "frozen" : item.category,
+              trackBatches: true,
+              stockBatches: item.stockBatches,
+            },
+            currentStock,
+            currentStock
+          )
+        : resolvedTrackBatches
+          ? normalizeStockBatches(item.stockBatches, currentStock)
+          : undefined;
 
     if (isFrozen && currentStock > 0 && (!resolvedStockBatches || resolvedStockBatches.length === 0)) {
       const rawTs = Number(item.updatedAt) || Number(item.createdAt) || Date.now();
@@ -991,6 +1002,28 @@ export function ProductsProvider({ children }: { children: React.ReactNode }) {
 
           // Normalize and deduplicate products first so we evaluate clean canonical stock per product
           const cleanData = normalizeAndDedupeProducts(data);
+
+          // If any product in Firestore had multiple batches added on the same day, persist the coalesced single batch
+          if (!snapshot.metadata.fromCache) {
+            const rawById = new Map<string, Product>();
+            for (const rawP of data) {
+              if (rawP?.id) rawById.set(rawP.id, rawP);
+            }
+            for (const cleanP of cleanData) {
+              if (!cleanP?.id || !Array.isArray(cleanP.stockBatches)) continue;
+              const rawP = rawById.get(cleanP.id);
+              const rawPositive = Array.isArray(rawP?.stockBatches)
+                ? rawP!.stockBatches!.filter((b: any) => b && Number(b.remainingQty ?? b.quantity ?? 0) > 0)
+                : [];
+              if (rawPositive.length > cleanP.stockBatches.length && cleanP.stockBatches.length > 0) {
+                setDoc(
+                  doc(db, "products", cleanP.id),
+                  { stockBatches: cleanP.stockBatches, trackBatches: true },
+                  { merge: true }
+                ).catch(() => {});
+              }
+            }
+          }
 
           // Sort in memory: popularity first (soldCount desc), then newest first (createdAt desc)
           cleanData.sort((a, b) => {

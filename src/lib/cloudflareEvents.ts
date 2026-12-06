@@ -1,3 +1,4 @@
+import { Capacitor } from "@capacitor/core";
 import { CLOUDFLARE_EDGE_AI_URL } from "./geminiApi";
 import {
   getDeviceId,
@@ -1228,12 +1229,34 @@ export function isStaleOrRestockedStockEvent(
   return false;
 }
 
+function isNativeBackgrounded(): boolean {
+  return (
+    Capacitor.isNativePlatform() &&
+    typeof document !== "undefined" &&
+    document.visibilityState !== "visible"
+  );
+}
+
+function isModalBackedEventKind(rawKind?: string): boolean {
+  const k = String(rawKind || "").trim().toLowerCase();
+  return (
+    k === "broadcast" ||
+    k === "security" ||
+    k === "conflict" ||
+    k === "buy_cost_reminder"
+  );
+}
+
 function handleIncomingCloudflareEvent(
   ev: CloudflareStoreEvent,
   uid: string,
   clientRole?: { isAdmin?: boolean; isRealAdmin?: boolean; email?: string; userCreatedAt?: number }
 ): void {
   if (!ev || !ev.id) return;
+  // On native Android, when the app is minimized/backgrounded, BuzzNotificationWorker exclusively
+  // owns background OS tray delivery; never advance the cursor or mark handled from hidden WebView JS.
+  if (isNativeBackgrounded()) return;
+
   const canonicalKey = String(ev.canonicalKey || ev.id).trim();
   const cursor = Number(ev.cursor || 0);
   if (cursor > 0) {
@@ -1322,6 +1345,10 @@ function handleIncomingCloudflareEvent(
     try {
       window.dispatchEvent(new CustomEvent("buzzBroadcastEvent", { detail: ev }));
     } catch {}
+  } else if (nativeKind === "security" && typeof window !== "undefined") {
+    try {
+      window.dispatchEvent(new CustomEvent("buzzSecurityEvent", { detail: ev }));
+    } catch {}
   }
 
   if (nativeKind === "stock" && ev.productId && (ev.severity === "out_of_stock" || (ev.stock !== undefined && Number(ev.stock) <= 0))) {
@@ -1336,7 +1363,7 @@ function handleIncomingCloudflareEvent(
     fallbackKey: ev.id,
   });
 
-  if (cursor > 0) {
+  if (cursor > 0 && !isModalBackedEventKind(ev.kind)) {
     syncForegroundSeenCursorToEdge(uid, clientRole?.email, cursor);
   }
 
@@ -1380,6 +1407,11 @@ export async function pullCloudflareEvents(
   options?: CloudflareClientOptions
 ): Promise<boolean> {
   if (!uid) return false;
+  const { cursor: since, isFirstSeed } = getUnifiedEventCursor(uid);
+  if (!isFirstSeed && isNativeBackgrounded()) {
+    return false;
+  }
+
   const existingInFlight = IN_FLIGHT_PULLS.get(uid);
   if (existingInFlight) {
     return existingInFlight;
@@ -1388,7 +1420,6 @@ export async function pullCloudflareEvents(
   const runPull = (async (): Promise<boolean> => {
     flushPendingCloudflareEvents().catch(() => {});
 
-    const { cursor: since, isFirstSeed } = getUnifiedEventCursor(uid);
     const seedNow = Date.now();
     if (isFirstSeed) {
       // Synchronously record baseline & cursor before network await so concurrent pulls never race
@@ -1412,6 +1443,10 @@ export async function pullCloudflareEvents(
       const data = await res.json().catch(() => null);
       if (!data?.ok) return false;
 
+      if (!isFirstSeed && isNativeBackgrounded()) {
+        return false;
+      }
+
       const serverLatest = Number(data.latestCursor || 0);
       const seedFallback = isFirstSeed ? Number(data.serverTime || seedNow) : 0;
       const latestCursor = Math.max(since, serverLatest > 0 ? serverLatest : seedFallback);
@@ -1429,8 +1464,13 @@ export async function pullCloudflareEvents(
         rawEvents.filter((ev) => Boolean(ev && ev.id))
       ).sort((a, b) => Number(a.cursor || a.timestamp || 0) - Number(b.cursor || b.timestamp || 0));
 
-      if (dedupedEvents.length > 0 && latestCursor > 0) {
-        syncForegroundSeenCursorToEdge(uid, options?.email, latestCursor);
+      const highestPassiveCursor = dedupedEvents.reduce((maxCur, ev) => {
+        if (isModalBackedEventKind(ev.kind)) return maxCur;
+        const c = Number(ev.cursor || ev.timestamp || 0);
+        return c > maxCur ? c : maxCur;
+      }, 0);
+      if (highestPassiveCursor > 0) {
+        syncForegroundSeenCursorToEdge(uid, options?.email, highestPassiveCursor);
       }
 
       const clientRole = {
@@ -1505,6 +1545,7 @@ export function startCloudflareEventStream(
     if (closed) return;
     if (typeof WebSocket === "undefined") return;
     if (typeof navigator !== "undefined" && !navigator.onLine) return;
+    if (isNativeBackgrounded()) return;
 
     const { cursor: since, isFirstSeed } = getUnifiedEventCursor(uid);
     // Ensure initial baseline seed finishes before opening push stream, without ever tight-looping if offline
@@ -1535,7 +1576,7 @@ export function startCloudflareEventStream(
       ws = socket;
 
       socket.onopen = () => {
-        if (closed) {
+        if (closed || isNativeBackgrounded()) {
           socket.close();
           return;
         }
@@ -1572,7 +1613,7 @@ export function startCloudflareEventStream(
       };
 
       socket.onmessage = (msgEvent) => {
-        if (closed) return;
+        if (closed || isNativeBackgrounded()) return;
         if (pongTimeoutTimer) {
           clearTimeout(pongTimeoutTimer);
           pongTimeoutTimer = null;
@@ -1653,7 +1694,7 @@ export function startCloudflareEventStream(
           clearTimeout(pongTimeoutTimer);
           pongTimeoutTimer = null;
         }
-        if (closed) return;
+        if (closed || isNativeBackgrounded()) return;
 
         consecutiveWsFailures += 1;
         // If DO WebSocket isn't deployed yet, retry WS gently every 60s while fast pull handles delivery
@@ -1663,7 +1704,9 @@ export function startCloudflareEventStream(
       };
     } catch {
       wsConnected = false;
-      reconnectTimer = setTimeout(connectWebSocket, 15000);
+      if (!isNativeBackgrounded()) {
+        reconnectTimer = setTimeout(connectWebSocket, 15000);
+      }
     }
   };
 
@@ -1671,7 +1714,7 @@ export function startCloudflareEventStream(
   pullCloudflareEvents(uid, isAdmin, options)
     .catch(() => {})
     .finally(() => {
-      if (!closed) connectWebSocket();
+      if (!closed && !isNativeBackgrounded()) connectWebSocket();
     });
 
   // Fallback pull loop runs ONLY while WebSocket is disconnected (zero extra traffic when WS is live)
@@ -1684,6 +1727,17 @@ export function startCloudflareEventStream(
 
   const handleWakeReconnect = () => {
     if (closed) return;
+    if (isNativeBackgrounded()) {
+      clearTimers();
+      if (ws) {
+        try {
+          ws.close();
+        } catch {}
+        ws = null;
+      }
+      wsConnected = false;
+      return;
+    }
     if (typeof navigator !== "undefined" && !navigator.onLine) return;
     if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
     pullCloudflareEvents(uid, isAdmin, options).catch(() => {});

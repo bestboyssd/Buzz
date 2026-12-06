@@ -1714,23 +1714,50 @@ export function Analytics() {
       {/* ========================================================================
           STORE INTELLIGENCE HUB (Read-Only, 100% Existing Catalog Grounded)
          ======================================================================== */}
-      <section className="flex-1 flex flex-col">
+      <section className="flex-1 flex flex-col pt-1">
         {/* Section Header */}
-        <div className="flex items-center justify-between px-1 mb-3">
-          <div className="flex items-center gap-2 min-w-0">
-            <Sparkles size={15} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
-            <h2 className="text-base font-extrabold tracking-tight text-slate-900 dark:text-white truncate">
-              Store Intelligence
-            </h2>
+        <div className="flex items-end justify-between gap-3 px-1 mb-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <span className="w-6 h-6 rounded-lg bg-indigo-500/10 dark:bg-indigo-500/15 border border-indigo-500/20 dark:border-indigo-400/20 flex items-center justify-center shrink-0">
+                <Sparkles size={13} className="text-indigo-600 dark:text-indigo-400" />
+              </span>
+              <h2 className="text-[15px] font-extrabold tracking-tight text-slate-900 dark:text-white truncate">
+                Store Intelligence
+              </h2>
+            </div>
+            <p className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-1 pl-8 truncate">
+              {products.length} SKUs · {bills.length} bills · Live ledger
+            </p>
           </div>
 
           {aiTab === 'buy_next' && products.length > 0 && (
             <button
               type="button"
               onClick={handleCopyShoppingList}
-              className="h-8 px-3 rounded-xl bg-slate-900 dark:bg-indigo-600 hover:bg-slate-800 dark:hover:bg-indigo-500 text-white text-[11px] font-bold flex items-center gap-1.5 transition-all active:scale-95 whitespace-nowrap shrink-0 cursor-pointer"
+              className="h-8 px-3 rounded-xl bg-slate-900 dark:bg-indigo-600 hover:bg-slate-800 dark:hover:bg-indigo-500 text-white text-[11px] font-bold flex items-center gap-1.5 transition-all active:scale-95 whitespace-nowrap shrink-0 cursor-pointer shadow-2xs"
             >
               {copiedShoppingList ? (
+                <>
+                  <Check size={12} className="text-emerald-300" />
+                  <span>Copied List</span>
+                </>
+              ) : (
+                <>
+                  <Copy size={12} />
+                  <span>Copy Order</span>
+                </>
+              )}
+            </button>
+          )}
+
+          {aiTab === 'advisor' && !aiLoading && aiResponse && (
+            <button
+              type="button"
+              onClick={handleCopyAiAdvice}
+              className="h-8 px-3 rounded-xl bg-slate-900 dark:bg-indigo-600 hover:bg-slate-800 dark:hover:bg-indigo-500 text-white text-[11px] font-bold flex items-center gap-1.5 transition-all active:scale-95 whitespace-nowrap shrink-0 cursor-pointer shadow-2xs"
+            >
+              {copiedAiAdvice ? (
                 <>
                   <Check size={12} className="text-emerald-300" />
                   <span>Copied</span>
@@ -1738,14 +1765,14 @@ export function Analytics() {
               ) : (
                 <>
                   <Copy size={12} />
-                  <span>Copy List</span>
+                  <span>Copy Brief</span>
                 </>
               )}
             </button>
           )}
         </div>
 
-        {/* 4-Tab Feature Slider */}
+        {/* 4-Tab Segmented Control */}
         <div
           ref={aiTrackRef}
           onTouchStart={handleAiTrackTouchMove}
@@ -1765,7 +1792,7 @@ export function Analytics() {
               setAiTab(next);
             }
           }}
-          className="relative grid grid-cols-4 p-1 mb-3.5 bg-slate-200/70 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-800 rounded-2xl select-none touch-pan-y isolate"
+          className="relative grid grid-cols-4 p-1 mb-3.5 bg-slate-200/75 dark:bg-[#141824] border border-slate-200/90 dark:border-white/[0.07] rounded-2xl select-none touch-pan-y isolate shadow-2xs"
         >
           <div
             aria-hidden="true"
@@ -1774,7 +1801,7 @@ export function Analytics() {
               transform: `translate3d(${activeAiTabIndex * 100}%, 0, 0)`,
               transition: 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)',
             }}
-            className="absolute top-1 bottom-1 left-1 bg-white dark:bg-slate-800 border border-slate-200/60 dark:border-slate-700/80 rounded-xl shadow-2xs pointer-events-none will-change-transform"
+            className="absolute top-1 bottom-1 left-1 bg-white dark:bg-[#23293a] border border-slate-200/80 dark:border-white/[0.09] rounded-xl shadow-xs pointer-events-none will-change-transform"
           />
           {aiTabs.map((tab) => {
             const active = aiTab === tab.id;
@@ -1788,23 +1815,25 @@ export function Analytics() {
                     setAiTab(tab.id);
                   }
                 }}
-                className={`relative z-10 h-9 px-1 rounded-xl text-[11px] font-bold outline-none transition-colors duration-200 flex items-center justify-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`relative z-10 h-9 px-1.5 rounded-xl text-[11px] font-bold outline-none transition-colors duration-200 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                   active
-                    ? 'text-slate-900 dark:text-white'
+                    ? 'text-slate-950 dark:text-white'
                     : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                 }`}
               >
-                {tab.icon}
+                <span className={active ? 'text-indigo-600 dark:text-indigo-400' : 'opacity-75'}>
+                  {tab.icon}
+                </span>
                 <span>{tab.label}</span>
               </button>
             );
           })}
         </div>
 
-        {/* AI Feature Content Area */}
+        {/* Store Intelligence Content Area */}
         <AnimatePresence mode="wait">
           {/* ====================================================================
-              TAB 1: BUY NEXT (Restock Planner)
+              TAB 1: BUY NEXT (14-Day Restock Ledger)
              ==================================================================== */}
           {aiTab === 'buy_next' && (
             <motion.div
@@ -1817,54 +1846,82 @@ export function Analytics() {
             >
               <div className="rounded-3xl bg-white dark:bg-[#1b1f2b] border border-slate-200/80 dark:border-white/[0.07] shadow-xs overflow-hidden">
                 {products.length > 0 && (
-                  <div className="grid grid-cols-3 divide-x divide-slate-200/70 dark:divide-slate-800 border-b border-slate-200/70 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 p-3 text-center">
-                    <div className="min-w-0 tactile-row">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 block whitespace-nowrap">
-                        Priority
-                      </span>
-                      <span className="font-mono tabular-nums font-extrabold text-slate-900 dark:text-white text-xs sm:text-sm mt-0.5 block whitespace-nowrap">
-                        {Math.min(6, aiInsights.topWatchList.length)} items
-                      </span>
+                  <>
+                    {/* 3-Column Executive Restock Summary */}
+                    <div className="grid grid-cols-3 divide-x divide-slate-200/70 dark:divide-white/[0.06] border-b border-slate-200/70 dark:border-white/[0.06] bg-slate-50/70 dark:bg-slate-950/40">
+                      <div className="p-3 min-w-0">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 block whitespace-nowrap">
+                          Action Queue
+                        </span>
+                        <div className="mt-1 flex items-baseline gap-1">
+                          <span className="font-mono tabular-nums font-black text-slate-900 dark:text-white text-sm sm:text-base">
+                            {Math.min(6, aiInsights.topWatchList.length)}
+                          </span>
+                          <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                            / {products.length} SKUs
+                          </span>
+                        </div>
+                        <span className="text-[10px] font-mono tabular-nums text-rose-600 dark:text-rose-400 mt-0.5 block truncate">
+                          {aiInsights.hasUrgentRestock
+                            ? `${aiInsights.topWatchList.filter((i) => i.urgency === 'critical' || i.urgency === 'soon').length} urgent restock`
+                            : '14d buffer healthy'}
+                        </span>
+                      </div>
+
+                      <div className="p-3 min-w-0">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 block whitespace-nowrap">
+                          Order Volume
+                        </span>
+                        <span className="font-mono tabular-nums font-black text-indigo-600 dark:text-indigo-400 text-sm sm:text-base mt-1 block whitespace-nowrap">
+                          +{aiInsights.totalBuyUnits} u
+                        </span>
+                        <span className="text-[10px] font-mono tabular-nums text-slate-400 dark:text-slate-500 mt-0.5 block truncate">
+                          14-day target cover
+                        </span>
+                      </div>
+
+                      <div className="p-3 min-w-0">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 block whitespace-nowrap">
+                          Est. Outlay
+                        </span>
+                        <span className="font-mono tabular-nums font-black text-emerald-600 dark:text-emerald-400 text-sm sm:text-base mt-1 block truncate">
+                          ₹{formatPrice(aiInsights.estRestockBudget)}
+                        </span>
+                        <span className="text-[10px] font-mono tabular-nums text-slate-400 dark:text-slate-500 mt-0.5 block truncate">
+                          Catalog unit value
+                        </span>
+                      </div>
                     </div>
-                    <div className="min-w-0 tactile-row">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 block whitespace-nowrap">
-                        Order Qty
-                      </span>
-                      <span className="font-mono tabular-nums font-extrabold text-indigo-600 dark:text-indigo-400 text-xs sm:text-sm mt-0.5 block whitespace-nowrap">
-                        +{aiInsights.totalBuyUnits} units
-                      </span>
+
+                    {/* Ledger Column Header Rail */}
+                    <div className="px-4 py-2 border-b border-slate-200/60 dark:border-white/[0.05] bg-slate-50/30 dark:bg-slate-900/30 flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                      <span>SKU · 14d Coverage Meter</span>
+                      <span>Recommended Order</span>
                     </div>
-                    <div className="min-w-0 tactile-row">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 block whitespace-nowrap">
-                        Est. Value
-                      </span>
-                      <span className="font-mono tabular-nums font-extrabold text-emerald-600 dark:text-emerald-400 text-xs sm:text-sm mt-0.5 block truncate">
-                        ₹{formatPrice(aiInsights.estRestockBudget)}
-                      </span>
-                    </div>
-                  </div>
+                  </>
                 )}
 
                 {products.length === 0 ? (
-                  <div className="py-10 px-6 text-center">
-                    <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
+                  <div className="py-12 px-6 text-center">
+                    <p className="text-sm font-bold text-slate-700 dark:text-slate-300">
                       No products in catalog
                     </p>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                      Add products in the Stock tab to see restock quantities.
+                      Add products in the Stock tab to compute 14-day restock targets.
                     </p>
                   </div>
                 ) : (
-                  <div className="divide-y divide-slate-200/65 dark:divide-slate-800/80">
+                  <div className="divide-y divide-slate-200/65 dark:divide-white/[0.06]">
                     {aiInsights.topWatchList.slice(0, 6).map((item, idx) => {
                       const isCritical = item.urgency === 'critical';
                       const isSoon = item.urgency === 'soon';
                       const imgUrl = getImageUrl(item.image);
+                      const unitOutlay = item.price;
 
                       return (
                         <motion.div
                           key={item.id || item.name}
-                          initial={{ opacity: 0, y: 10 }}
+                          initial={{ opacity: 0, y: 8 }}
                           animate={{ opacity: 1, y: 0 }}
                           transition={{
                             type: 'spring',
@@ -1872,9 +1929,10 @@ export function Analytics() {
                             damping: 32,
                             delay: Math.min(idx * 0.035, 0.18),
                           }}
-                          className="p-3.5 flex items-center justify-between gap-3 tactile-row"
+                          className="px-3.5 py-3 flex items-center justify-between gap-3 tactile-row"
                         >
-                          <div className="w-11 h-11 rounded-2xl overflow-hidden shrink-0 bg-slate-100 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700/60">
+                          {/* Product Avatar with Urgency Indicator */}
+                          <div className="relative w-11 h-11 rounded-2xl overflow-hidden shrink-0 bg-slate-100 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700/60">
                             {imgUrl ? (
                               <img
                                 src={imgUrl}
@@ -1894,15 +1952,32 @@ export function Analytics() {
                                 monogramSize="bottom-0 right-[2px] text-[22px] font-black"
                               />
                             )}
+                            <span
+                              aria-hidden="true"
+                              className={`absolute top-1 left-1 w-2 h-2 rounded-full ring-2 ring-white dark:ring-[#1b1f2b] ${
+                                isCritical
+                                  ? 'bg-rose-500'
+                                  : isSoon
+                                  ? 'bg-amber-500'
+                                  : 'bg-indigo-500'
+                              }`}
+                            />
                           </div>
 
+                          {/* Product Identity, Status & Coverage Bar */}
                           <div className="min-w-0 flex-1">
-                            <h4 className="font-bold text-sm text-slate-900 dark:text-slate-100 truncate">
-                              {item.name}
-                            </h4>
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="text-[10px] font-mono tabular-nums text-slate-400 dark:text-slate-500 shrink-0">
+                                0{idx + 1}
+                              </span>
+                              <h4 className="font-bold text-sm text-slate-900 dark:text-slate-100 truncate">
+                                {item.name}
+                              </h4>
+                            </div>
+
                             <div className="flex items-center gap-1.5 text-[11px] mt-0.5 font-mono tabular-nums truncate">
                               <span
-                                className={`font-semibold ${
+                                className={`font-bold ${
                                   isCritical
                                     ? 'text-rose-600 dark:text-rose-400'
                                     : isSoon
@@ -1918,8 +1993,9 @@ export function Analytics() {
                               </span>
                             </div>
 
-                            <div className="mt-1.5 flex items-center gap-2">
-                              <div className="flex-1 h-1.5 rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden">
+                            {/* 14-Day Stock Coverage Meter */}
+                            <div className="mt-2 flex items-center gap-2.5">
+                              <div className="flex-1 h-1.5 rounded-full bg-slate-200/80 dark:bg-slate-800/90 overflow-hidden">
                                 <motion.div
                                   initial={{ width: 0 }}
                                   animate={{ width: `${Math.max(6, item.coveragePct)}%` }}
@@ -1938,13 +2014,14 @@ export function Analytics() {
                                   }`}
                                 />
                               </div>
-                              <span className="text-[10.5px] font-mono tabular-nums text-slate-400 dark:text-slate-500 shrink-0">
-                                {item.stock}/{item.target14dStock}
+                              <span className="text-[10.5px] font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
+                                {item.stock}/{item.target14dStock}u
                               </span>
                             </div>
                           </div>
 
-                          <div className="text-right shrink-0 pl-2.5 border-l border-slate-200/70 dark:border-slate-800">
+                          {/* Right-Aligned Recommended Order Column */}
+                          <div className="text-right shrink-0 pl-3 border-l border-slate-200/70 dark:border-white/[0.06] min-w-[74px]">
                             <span
                               className={`text-sm font-black font-mono tabular-nums block whitespace-nowrap ${
                                 isCritical
@@ -1956,8 +2033,8 @@ export function Analytics() {
                             >
                               +{item.recommendedBuyQty} u
                             </span>
-                            <span className="text-[10.5px] font-mono tabular-nums text-slate-400 dark:text-slate-500 block whitespace-nowrap">
-                              ₹{formatPrice(item.recommendedBuyQty * item.price)}
+                            <span className="text-[10.5px] font-mono tabular-nums text-slate-500 dark:text-slate-400 block whitespace-nowrap mt-0.5">
+                              ₹{formatPrice(item.recommendedBuyQty * unitOutlay)}
                             </span>
                           </div>
                         </motion.div>
@@ -1970,7 +2047,7 @@ export function Analytics() {
           )}
 
           {/* ====================================================================
-              TAB 2: VELOCITY (Top Products, Categories & Overstock)
+              TAB 2: VELOCITY (Top Products, Category Mix & Locked Capital)
              ==================================================================== */}
           {aiTab === 'velocity' && (
             <motion.div
@@ -1981,31 +2058,42 @@ export function Analytics() {
               transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
               className="space-y-3.5 flex-1 flex flex-col transform-gpu"
             >
+              {/* 30-Day Product Velocity Leaderboard */}
               <div className="rounded-3xl bg-white dark:bg-[#1b1f2b] border border-slate-200/80 dark:border-white/[0.07] shadow-xs overflow-hidden">
-                <div className="px-4 py-3 border-b border-slate-200/70 dark:border-slate-800 flex items-center justify-between bg-slate-50/50 dark:bg-slate-950/40">
-                  <span className="text-xs font-extrabold text-slate-900 dark:text-white">
-                    Top Selling Products (30d)
-                  </span>
-                  <span className="text-[11px] font-mono tabular-nums text-slate-400">
-                    Sales · Profit
+                <div className="px-4 py-3 border-b border-slate-200/70 dark:border-white/[0.06] flex items-center justify-between bg-slate-50/60 dark:bg-slate-950/40">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Flame size={14} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
+                    <span className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                      30-Day Revenue Leaders
+                    </span>
+                  </div>
+                  <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 dark:text-slate-500 shrink-0">
+                    Sales · Net Margin
                   </span>
                 </div>
 
                 {aiInsights.topChampions.length === 0 ? (
-                  <p className="text-xs text-slate-500 p-6 text-center">
-                    Complete bills to view product velocity rankings.
-                  </p>
+                  <div className="p-8 text-center">
+                    <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      No 30-day sales recorded yet
+                    </p>
+                    <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-1">
+                      Complete bills to rank product revenue and profit contribution.
+                    </p>
+                  </div>
                 ) : (
-                  <div className="divide-y divide-slate-200/65 dark:divide-slate-800/80">
+                  <div className="divide-y divide-slate-200/65 dark:divide-white/[0.06]">
                     {aiInsights.topChampions.map((item, idx) => {
                       const barPct = Math.max(
                         8,
                         Math.round((item.rev30d / aiInsights.maxChampionRev) * 100)
                       );
+                      const imgUrl = getImageUrl(item.image);
+
                       return (
                         <motion.div
                           key={item.id || idx}
-                          initial={{ opacity: 0, y: 10 }}
+                          initial={{ opacity: 0, y: 8 }}
                           animate={{ opacity: 1, y: 0 }}
                           transition={{
                             type: 'spring',
@@ -2013,18 +2101,50 @@ export function Analytics() {
                             damping: 32,
                             delay: Math.min(idx * 0.04, 0.2),
                           }}
-                          className="p-3.5 flex items-center gap-3 tactile-row"
+                          className="px-3.5 py-3 flex items-center gap-3 tactile-row"
                         >
-                          <span className="w-5 text-[11px] font-mono tabular-nums font-bold text-slate-400 dark:text-slate-500 shrink-0">
+                          {/* Rank Index */}
+                          <span
+                            className={`w-5 text-[11px] font-mono tabular-nums font-black shrink-0 ${
+                              idx === 0
+                                ? 'text-indigo-600 dark:text-indigo-400'
+                                : 'text-slate-400 dark:text-slate-500'
+                            }`}
+                          >
                             0{idx + 1}
                           </span>
+
+                          {/* Compact Product Thumbnail */}
+                          <div className="w-9 h-9 rounded-xl overflow-hidden shrink-0 bg-slate-100 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700/60">
+                            {imgUrl ? (
+                              <img
+                                src={imgUrl}
+                                alt={item.name}
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <ProductImagePlaceholder
+                                name={item.name}
+                                category={item.category}
+                                size={13}
+                                rounded="rounded-xl"
+                                className="w-full h-full"
+                                showBorder={false}
+                                showShadow={false}
+                                monogramSize="bottom-0 right-[2px] text-[18px] font-black"
+                              />
+                            )}
+                          </div>
+
+                          {/* Product Velocity Metrics & Share Bar */}
                           <div className="min-w-0 flex-1">
-                            <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-baseline justify-between gap-2">
                               <p className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
                                 {item.name}
                               </p>
                               <div className="text-right shrink-0 font-mono tabular-nums whitespace-nowrap">
-                                <span className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white">
+                                <span className="text-xs sm:text-sm font-black text-slate-900 dark:text-white">
                                   ₹{formatPrice(item.rev30d)}
                                 </span>
                                 <span
@@ -2038,16 +2158,20 @@ export function Analytics() {
                                 </span>
                               </div>
                             </div>
+
                             <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5">
                               <span className="truncate">
                                 {item.units30d} sold ·{' '}
                                 {item.activeBuyCost > 0
                                   ? `Buy ₹${formatPrice(item.activeBuyCost)} → ₹${formatPrice(item.price)}`
-                                  : `No buy price → ₹${formatPrice(item.price)}`}
+                                  : `Retail ₹${formatPrice(item.price)}`}
                               </span>
-                              <span className="shrink-0 ml-2">{item.revSharePct}%</span>
+                              <span className="shrink-0 ml-2 font-semibold text-slate-600 dark:text-slate-300">
+                                {item.revSharePct}% share
+                              </span>
                             </div>
-                            <div className="w-full h-1.5 rounded-full bg-slate-200/70 dark:bg-slate-800 mt-1.5 overflow-hidden">
+
+                            <div className="w-full h-1.5 rounded-full bg-slate-200/75 dark:bg-slate-800/90 mt-1.5 overflow-hidden">
                               <motion.div
                                 initial={{ width: 0 }}
                                 animate={{ width: `${barPct}%` }}
@@ -2057,7 +2181,11 @@ export function Analytics() {
                                   damping: 26,
                                   delay: Math.min(idx * 0.045, 0.22),
                                 }}
-                                className="h-full rounded-full bg-indigo-500 dark:bg-indigo-400"
+                                className={`h-full rounded-full ${
+                                  idx === 0
+                                    ? 'bg-indigo-600 dark:bg-indigo-400'
+                                    : 'bg-indigo-500/75 dark:bg-indigo-400/70'
+                                }`}
                               />
                             </div>
                           </div>
@@ -2068,65 +2196,123 @@ export function Analytics() {
                 )}
               </div>
 
+              {/* Category Share Breakdown with Proportional Stacked Bar */}
               {aiInsights.categoryBreakdown.length > 0 && (
                 <div className="rounded-3xl bg-white dark:bg-[#1b1f2b] border border-slate-200/80 dark:border-white/[0.07] shadow-xs overflow-hidden">
-                  <div className="px-4 py-3 border-b border-slate-200/70 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40">
+                  <div className="px-4 py-3 border-b border-slate-200/70 dark:border-white/[0.06] bg-slate-50/60 dark:bg-slate-950/40 flex items-center justify-between">
                     <h3 className="text-xs font-extrabold text-slate-900 dark:text-white">
-                      Category Share
+                      Category Mix (30d)
                     </h3>
+                    <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                      {aiInsights.categoryBreakdown.length} categories
+                    </span>
                   </div>
-                  <div className="divide-y divide-slate-200/65 dark:divide-slate-800/80">
-                    {aiInsights.categoryBreakdown.map((cat) => (
-                      <div key={cat.name} className="px-4 py-3 flex items-center justify-between gap-3 tactile-row">
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center justify-between text-xs font-bold text-slate-900 dark:text-slate-100">
-                            <span className="truncate">{cat.name}</span>
-                            <span className="font-mono tabular-nums whitespace-nowrap ml-2">
-                              ₹{formatPrice(cat.revenue)} ·{' '}
-                              <span
-                                className={
-                                  cat.profit >= 0
-                                    ? 'text-emerald-600 dark:text-emerald-400'
-                                    : 'text-rose-600 dark:text-rose-400'
-                                }
-                              >
-                                {formatSignedMoney(cat.profit, true)}
+
+                  {/* Proportional Distribution Strip */}
+                  <div className="px-4 pt-3 pb-1">
+                    <div className="h-2 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden flex gap-0.5">
+                      {aiInsights.categoryBreakdown.map((cat, idx) => {
+                        const colors = [
+                          'bg-indigo-600 dark:bg-indigo-400',
+                          'bg-emerald-500 dark:bg-emerald-400',
+                          'bg-amber-500 dark:bg-amber-400',
+                          'bg-sky-500 dark:bg-sky-400',
+                        ];
+                        return (
+                          <div
+                            key={cat.name}
+                            style={{ width: `${Math.max(6, cat.sharePct)}%` }}
+                            className={`h-full first:rounded-l-full last:rounded-r-full ${
+                              colors[idx % colors.length]
+                            }`}
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="divide-y divide-slate-200/65 dark:divide-white/[0.06]">
+                    {aiInsights.categoryBreakdown.map((cat, idx) => {
+                      const dotColors = [
+                        'bg-indigo-600 dark:bg-indigo-400',
+                        'bg-emerald-500 dark:bg-emerald-400',
+                        'bg-amber-500 dark:bg-amber-400',
+                        'bg-sky-500 dark:bg-sky-400',
+                      ];
+                      return (
+                        <div
+                          key={cat.name}
+                          className="px-4 py-3 flex items-center justify-between gap-3 tactile-row"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between text-xs font-bold text-slate-900 dark:text-slate-100">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className={`w-2 h-2 rounded-full shrink-0 ${
+                                    dotColors[idx % dotColors.length]
+                                  }`}
+                                />
+                                <span className="truncate">{cat.name}</span>
+                                <span className="text-[10.5px] font-mono tabular-nums text-slate-400 dark:text-slate-500 shrink-0">
+                                  {cat.sharePct}%
+                                </span>
+                              </div>
+                              <span className="font-mono tabular-nums whitespace-nowrap ml-2">
+                                ₹{formatPrice(cat.revenue)} ·{' '}
+                                <span
+                                  className={
+                                    cat.profit >= 0
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : 'text-rose-600 dark:text-rose-400'
+                                  }
+                                >
+                                  {formatSignedMoney(cat.profit, true)}
+                                </span>
                               </span>
-                            </span>
+                            </div>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5 pl-4">
+                              {cat.itemCount} SKUs · {cat.units} sold · {cat.stockUnits} in stock
+                            </p>
                           </div>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5">
-                            {cat.itemCount} items · {cat.units} sold · {cat.stockUnits} in stock
-                          </p>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}
 
+              {/* Slow / Overstocked Capital Ledger */}
               {aiInsights.slowMovers.length > 0 && (
                 <div className="rounded-3xl bg-white dark:bg-[#1b1f2b] border border-amber-300/70 dark:border-amber-500/25 shadow-xs overflow-hidden">
-                  <div className="px-4 py-3 border-b border-amber-200/60 dark:border-amber-500/15 flex items-center justify-between bg-amber-50/40 dark:bg-amber-500/[0.04]">
-                    <div className="flex items-center gap-1.5">
-                      <AlertTriangle size={14} className="text-amber-600 dark:text-amber-400 shrink-0" />
+                  <div className="px-4 py-3 border-b border-amber-200/60 dark:border-amber-500/15 flex items-center justify-between bg-amber-50/50 dark:bg-amber-500/[0.05]">
+                    <div className="flex items-center gap-2">
+                      <AlertTriangle
+                        size={14}
+                        className="text-amber-600 dark:text-amber-400 shrink-0"
+                      />
                       <span className="text-xs font-extrabold text-slate-900 dark:text-white">
-                        Slow / Overstocked
+                        Slow-Moving Stock
                       </span>
                     </div>
                     <span className="text-[11px] font-mono tabular-nums font-bold text-amber-700 dark:text-amber-400">
-                      ₹{formatPrice(aiInsights.lockedCapital)} tied up
+                      ₹{formatPrice(aiInsights.lockedCapital)} capital held
                     </span>
                   </div>
-                  <div className="divide-y divide-slate-200/60 dark:divide-slate-800/80">
+                  <div className="divide-y divide-slate-200/60 dark:divide-white/[0.06]">
                     {aiInsights.slowMovers.map((item) => (
                       <div
                         key={item.id || item.name}
-                        className="px-4 py-2.5 flex items-center justify-between text-xs gap-2 tactile-row"
+                        className="px-4 py-2.5 flex items-center justify-between text-xs gap-3 tactile-row"
                       >
-                        <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
-                          {item.name} ({item.stock} in stock)
-                        </span>
-                        <span className="font-mono tabular-nums text-amber-700 dark:text-amber-400 font-bold shrink-0">
+                        <div className="min-w-0">
+                          <span className="font-bold text-slate-800 dark:text-slate-200 truncate block">
+                            {item.name}
+                          </span>
+                          <span className="text-[10.5px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                            {item.stock} in stock · {item.units30d} sold (30d)
+                          </span>
+                        </div>
+                        <span className="font-mono tabular-nums text-amber-700 dark:text-amber-400 font-extrabold shrink-0">
                           ₹{formatPrice(item.stock * item.price)}
                         </span>
                       </div>
@@ -2138,7 +2324,7 @@ export function Analytics() {
           )}
 
           {/* ====================================================================
-              TAB 3: PATTERNS (7-Day Forecast, Rush Hours & Combos)
+              TAB 3: PATTERNS (7-Day Forecast, Traffic Rhythm, Rush Hours & Combos)
              ==================================================================== */}
           {aiTab === 'patterns' && (
             <motion.div
@@ -2149,52 +2335,78 @@ export function Analytics() {
               transition={{ duration: 0.18 }}
               className="space-y-3.5 flex-1 flex flex-col"
             >
-              <div className="rounded-3xl bg-white/90 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-800/90 shadow-xs overflow-hidden">
-                <div className="p-4 border-b border-slate-200/70 dark:border-slate-800 grid grid-cols-2 gap-4">
+              {/* Forecast & Basket KPI Card + Weekly Traffic Rhythm */}
+              <div className="rounded-3xl bg-white dark:bg-[#1b1f2b] border border-slate-200/80 dark:border-white/[0.07] shadow-xs overflow-hidden">
+                <div className="p-4 border-b border-slate-200/70 dark:border-white/[0.06] grid grid-cols-2 gap-4 bg-slate-50/40 dark:bg-slate-950/30">
                   <div className="min-w-0">
-                    <span className="text-[10.5px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 block whitespace-nowrap">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 block whitespace-nowrap">
                       7-Day Forecast
                     </span>
-                    <p className="text-xl sm:text-2xl font-black font-mono tabular-nums text-indigo-600 dark:text-indigo-400 mt-0.5 truncate">
+                    <p className="text-xl sm:text-2xl font-black font-mono tabular-nums text-indigo-600 dark:text-indigo-400 mt-1 truncate">
                       ₹{formatPrice(aiInsights.projectedNext7d)}
                     </p>
-                    <p className="text-[11px] font-mono tabular-nums text-emerald-600 dark:text-emerald-400 font-semibold mt-0.5 whitespace-nowrap">
-                      {aiInsights.growthPct >= 0
-                        ? `+${aiInsights.growthPct}%`
-                        : `${aiInsights.growthPct}%`}{' '}
-                      7d trend
-                    </p>
+                    <div className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums mt-1 truncate">
+                      <span
+                        className={`font-bold ${
+                          aiInsights.growthPct >= 0
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        {aiInsights.growthPct >= 0
+                          ? `+${aiInsights.growthPct}%`
+                          : `${aiInsights.growthPct}%`}
+                      </span>
+                      <span className="text-slate-300 dark:text-slate-600">·</span>
+                      <span className="text-slate-500 dark:text-slate-400 truncate">
+                        7d trend
+                      </span>
+                    </div>
                   </div>
 
-                  <div className="border-l border-slate-200/70 dark:border-slate-800 pl-4 min-w-0">
-                    <span className="text-[10.5px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 block whitespace-nowrap">
+                  <div className="border-l border-slate-200/70 dark:border-white/[0.06] pl-4 min-w-0">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 block whitespace-nowrap">
                       Avg Bill Value
                     </span>
-                    <p className="text-xl sm:text-2xl font-black font-mono tabular-nums text-slate-900 dark:text-white mt-0.5 truncate">
+                    <p className="text-xl sm:text-2xl font-black font-mono tabular-nums text-slate-900 dark:text-white mt-1 truncate">
                       ₹{formatPrice(aiInsights.avgOrderValue)}
                     </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                      Peak: <strong className="text-slate-800 dark:text-slate-200">{aiInsights.peakDayName}</strong>
+                    <p className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-1 truncate">
+                      Peak:{' '}
+                      <strong className="font-sans font-bold text-slate-800 dark:text-slate-200">
+                        {aiInsights.peakDayName}
+                      </strong>
                     </p>
                   </div>
                 </div>
 
-                <div className="p-4 bg-slate-50/40 dark:bg-slate-950/30">
-                  <div className="flex items-center justify-between text-xs mb-3">
-                    <span className="font-bold text-slate-700 dark:text-slate-300">
+                {/* 7-Day Traffic Rhythm Vertical Bars */}
+                <div className="p-4">
+                  <div className="flex items-center justify-between text-xs mb-3.5">
+                    <span className="font-extrabold text-slate-800 dark:text-slate-200">
                       Weekly Traffic Rhythm
                     </span>
-                    <span className="font-mono tabular-nums text-slate-400 text-[11px]">
-                      {aiInsights.billsLast7d} bills (7d)
+                    <span className="font-mono tabular-nums text-slate-400 dark:text-slate-500 text-[11px]">
+                      {aiInsights.billsLast7d} bills (7d) · Peak {aiInsights.peakDayName}
                     </span>
                   </div>
-                  <div className="grid grid-cols-7 gap-2 items-end h-20 pt-2">
+
+                  <div className="grid grid-cols-7 gap-2 items-end h-24 pt-1">
                     {aiInsights.weekdayBreakdown.map((day, idx) => (
                       <div
                         key={day.label}
                         className="flex flex-col items-center gap-1.5 h-full justify-end"
                       >
-                        <div className="w-full flex-1 flex items-end justify-center">
+                        <span
+                          className={`text-[9.5px] font-mono tabular-nums leading-none ${
+                            day.isPeak
+                              ? 'font-bold text-indigo-600 dark:text-indigo-400'
+                              : 'text-slate-400 dark:text-slate-500'
+                          }`}
+                        >
+                          {day.count > 0 ? `${day.count}b` : '–'}
+                        </span>
+                        <div className="w-full max-w-[26px] flex-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 flex items-end overflow-hidden p-0.5">
                           <motion.div
                             initial={{ height: 0 }}
                             animate={{ height: `${day.pct}%` }}
@@ -2204,19 +2416,19 @@ export function Analytics() {
                               damping: 26,
                               delay: idx * 0.03,
                             }}
-                            className={`w-full max-w-[22px] rounded-t-md ${
+                            className={`w-full rounded-md ${
                               day.isPeak
                                 ? 'bg-indigo-600 dark:bg-indigo-400'
                                 : day.total > 0
-                                ? 'bg-indigo-300/80 dark:bg-indigo-500/40'
-                                : 'bg-slate-200 dark:bg-slate-800'
+                                ? 'bg-indigo-400/75 dark:bg-indigo-500/45'
+                                : 'bg-slate-200/70 dark:bg-slate-700/40'
                             }`}
                           />
                         </div>
                         <span
                           className={`text-[10px] font-mono tabular-nums ${
                             day.isPeak
-                              ? 'font-bold text-indigo-600 dark:text-indigo-300'
+                              ? 'font-extrabold text-indigo-600 dark:text-indigo-300'
                               : 'text-slate-500 dark:text-slate-400'
                           }`}
                         >
@@ -2228,31 +2440,47 @@ export function Analytics() {
                 </div>
               </div>
 
-              <div className="rounded-3xl bg-white/90 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-800/90 shadow-xs overflow-hidden">
-                <div className="px-4 py-3 border-b border-slate-200/70 dark:border-slate-800 flex items-center justify-between bg-slate-50/50 dark:bg-slate-950/40">
-                  <span className="text-xs font-extrabold text-slate-900 dark:text-white">
-                    Store Rush Hours
+              {/* Store Rush Hours (Time-of-Day Shift Breakdown) */}
+              <div className="rounded-3xl bg-white dark:bg-[#1b1f2b] border border-slate-200/80 dark:border-white/[0.07] shadow-xs overflow-hidden">
+                <div className="px-4 py-3 border-b border-slate-200/70 dark:border-white/[0.06] flex items-center justify-between bg-slate-50/60 dark:bg-slate-950/40">
+                  <div className="flex items-center gap-2">
+                    <Clock size={14} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
+                    <span className="text-xs font-extrabold text-slate-900 dark:text-white">
+                      Shift & Rush Hours
+                    </span>
+                  </div>
+                  <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                    Revenue · Bills
                   </span>
-                  <Clock size={14} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
                 </div>
 
-                <div className="divide-y divide-slate-200/65 dark:divide-slate-800/80">
+                <div className="divide-y divide-slate-200/65 dark:divide-white/[0.06]">
                   {aiInsights.shiftBreakdown.map((shift, idx) => (
-                    <div key={shift.id} className="p-3.5 space-y-1.5">
+                    <div key={shift.id} className="px-4 py-3 space-y-1.5 tactile-row">
                       <div className="flex items-center justify-between text-xs gap-2">
-                        <div className="min-w-0 truncate">
+                        <div className="flex items-center gap-1.5 min-w-0 truncate">
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                              shift.isPeak
+                                ? 'bg-emerald-500 dark:bg-emerald-400'
+                                : 'bg-slate-300 dark:bg-slate-600'
+                            }`}
+                          />
                           <span className="font-bold text-slate-900 dark:text-slate-100">
                             {shift.label}
                           </span>
-                          <span className="text-slate-400 dark:text-slate-500 ml-1.5 font-mono tabular-nums text-[11px]">
-                            {shift.range}
+                          <span className="text-slate-400 dark:text-slate-500 font-mono tabular-nums text-[11px]">
+                            · {shift.range}
                           </span>
                         </div>
                         <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0">
-                          ₹{formatPrice(shift.revenue)} · {shift.bills}b
+                          ₹{formatPrice(shift.revenue)}{' '}
+                          <span className="text-slate-400 dark:text-slate-500 font-normal">
+                            · {shift.bills}b
+                          </span>
                         </span>
                       </div>
-                      <div className="w-full h-1.5 rounded-full bg-slate-200/70 dark:bg-slate-800 overflow-hidden">
+                      <div className="w-full h-1.5 rounded-full bg-slate-200/75 dark:bg-slate-800/90 overflow-hidden">
                         <motion.div
                           initial={{ width: 0 }}
                           animate={{ width: `${shift.pct}%` }}
@@ -2274,28 +2502,37 @@ export function Analytics() {
                 </div>
               </div>
 
+              {/* Frequently Co-Purchased Basket Pairs */}
               {aiInsights.combos.length > 0 && (
-                <div className="rounded-3xl bg-white/90 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-800/90 shadow-xs overflow-hidden">
-                  <div className="px-4 py-3 border-b border-slate-200/70 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40">
+                <div className="rounded-3xl bg-white dark:bg-[#1b1f2b] border border-slate-200/80 dark:border-white/[0.07] shadow-xs overflow-hidden">
+                  <div className="px-4 py-3 border-b border-slate-200/70 dark:border-white/[0.06] bg-slate-50/60 dark:bg-slate-950/40 flex items-center justify-between">
                     <h3 className="text-xs font-extrabold text-slate-900 dark:text-white">
-                      Frequently Bought Together
+                      Co-Purchased Basket Pairs
                     </h3>
+                    <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                      Pair Value
+                    </span>
                   </div>
-                  <div className="divide-y divide-slate-200/65 dark:divide-slate-800/80">
+                  <div className="divide-y divide-slate-200/65 dark:divide-white/[0.06]">
                     {aiInsights.combos.map((combo, idx) => (
                       <div
                         key={idx}
-                        className="px-4 py-3 flex items-center justify-between gap-3 text-xs"
+                        className="px-4 py-3 flex items-center justify-between gap-3 text-xs tactile-row"
                       >
-                        <div className="min-w-0">
-                          <p className="font-bold text-slate-900 dark:text-slate-100 truncate">
-                            {combo.title}
-                          </p>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                            {combo.frequencyLabel}
-                          </p>
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <span className="text-[10.5px] font-mono tabular-nums font-bold text-slate-400 dark:text-slate-500 mt-0.5 shrink-0">
+                            0{idx + 1}
+                          </span>
+                          <div className="min-w-0">
+                            <p className="font-bold text-slate-900 dark:text-slate-100 truncate">
+                              {combo.title}
+                            </p>
+                            <p className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-0.5">
+                              {combo.frequencyLabel}
+                            </p>
+                          </div>
                         </div>
-                        <span className="font-mono tabular-nums font-bold text-indigo-600 dark:text-indigo-400 shrink-0">
+                        <span className="font-mono tabular-nums font-black text-indigo-600 dark:text-indigo-400 shrink-0">
                           ₹{formatPrice(combo.regularPrice)}
                         </span>
                       </div>
@@ -2307,7 +2544,7 @@ export function Analytics() {
           )}
 
           {/* ====================================================================
-              TAB 4: ASK AI (Live Store Advisor)
+              TAB 4: ASK AI (Catalog-Grounded Live Store Advisor)
              ==================================================================== */}
           {aiTab === 'advisor' && (
             <motion.div
@@ -2318,42 +2555,49 @@ export function Analytics() {
               transition={{ duration: 0.18 }}
               className="space-y-3.5 flex-1 flex flex-col"
             >
-              <div className="rounded-3xl bg-white/90 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-800/90 shadow-xs overflow-hidden flex-1 flex flex-col justify-between">
-                <div className="px-4 py-3 border-b border-slate-200/70 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 flex items-center justify-between">
-                  <span className="text-xs font-extrabold text-slate-900 dark:text-white">
-                    AI Store Advisor ({products.length} items · {bills.length} bills)
+              <div className="rounded-3xl bg-white dark:bg-[#1b1f2b] border border-slate-200/80 dark:border-white/[0.07] shadow-xs overflow-hidden flex-1 flex flex-col justify-between">
+                {/* Advisor Grounding Bar */}
+                <div className="px-4 py-3 border-b border-slate-200/70 dark:border-white/[0.06] bg-slate-50/60 dark:bg-slate-950/40 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Zap size={14} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
+                    <span className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                      Store Strategy Briefs
+                    </span>
+                  </div>
+                  <span className="text-[10.5px] font-mono tabular-nums text-slate-400 dark:text-slate-500 shrink-0">
+                    {products.length} SKUs · {bills.length} bills
                   </span>
-                  <Zap size={14} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
                 </div>
 
-                <div className="p-4 space-y-3.5 flex-1 flex flex-col justify-between">
+                <div className="p-3.5 space-y-3.5 flex-1 flex flex-col justify-between">
+                  {/* 2x2 One-Tap Strategy Matrix */}
                   <div className="grid grid-cols-2 gap-2.5">
                     {[
                       {
                         idx: '01',
                         title: 'What to Buy Next',
-                        sub: 'Restock quantities',
+                        sub: '14d restock plan',
                         prompt:
                           'Looking strictly at my existing products list and their stock and sales velocity, which of my products should I buy next and in what quantities?',
                       },
                       {
                         idx: '02',
                         title: 'Top Profit Makers',
-                        sub: 'Best & slowest items',
+                        sub: 'Champions & slow SKUs',
                         prompt:
                           'Analyze my existing products and tell me which ones bring the most revenue and which ones are moving slowly.',
                       },
                       {
                         idx: '03',
                         title: 'Grow Daily Sales',
-                        sub: 'Based on my bills',
+                        sub: 'Basket & shift tactics',
                         prompt:
                           'Based on my recent bills and existing products, give me 3 practical tips to increase my daily sales and average bill value.',
                       },
                       {
                         idx: '04',
                         title: 'Cost & Net Margin',
-                        sub: 'Sales vs expenses',
+                        sub: 'Revenue vs outlays',
                         prompt:
                           'Audit my sales revenue vs recorded expenses and tell me how my net profit margin looks.',
                       },
@@ -2365,10 +2609,10 @@ export function Analytics() {
                           type="button"
                           disabled={aiLoading}
                           onClick={() => runAiAdvisorQuery(q.prompt, q.title)}
-                          className={`p-3 rounded-2xl text-left border transition-all active:scale-95 cursor-pointer flex flex-col justify-between min-h-[68px] ${
+                          className={`p-3 rounded-2xl text-left border transition-all active:scale-95 cursor-pointer flex flex-col justify-between min-h-[72px] ${
                             isSelected
                               ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
-                              : 'bg-slate-50/90 dark:bg-slate-800/60 hover:bg-indigo-50/60 dark:hover:bg-indigo-500/10 text-slate-900 dark:text-slate-100 border-slate-200/80 dark:border-slate-700/70'
+                              : 'bg-slate-50/90 dark:bg-slate-900/60 hover:bg-indigo-50/50 dark:hover:bg-indigo-500/10 text-slate-900 dark:text-slate-100 border-slate-200/80 dark:border-white/[0.07]'
                           }`}
                         >
                           <div className="flex items-center justify-between w-full">
@@ -2388,10 +2632,12 @@ export function Analytics() {
                               }
                             />
                           </div>
-                          <div className="mt-1">
-                            <p className="text-xs font-bold leading-snug truncate">{q.title}</p>
+                          <div className="mt-1.5">
+                            <p className="text-xs font-extrabold leading-snug truncate">
+                              {q.title}
+                            </p>
                             <p
-                              className={`text-[10.5px] truncate mt-0.5 ${
+                              className={`text-[10.5px] font-mono truncate mt-0.5 ${
                                 isSelected
                                   ? 'text-indigo-100'
                                   : 'text-slate-500 dark:text-slate-400'
@@ -2405,18 +2651,30 @@ export function Analytics() {
                     })}
                   </div>
 
+                  {/* Live AI Briefing Output Card */}
                   {(aiLoading || aiResponse) && (
-                    <div className="rounded-2xl bg-slate-50 dark:bg-slate-950/80 border border-slate-200/80 dark:border-slate-800 overflow-hidden">
-                      <div className="px-3.5 py-2 border-b border-slate-200/70 dark:border-slate-800 flex items-center justify-between">
-                        <span className="text-xs font-bold text-indigo-600 dark:text-indigo-400 truncate">
-                          {activePromptLabel || 'Store Analysis'}
-                        </span>
+                    <div className="rounded-2xl bg-slate-50/90 dark:bg-slate-950/70 border border-slate-200/80 dark:border-white/[0.07] overflow-hidden">
+                      <div className="px-3.5 py-2.5 border-b border-slate-200/70 dark:border-white/[0.06] flex items-center justify-between gap-2 bg-white/60 dark:bg-slate-900/50">
+                        <div className="flex items-center gap-2 min-w-0">
+                          {aiLoading ? (
+                            <RefreshCw
+                              size={12}
+                              className="animate-spin text-indigo-600 dark:text-indigo-400 shrink-0"
+                            />
+                          ) : (
+                            <span className="w-1.5 h-1.5 rounded-full bg-indigo-600 dark:bg-indigo-400 shrink-0" />
+                          )}
+                          <span className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                            {activePromptLabel || 'Store Analysis'}
+                          </span>
+                        </div>
+
                         {!aiLoading && aiResponse && (
-                          <div className="flex items-center gap-1.5 shrink-0">
+                          <div className="flex items-center gap-1 shrink-0">
                             <button
                               type="button"
                               onClick={handleCopyAiAdvice}
-                              className="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 flex items-center gap-1 transition-colors cursor-pointer"
+                              className="px-2.5 py-1 rounded-lg text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 flex items-center gap-1 transition-colors cursor-pointer"
                             >
                               {copiedAiAdvice ? <Check size={11} /> : <Copy size={11} />}
                               <span>{copiedAiAdvice ? 'Copied' : 'Copy'}</span>
@@ -2428,7 +2686,7 @@ export function Analytics() {
                                 setActivePromptLabel('');
                               }}
                               aria-label="Reset analysis"
-                              className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors cursor-pointer"
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                             >
                               <RotateCcw size={12} />
                             </button>
@@ -2436,11 +2694,11 @@ export function Analytics() {
                         )}
                       </div>
 
-                      <div className="p-3.5 max-h-60 overflow-y-auto space-y-2 text-xs text-slate-700 dark:text-slate-200 leading-relaxed">
+                      <div className="p-3.5 max-h-64 overflow-y-auto space-y-2 text-xs text-slate-700 dark:text-slate-200 leading-relaxed">
                         {aiLoading && !aiResponse ? (
-                          <div className="flex items-center gap-2.5 text-indigo-600 dark:text-indigo-400 font-medium py-3">
+                          <div className="flex items-center gap-2.5 text-indigo-600 dark:text-indigo-400 font-semibold py-3">
                             <RefreshCw size={14} className="animate-spin shrink-0" />
-                            <span>Analyzing your catalog & bills...</span>
+                            <span>Auditing live catalog, stock cover, and bill velocity...</span>
                           </div>
                         ) : (
                           formattedAiLines.map((line, i) => {
@@ -2449,7 +2707,9 @@ export function Analytics() {
                             const cleanText = isBullet ? line.replace(/^[•\-*]\s*/, '') : line;
                             return isBullet ? (
                               <div key={i} className="flex items-start gap-2 pl-1">
-                                <span className="text-indigo-500 font-bold select-none">·</span>
+                                <span className="text-indigo-600 dark:text-indigo-400 font-black select-none mt-0.5">
+                                  ·
+                                </span>
                                 <span className="flex-1">{cleanText}</span>
                               </div>
                             ) : (
@@ -2457,7 +2717,7 @@ export function Analytics() {
                                 key={i}
                                 className={
                                   line.endsWith(':')
-                                    ? 'font-bold text-slate-900 dark:text-white pt-1'
+                                    ? 'font-extrabold text-slate-900 dark:text-white pt-1.5 first:pt-0'
                                     : ''
                                 }
                               >
@@ -2470,6 +2730,7 @@ export function Analytics() {
                     </div>
                   )}
 
+                  {/* Custom Query Command Input */}
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
@@ -2478,20 +2739,20 @@ export function Analytics() {
                       setAiPrompt('');
                       runAiAdvisorQuery(q, q);
                     }}
-                    className="flex items-center gap-2 pt-1"
+                    className="flex items-center gap-2 pt-0.5"
                   >
                     <input
                       type="text"
                       value={aiPrompt}
                       onChange={(e) => setAiPrompt(e.target.value)}
-                      placeholder="Ask about your products, stock, or bills..."
-                      className="flex-1 h-11 px-4 rounded-2xl text-xs bg-slate-100 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-indigo-500 transition-colors"
+                      placeholder="Ask about a product, batch cover, or bill trend..."
+                      className="flex-1 h-11 px-4 rounded-2xl text-xs bg-slate-100/90 dark:bg-slate-900/90 border border-slate-200/80 dark:border-white/[0.08] text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-indigo-500 transition-colors"
                     />
                     <button
                       type="submit"
                       disabled={!aiPrompt.trim() || aiLoading}
                       aria-label="Send question"
-                      className="w-11 h-11 rounded-2xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white flex items-center justify-center shrink-0 shadow-xs active:scale-95 transition-all cursor-pointer"
+                      className="w-11 h-11 rounded-2xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white flex items-center justify-center shrink-0 shadow-2xs active:scale-95 transition-all cursor-pointer"
                     >
                       <Send size={15} />
                     </button>

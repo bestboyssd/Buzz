@@ -411,7 +411,7 @@ export function normalizeStockBatches(
       });
   }
 
-  const cleanList: StockBatch[] = [];
+  const rawCleanList: StockBatch[] = [];
   for (let i = 0; i < preprocessedBatches.length; i++) {
     const b = preprocessedBatches[i];
     if (!b || typeof b !== 'object') continue;
@@ -430,7 +430,7 @@ export function normalizeStockBatches(
         : packSize
         ? Math.round((init / packSize) * 100) / 100
         : undefined;
-    cleanList.push({
+    rawCleanList.push({
       id: String(b.id || `batch_${addedAt}_${i}`),
       addedAt,
       ...(expiresAtRaw > 0 ? { expiresAt: expiresAtRaw } : {}),
@@ -442,28 +442,79 @@ export function normalizeStockBatches(
     });
   }
 
+  // Merge any batches added on the same calendar day into a single batch for that day
+  const byDayMap = new Map<string, StockBatch>();
+  for (const b of rawCleanList) {
+    const dayKey = toDateInputValue(b.addedAt);
+    const existing = byDayMap.get(dayKey);
+    if (!existing) {
+      byDayMap.set(dayKey, { ...b });
+    } else {
+      const mergedRem = existing.remainingQty + b.remainingQty;
+      const mergedInit = existing.initialQty + b.initialQty;
+      const mergedAddedAt = Math.max(Number(existing.addedAt) || 0, Number(b.addedAt) || 0);
+      const expA = Number(existing.expiresAt) || 0;
+      const expB = Number(b.expiresAt) || 0;
+      const mergedExpiresAt = Math.max(expA, expB);
+      const mergedPackSize = existing.packSize || b.packSize;
+      const mergedPacketCount =
+        mergedPackSize && mergedPackSize > 1
+          ? Math.round((mergedInit / mergedPackSize) * 100) / 100
+          : existing.packetCount !== undefined || b.packetCount !== undefined
+          ? Math.round(((existing.packetCount || 0) + (b.packetCount || 0)) * 100) / 100
+          : undefined;
+      const mergedNote = b.note || existing.note;
+      byDayMap.set(dayKey, {
+        ...existing,
+        addedAt: mergedAddedAt,
+        ...(mergedExpiresAt > 0 ? { expiresAt: mergedExpiresAt } : {}),
+        initialQty: mergedInit,
+        remainingQty: mergedRem,
+        ...(mergedPacketCount !== undefined ? { packetCount: mergedPacketCount } : {}),
+        ...(mergedPackSize !== undefined ? { packSize: mergedPackSize } : {}),
+        ...(mergedNote ? { note: mergedNote } : {}),
+      });
+    }
+  }
+
+  const cleanList: StockBatch[] = Array.from(byDayMap.values());
+
   // FEFO order: earliest expiry first if set, otherwise oldest addedAt first
   cleanList.sort(compareStockBatchesFefo);
 
   if (maxStockCap !== undefined && !isNaN(Number(maxStockCap))) {
-    let cap = Math.max(0, Math.floor(Number(maxStockCap)));
-    const clamped: StockBatch[] = [];
-    for (const batch of cleanList) {
-      if (cap <= 0) break;
-      const take = Math.min(batch.remainingQty, cap);
-      const cut = batch.remainingQty - take;
-      const nextInit = cut > 0 ? Math.max(take, batch.initialQty - cut) : batch.initialQty;
-      cap -= take;
-      clamped.push({
-        ...batch,
-        remainingQty: take,
-        initialQty: nextInit,
-        ...(cut > 0 && batch.packSize && batch.packSize > 1
-          ? { packetCount: Math.round((nextInit / batch.packSize) * 100) / 100 }
-          : {}),
-      });
+    const cap = Math.max(0, Math.floor(Number(maxStockCap)));
+    if (cap <= 0) return [];
+    const trackedTotal = cleanList.reduce((sum, b) => sum + b.remainingQty, 0);
+    if (trackedTotal > cap) {
+      let toDeduct = trackedTotal - cap;
+      const updated = cleanList.map((b) => ({ ...b }));
+      const latestFirstIndices = updated
+        .map((_, idx) => idx)
+        .sort((i, j) => {
+          const aTime = Number(updated[i].addedAt) || 0;
+          const bTime = Number(updated[j].addedAt) || 0;
+          if (bTime !== aTime) return bTime - aTime;
+          return j - i;
+        });
+      for (const idx of latestFirstIndices) {
+        if (toDeduct <= 0) break;
+        const b = updated[idx];
+        const take = Math.min(b.remainingQty, toDeduct);
+        toDeduct -= take;
+        const nextRem = b.remainingQty - take;
+        const nextInit = Math.max(nextRem, b.initialQty - take);
+        updated[idx] = {
+          ...b,
+          remainingQty: nextRem,
+          initialQty: nextInit,
+          ...(b.packSize && b.packSize > 1
+            ? { packetCount: Math.round((nextInit / b.packSize) * 100) / 100 }
+            : {}),
+        };
+      }
+      return updated.filter((b) => b.remainingQty > 0);
     }
-    return clamped;
   }
 
   return cleanList;
@@ -515,10 +566,7 @@ export function appendStockBatch(
   existingBatches: StockBatch[] | undefined,
   newBatch: StockBatch
 ): StockBatch[] {
-  const normalized = normalizeStockBatches(existingBatches || []);
-  normalized.push(newBatch);
-  normalized.sort(compareStockBatchesFefo);
-  return normalized;
+  return normalizeStockBatches([...(existingBatches || []), newBatch]);
 }
 
 /**
@@ -569,10 +617,9 @@ export function buildInitialStockBatchesForProduct(
 }
 
 /**
- * Adds a restock quantity as a brand-new independent batch on the same product
- * with its own addedAt and expiry date. If the product already had untracked stock
- * prior to this restock, that existing stock is preserved as its own earlier batch
- * so the new restock never overwrites or merges into previous stock's expiry.
+ * Adds a restock quantity to a product's batches. If a batch already exists on the same
+ * calendar day (e.g. today), the new quantity is merged directly into that same-day batch
+ * so today never shows two separate batches. Restocks on a different day create a new batch.
  */
 export function addStockBatchToProduct(
   product: StockBatchProductLike,
@@ -593,19 +640,32 @@ export function addStockBatchToProduct(
   const trackedSum = existing.reduce((sum, b) => sum + b.remainingQty, 0);
   const untrackedPrior = Math.max(0, currentStock - trackedSum);
 
-  const baseBatches = [...existing];
+  let baseBatches = [...existing];
   if (untrackedPrior > 0) {
-    const rawAnchor = Number(product.createdAt) || Number(product.updatedAt) || addedAt;
-    const priorAddedAt = rawAnchor > 0 && rawAnchor <= addedAt ? rawAnchor : addedAt;
-    baseBatches.push(
-      createStockBatch({
-        productName: product.name,
-        qtyPieces: untrackedPrior,
-        isFrozen: frozen,
-        addedAt: priorAddedAt,
-        packSize,
-      })
-    );
+    if (baseBatches.length > 0) {
+      baseBatches = reconcileStockBatchesOnManualEdit(
+        {
+          ...product,
+          trackBatches: true,
+          stockBatches: baseBatches,
+        },
+        trackedSum,
+        currentStock,
+        addedAt
+      );
+    } else {
+      const rawAnchor = Number(product.createdAt) || Number(product.updatedAt) || addedAt;
+      const priorAddedAt = rawAnchor > 0 && rawAnchor <= addedAt ? rawAnchor : addedAt;
+      baseBatches.push(
+        createStockBatch({
+          productName: product.name,
+          qtyPieces: untrackedPrior,
+          isFrozen: frozen,
+          addedAt: priorAddedAt,
+          packSize,
+        })
+      );
+    }
   }
 
   const hasPriorExpiry = baseBatches.some((b) => Number(b.expiresAt || 0) > 0);
@@ -728,10 +788,12 @@ export function restoreStockBatchesFromSale(
     for (const slice of batchesUsed) {
       if (remainingToRestore <= 0) break;
       const restorePart = Math.min(remainingToRestore, Math.max(1, Math.floor(Number(slice.qty) || 0)));
+      const sliceDayKey = slice.addedAt ? toDateInputValue(slice.addedAt) : '';
       const existing = next.find(
         (b) =>
           (slice.batchId && b.id === slice.batchId) ||
-          (slice.addedAt && b.addedAt === slice.addedAt && (b.expiresAt || 0) === (slice.expiresAt || 0))
+          (slice.addedAt && b.addedAt === slice.addedAt && (b.expiresAt || 0) === (slice.expiresAt || 0)) ||
+          (sliceDayKey && toDateInputValue(b.addedAt) === sliceDayKey)
       );
       if (existing) {
         existing.remainingQty += restorePart;
@@ -823,20 +885,32 @@ export function reconcileStockBatchesOnManualEdit(
     0
   );
 
+  // Order batch indices from most recently added (added today or latest addedAt) to oldest.
+  // If there is only 1 batch, latestFirstIndices is [0] (that single batch).
+  const updated = currentBatches.map((b) => ({ ...b }));
+  const latestFirstIndices = updated
+    .map((_, idx) => idx)
+    .sort((i, j) => {
+      const aTime = Number(updated[i].addedAt) || 0;
+      const bTime = Number(updated[j].addedAt) || 0;
+      if (bTime !== aTime) return bTime - aTime;
+      return j - i;
+    });
+
   if (next < trackedSum) {
     let toDeduct = trackedSum - next;
-    const updated = currentBatches.map((b) => ({ ...b }));
-    // Deduct starting from the LATEST batch (Batch 1 if 1 batch, Batch 2 if 2 batches, Batch N if N batches)
+    // Deduct starting from the LATEST batch (added today or most recently added; or the single batch if only 1)
     // and reduce both remainingQty and initialQty so manual stock deductions never appear as "sold".
-    for (let i = updated.length - 1; i >= 0 && toDeduct > 0; i--) {
-      const b = updated[i];
+    for (const idx of latestFirstIndices) {
+      if (toDeduct <= 0) break;
+      const b = updated[idx];
       const rem = Math.max(0, Math.floor(Number(b.remainingQty) || 0));
       const init = Math.max(rem, Math.floor(Number(b.initialQty) || rem));
       const take = Math.min(rem, toDeduct);
       toDeduct -= take;
       const nextRem = rem - take;
       const nextInit = Math.max(nextRem, init - take);
-      updated[i] = {
+      updated[idx] = {
         ...b,
         remainingQty: nextRem,
         initialQty: nextInit,
@@ -850,15 +924,14 @@ export function reconcileStockBatchesOnManualEdit(
 
   if (next > trackedSum) {
     const toAdd = next - trackedSum;
-    const updated = currentBatches.map((b) => ({ ...b }));
-    // Add directly to the LATEST batch (Batch 1 if 1 batch, Batch 2 if 2 batches, Batch N if N batches)
-    const lastIdx = updated.length - 1;
-    const latest = updated[lastIdx];
+    // Add directly to the LATEST batch (added today or most recently added; or the single batch if only 1)
+    const latestIdx = latestFirstIndices[0];
+    const latest = updated[latestIdx];
     const rem = Math.max(0, Math.floor(Number(latest.remainingQty) || 0));
     const init = Math.max(rem, Math.floor(Number(latest.initialQty) || rem));
     const nextRem = rem + toAdd;
     const nextInit = init + toAdd;
-    updated[lastIdx] = {
+    updated[latestIdx] = {
       ...latest,
       remainingQty: nextRem,
       initialQty: nextInit,

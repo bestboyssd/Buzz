@@ -298,6 +298,7 @@ export interface InAppNotificationDetail {
     title: string;
     body: string;
     dedupeTag?: string;
+    slotKey?: string;
     tone: InAppNotificationTone;
     timestamp: number;
 }
@@ -404,11 +405,13 @@ export function buildInAppNotificationPayload(
     body: string,
     dedupeTag?: string,
     tone?: InAppNotificationTone,
-    now: number = Date.now()
+    now: number = Date.now(),
+    slotKey?: string
 ): InAppNotificationDetail {
     const cleanTitle = String(title || 'Buzz POS Alert').trim() || 'Buzz POS Alert';
     const cleanBody = String(body || '').trim();
     const cleanTag = dedupeTag ? String(dedupeTag).trim() : undefined;
+    const cleanSlot = slotKey ? String(slotKey).trim() : undefined;
     return {
         id: cleanTag
             ? `inapp_${cleanTag}_${now}`
@@ -416,6 +419,7 @@ export function buildInAppNotificationPayload(
         title: cleanTitle,
         body: cleanBody,
         ...(cleanTag ? { dedupeTag: cleanTag } : {}),
+        ...(cleanSlot ? { slotKey: cleanSlot } : {}),
         tone: tone || inferInAppNotificationTone(cleanTitle, cleanBody, cleanTag),
         timestamp: now,
     };
@@ -455,6 +459,14 @@ export const showLocalNotification = async (
             return;
         }
 
+        const isPageVisible =
+            typeof document === 'undefined' || document.visibilityState === 'visible';
+        // On native Capacitor Android, when the app is backgrounded (!isPageVisible) and allowSystemWhenVisible is not set,
+        // BuzzNotificationWorker exclusively owns background OS notifications; do NOT mark handled from hidden WebView JS.
+        if (!isPageVisible && Capacitor.isNativePlatform() && !options?.allowSystemWhenVisible) {
+            return;
+        }
+
         const key = dedupeTag || `${title.trim()}::${body.trim()}`;
         const dedupeWindowMs = dedupeTag ? KEYED_DEDUPE_WINDOW_MS : DEDUPE_WINDOW_MS;
         const now = Date.now();
@@ -491,11 +503,16 @@ export const showLocalNotification = async (
 
         // Always show a foreground in-app notification banner when the app is visible,
         // and never spam the OS/phone notification shade while the user already has the app open.
-        const isPageVisible =
-            typeof document === 'undefined' || document.visibilityState === 'visible';
         if (!options?.suppressInAppBanner && isPageVisible) {
             dispatchInAppNotificationBanner(
-                buildInAppNotificationPayload(title, body, dedupeTag, options?.tone, now)
+                buildInAppNotificationPayload(
+                    title,
+                    body,
+                    dedupeTag,
+                    options?.tone,
+                    now,
+                    options?.slotKey
+                )
             );
         }
 
@@ -505,6 +522,7 @@ export const showLocalNotification = async (
             return;
         }
 
+        const shouldRenotifySlot = Boolean(options?.slotKey && options.slotKey !== key);
         const deliverWebNotification = async (uniqueTag: string) => {
             if (typeof window === 'undefined' || !('Notification' in window)) return;
             const postViaWeb = async () => {
@@ -522,7 +540,7 @@ export const showLocalNotification = async (
                                 icon: icon || '/pwa-192x192.png',
                                 badge: '/pwa-192x192.png',
                                 tag: uniqueTag,
-                                renotify: false,
+                                renotify: shouldRenotifySlot,
                                 requireInteraction: false,
                                 vibrate: [180, 80, 180],
                                 data: { url: '/', timestamp: Date.now() },
@@ -538,7 +556,8 @@ export const showLocalNotification = async (
                         body,
                         icon: icon || '/pwa-192x192.png',
                         tag: uniqueTag,
-                    });
+                        renotify: shouldRenotifySlot,
+                    } as any);
                 } catch {}
             };
 

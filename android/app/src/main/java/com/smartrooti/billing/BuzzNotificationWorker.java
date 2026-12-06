@@ -127,20 +127,17 @@ public class BuzzNotificationWorker extends Worker {
                 editor.putLong("last_cf_cursor", 0L)
                         .putBoolean("worker_initialized_v2", false);
                 existingCursor = 0L;
-            } else if (accountSwitched || roleChanged || !initialized || existingCursor <= 0L) {
+            } else if (accountSwitched || !initialized || existingCursor <= 0L) {
                 editor.putLong("install_baseline_ts", Math.max(prefs.getLong("install_baseline_ts", 0L), now))
                         .putLong("last_broadcast_ts", Math.max(prefs.getLong("last_broadcast_ts", 0L), now))
                         .putLong("last_security_ts", Math.max(prefs.getLong("last_security_ts", 0L), now))
                         .putLong("last_stock_ts", Math.max(prefs.getLong("last_stock_ts", 0L), now))
-                        .putLong("last_conflict_ts", Math.max(prefs.getLong("last_conflict_ts", 0L), now));
-                if (accountSwitched || !initialized || existingCursor <= 0L) {
-                    // Synchronously seed cursor to current timestamp so background/foreground polls never pull historical showers
-                    editor.putLong("last_cf_cursor", now)
-                            .putBoolean("worker_initialized_v1", true)
-                            .putBoolean("worker_initialized_v2", true);
-                    existingCursor = now;
-                    needsCloudflareSeed = true;
-                }
+                        .putLong("last_conflict_ts", Math.max(prefs.getLong("last_conflict_ts", 0L), now))
+                        .putLong("last_cf_cursor", now)
+                        .putBoolean("worker_initialized_v1", true)
+                        .putBoolean("worker_initialized_v2", true);
+                existingCursor = now;
+                needsCloudflareSeed = true;
             }
             editor.apply();
         }
@@ -293,38 +290,45 @@ public class BuzzNotificationWorker extends Worker {
                 nextIds.add(cleanId);
                 editor.putStringSet("notified_event_ids", trimStringSet(nextIds, 300));
             }
-            for (String candidateKey : new String[]{cleanId, cleanKey}) {
-                if (candidateKey == null || candidateKey.isEmpty()) continue;
-                if ("broadcast".equals(safeKind)) {
-                    if (ts > prefs.getLong("last_broadcast_ts", 0L)) editor.putLong("last_broadcast_ts", ts);
-                    Set<String> set = new HashSet<>(prefs.getStringSet("notified_broadcast_keys", new HashSet<>()));
-                    set.add(candidateKey);
-                    editor.putStringSet("notified_broadcast_keys", trimStringSet(set, 200));
-                } else if ("security".equals(safeKind)) {
-                    if (ts > prefs.getLong("last_security_ts", 0L)) editor.putLong("last_security_ts", ts);
-                    Set<String> set = new HashSet<>(prefs.getStringSet("notified_security_keys", new HashSet<>()));
-                    set.add(candidateKey);
-                    editor.putStringSet("notified_security_keys", trimStringSet(set, 200));
-                } else if ("conflict".equals(safeKind)) {
-                    Set<String> set = new HashSet<>(prefs.getStringSet("notified_conflict_keys", new HashSet<>()));
-                    set.add(candidateKey);
-                    editor.putStringSet("notified_conflict_keys", trimStringSet(set, 200));
-                } else if ("digest".equals(safeKind)) {
-                    Set<String> set = new HashSet<>(prefs.getStringSet("notified_digest_keys", new HashSet<>()));
-                    set.add(candidateKey);
-                    editor.putStringSet("notified_digest_keys", trimStringSet(set, 200));
-                } else if ("reminder".equals(safeKind)) {
-                    Set<String> set = new HashSet<>(prefs.getStringSet("notified_reminder_keys", new HashSet<>()));
-                    set.add(candidateKey);
-                    editor.putStringSet("notified_reminder_keys", trimStringSet(set, 200));
-                } else if ("stock".equals(safeKind)) {
+            List<String> keysToRecord = new ArrayList<>(2);
+            if (!cleanId.isEmpty()) keysToRecord.add(cleanId);
+            if (!cleanKey.isEmpty() && !cleanKey.equals(cleanId)) keysToRecord.add(cleanKey);
+
+            if ("broadcast".equals(safeKind)) {
+                if (ts > prefs.getLong("last_broadcast_ts", 0L)) editor.putLong("last_broadcast_ts", ts);
+                Set<String> set = new HashSet<>(prefs.getStringSet("notified_broadcast_keys", new HashSet<>()));
+                set.addAll(keysToRecord);
+                editor.putStringSet("notified_broadcast_keys", trimStringSet(set, 200));
+            } else if ("security".equals(safeKind)) {
+                if (ts > prefs.getLong("last_security_ts", 0L)) editor.putLong("last_security_ts", ts);
+                Set<String> set = new HashSet<>(prefs.getStringSet("notified_security_keys", new HashSet<>()));
+                set.addAll(keysToRecord);
+                editor.putStringSet("notified_security_keys", trimStringSet(set, 200));
+            } else if ("conflict".equals(safeKind)) {
+                Set<String> set = new HashSet<>(prefs.getStringSet("notified_conflict_keys", new HashSet<>()));
+                set.addAll(keysToRecord);
+                editor.putStringSet("notified_conflict_keys", trimStringSet(set, 200));
+            } else if ("digest".equals(safeKind)) {
+                Set<String> set = new HashSet<>(prefs.getStringSet("notified_digest_keys", new HashSet<>()));
+                set.addAll(keysToRecord);
+                editor.putStringSet("notified_digest_keys", trimStringSet(set, 200));
+            } else if ("reminder".equals(safeKind)) {
+                Set<String> set = new HashSet<>(prefs.getStringSet("notified_reminder_keys", new HashSet<>()));
+                set.addAll(keysToRecord);
+                editor.putStringSet("notified_reminder_keys", trimStringSet(set, 200));
+            } else if ("stock".equals(safeKind)) {
+                Set<String> set = new HashSet<>(prefs.getStringSet("notified_stock_keys", new HashSet<>()));
+                boolean modifiedSet = false;
+                for (String candidateKey : keysToRecord) {
                     if (candidateKey.startsWith("stock_canonical_")) {
                         recordCanonicalStockHandled(prefs, editor, candidateKey, ts);
                     } else {
-                        Set<String> set = new HashSet<>(prefs.getStringSet("notified_stock_keys", new HashSet<>()));
                         set.add(candidateKey);
-                        editor.putStringSet("notified_stock_keys", trimStringSet(set, 250));
+                        modifiedSet = true;
                     }
+                }
+                if (modifiedSet) {
+                    editor.putStringSet("notified_stock_keys", trimStringSet(set, 250));
                 }
             }
             editor.commit();
@@ -519,6 +523,9 @@ public class BuzzNotificationWorker extends Worker {
             }
             String safeKind = normalizeKind(kind);
             String safeKey = key != null ? key.trim() : "";
+            if (!safeKey.isEmpty() && prefs.getStringSet("notified_event_ids", new HashSet<>()).contains(safeKey)) {
+                return true;
+            }
 
             if ("broadcast".equals(safeKind)) {
                 return !safeKey.isEmpty() && prefs.getStringSet("notified_broadcast_keys", new HashSet<>()).contains(safeKey);

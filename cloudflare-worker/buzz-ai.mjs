@@ -584,9 +584,19 @@ export function isEventAcknowledgedForClient(ev, client = {}, accountAcks = null
       uid ? accountAcks[`uid:${uid}`] : null,
     ].filter(Boolean);
 
+    const requiresExplicitModalAck =
+      evKind === "broadcast" ||
+      evKind === "security" ||
+      evKind === "conflict" ||
+      evKind === "buy_cost_reminder";
+
     for (const bucket of acctBuckets) {
       const evCursor = Number(ev.cursor || 0);
-      if (evCursor > 0 && Number(bucket.seenCursor || 0) >= evCursor) {
+      if (
+        !requiresExplicitModalAck &&
+        evCursor > 0 &&
+        Number(bucket.seenCursor || 0) >= evCursor
+      ) {
         return true;
       }
       const keys = bucket.keys || {};

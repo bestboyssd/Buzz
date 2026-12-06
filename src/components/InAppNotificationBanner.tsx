@@ -93,12 +93,24 @@ export function InAppNotificationBanner({
         detail.id ||
         `inapp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       const tagKey = (detail.dedupeTag || `${detail.title}::${detail.body}`).trim();
+      const slotKey = (detail.slotKey || "").trim();
 
       setBanners((prev) => {
-        // Avoid stacking duplicate visible banners for the same alert
+        // Avoid stacking duplicate visible banners for the same alert or evolving slot (e.g., low_stock -> out_of_stock for same product)
         const filtered = prev.filter((item) => {
           const itemKey = (item.dedupeTag || `${item.title}::${item.body}`).trim();
-          return item.id !== id && itemKey !== tagKey;
+          const itemSlot = (item.slotKey || "").trim();
+          const matchesSameSlot = Boolean(slotKey && itemSlot && slotKey === itemSlot);
+          const shouldReplace =
+            item.id === id || itemKey === tagKey || matchesSameSlot;
+          if (shouldReplace) {
+            const oldTimer = timersRef.current.get(item.id);
+            if (oldTimer) {
+              clearTimeout(oldTimer);
+              timersRef.current.delete(item.id);
+            }
+          }
+          return !shouldReplace;
         });
         const nextItem: QueuedBanner = {
           ...detail,

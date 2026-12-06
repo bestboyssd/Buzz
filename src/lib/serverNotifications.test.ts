@@ -878,6 +878,58 @@ describe("Server-side Notification Hub (Cloudflare BuzzNotificationHub)", () => 
       phone2Future.map((e: any) => e.id),
       ["stk_new"]
     );
+
+    // Modal-backed alerts (broadcast, security, conflict, buy_cost_reminder) must NOT be auto-dismissed
+    // by seenCursor until the user explicitly acknowledges the modal
+    const storeWithModal = appendEventsToState(
+      { lastCursor: 0, events: [] },
+      [
+        {
+          id: "bcast_modal_1",
+          kind: "broadcast",
+          title: "🔔 Urgent Notice",
+          body: "Confirm shift update",
+          targetAudience: "all",
+          sourceUid: "other_admin",
+          sourceDeviceId: "dev_other",
+          timestamp: now + 1000,
+        },
+        {
+          id: "stk_passive_1",
+          kind: "stock",
+          severity: "low_stock",
+          title: "📉 Low Stock",
+          body: "Item low",
+          productId: "p_passive",
+          stock: 4,
+          timestamp: now + 1001,
+        },
+      ],
+      now + 1001
+    ).nextStore;
+
+    const afterForegroundSeen = acknowledgeEventsInState(
+      storeWithModal,
+      {
+        uid: "owner_uid",
+        email: "owner@shop.com",
+        kind: "seen_cursor",
+        seenCursor: storeWithModal.lastCursor,
+      },
+      now + 1050
+    ).nextStore;
+
+    // Phone 2 still receives the unacknowledged broadcast modal, while the passive stock alert is suppressed
+    const phone2ModalCheck = filterEventsForClient(
+      afterForegroundSeen.events,
+      { since: 1, uid: "owner_uid", email: "owner@shop.com", role: "superadmin", isRealAdmin: true, deviceId: "phone_2" },
+      now + 1100,
+      afterForegroundSeen.accountAcks
+    );
+    assert.deepEqual(
+      phone2ModalCheck.map((e: any) => e.id),
+      ["bcast_modal_1"]
+    );
   });
 });
 
