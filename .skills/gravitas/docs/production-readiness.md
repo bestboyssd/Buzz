@@ -1,0 +1,86 @@
+# GRAVITAS production-readiness gates
+
+Last reviewed: **2026-12-06** (research coverage and candidate-tournament
+rows). This board distinguishes locally verified properties from release
+readiness. The reviewed source snapshot is main at `ba2f711392fe2bfc00db67d5edc592967219431f`;
+this board records implementation and evidence boundaries, not release approval.
+It includes PRs
+[#122](https://github.com/udaysharmadev/Gravitas/pull/122),
+[#126](https://github.com/udaysharmadev/Gravitas/pull/126),
+[#128](https://github.com/udaysharmadev/Gravitas/pull/128),
+[#129](https://github.com/udaysharmadev/Gravitas/pull/129),
+[#130](https://github.com/udaysharmadev/Gravitas/pull/130),
+[#131](https://github.com/udaysharmadev/Gravitas/pull/131),
+[#132](https://github.com/udaysharmadev/Gravitas/pull/132), and
+[#133](https://github.com/udaysharmadev/Gravitas/pull/133). The source-linked
+research includes [the project review](project-review-2026-11-03.md), the
+[5.0 system audit](research/gravitas-next-generation.md), and the
+[pre-push validation](prepush-validation-2026-11-03.md).
+
+| Gate | Status | Evidence / remaining boundary |
+|---|---|---|
+| Agent Skills format | TESTED | Frontmatter and portable skill structure have deterministic validators. Format conformance is not runtime enforcement. |
+| Core project scaffolding | TESTED | Non-clobbering/idempotent init paths pass unit tests and clean installed external-workspace checks for both hosts. |
+| Native generated bundle | TESTED | Canonical-source and deterministic SHA-256 manifest parity checks pass; strict agy 1.4.9 loads 2 skills and 3 agents without warnings. |
+| Runtime evidence reduction | TESTED | Latest required-validator failures block completion; assigned coverage and saved recovery state share the reducer. |
+| Failure-guided recovery | TESTED / PARTIAL | Hypotheses link to hash-chained reproducer outcomes; the CLI caps two diagnosis cycles and three patch samples. Treatment-vs-control convergence and tool-call overhead remain unmeasured. |
+| Candidate tournament | TESTED / PARTIAL | The seeded `wrong_patch_corpus.py --tournaments` diagnostic compares synthetic alternatives without model calls. The opt-in `gravitas bench run --tournament-candidates 2..5` path runs isolated model candidates, retains each trajectory, and aggregates token/time costs; it selects by complete validator outcome before patch size. No model win-rate or paired comparative result has been measured; follow-up evidence remains open in #67/#79. |
+| Trace diagnostics | PARTIAL | `gravitas trace-lint` detects repeated unresolved failures, unchanged repeated reads, and validator PASSes followed by writes. It is bounded and diagnostic-only; current ledgers do not expose every tool call, plan revision, or completion claim. |
+| Full host lifecycle | PARTIAL | Local native validator intent/run/PostToolUse ordering and async-shell reconciliation are tested. Fixtures pin malformed and aliased payloads, interleaved OpenCode sessions, slow-guard denial, uninitialized sessions, and stale installed-shim detection (`tests/test_adapter.py`, `tests/test_opencode.py`, `tests/test_lifecycle.py`, `tests/test_cli.py`; `gravitas doctor`). Overwritten-argument behavior still needs live Antigravity verification. No new live model trajectory was executed. |
+| OpenCode adapter | PARTIAL | Local V1.18.23 executable fixtures and a V1.18.29 source-derived signature fixture cover call-correlated read evidence, fsynced pre-mutation intent, fail-closed unknown tools, and per-target apply_patch checks. V2 compatibility, live host loading/execution, and an automatic Stop completion gate remain unverified. |
+| Delegated child handoff | TESTED / PARTIAL | Local hook tests cover scope intersection, parent validator inheritance, anchored evidence handoff, sibling conflict downgrade, registration cancellation, deadlines, and active-work stop blocking. Cancellation revokes future hook authority but cannot stop host-owned processes. Live Antigravity scheduling and process behavior remain unverified. |
+| Wheel/sdist installation | TESTED / PARTIAL | Fresh-venv and actual disposable user installs pass installed-mode and external-workspace init checks. Cross-platform installation coverage remains incomplete. |
+| Python/platform support | PARTIAL | Package preserves Python >=3.9; CI covers Ubuntu 3.9/3.12/3.14 with Node 22 and the Windows portability suite (PR #122). These runs validate tested paths, not every supported host/OS combination. Python 3.9 is upstream end-of-life. |
+| Benchmark outcome integrity | TESTED | Failed checkpoints and mandatory validators prevent a solve; contradictory components and duplicate criteria are rejected. PR #126 also makes tier/trigger evaluators require complete, unique, correctly typed inputs and enforces thresholds. PR #128 hardens the legacy trace scorer; it remains outside release scoring. |
+| Licensed repository fixture | TESTED / DEVELOPMENT | BF-006 pins an MIT-licensed revision, maps four success criteria to named validators, keeps its hidden validator outside the solver worktree, and records a reproducible baseline episode. Its public source is documented; this is a development fixture, not a secret holdout or model comparison. See [BF-006 task](../benchmarks/repository_tasks/tier_eval_completeness/README.md) and [baseline episode](../benchmarks/repository_tasks/tier_eval_completeness/baseline-episode.json). |
+| Benchmark corpus | PARTIAL | 49 registered specs, 10 lanes, three holdouts; executable factory still rotates five synthetic exercises. HARV specifications are not real-repository runner integration; `BF-006` adds a seeded pinned-archive task under `benchmarks/repository_tasks/tier_eval_completeness/`. |
+| Scaffold metric instrumentation | TESTED | Solved-token cost, time to first validator PASS, and episode-level failure fingerprints have seeded fixture coverage and n/a handling. Instrumentation does not establish comparative performance. |
+| Publication eligibility | TESTED | Explicit repository provenance, paired revision consistency, uniqueness, and >=30 distinct tasks with >=5 valid paired runs per task are required. The gate checks declarations, not artifact authenticity. |
+| Comparative results | BLOCKED | No eligible licensed repository experiment or published paired dataset is established. |
+| Measured performance claims | BLOCKED | No model gains, cost reduction, or competitor superiority were measured by this upgrade. |
+| Runtime overhead measurements | BLOCKED | No p50/p95 baseline for hook latency, CLI startup, guard calls, context compilation, ledger processing, or large repositories has been collected. |
+| Community link registry | TESTED / PARTIAL | All 19 original Instagram reel URLs are preserved and checked against the canonical set. The registry identifies them as original posts; creator and content metadata remain pending where not publicly verified. |
+| Public README claims | TESTED | PR #132 restores the project explanation, setup paths, policy/evidence details, research and benchmark findings, original community post links, contributor wall, and Star History. The public-claims check and link check pass. |
+| Research coverage | SOURCE REVIEW COMPLETE / QUALITATIVE | Issue #64 has 8/8 full-text paper reviews ([research notes](research/gravitas-next-generation.md)); #72 has four pinned source-level teardowns ([Agentless](research/competitor-teardown-2026-12-05.md), [SWE-agent](research/competitor-teardown-swe-agent-2026-12-05.md), [Aider](research/competitor-teardown-aider-2026-12-05.md), [OpenCode](research/competitor-teardown-opencode-2026-12-05.md)); #73 has 35 public developer reports across five repositories and six failure classes ([corpus and method](research/developer-reports-2026-12-05.md)). The three local fixtures are synthetic analogues, not upstream reproductions. This research makes no runtime ranking or performance claim. |
+
+## Verification boundaries
+
+PR #184 merged at main `ba2f711` after its required checks passed, including Verify Skill, GRAVITAS Verify, Windows portability, and the Python 3.9/3.12/3.14 matrix. Its scoped local verification passed 23 tournament/seeded-verifier tests, compile checks, and whitespace checks. This evidence is specific to PR #184; a fresh full-suite run on the current main snapshot was not performed for this docs update. The earlier 2026-12-01 full-suite result (`Ran 629 tests in 66.032s`, `OK`, on `23a8b5a`) and checks for PRs #122, #129, #131, and #132 are historical evidence, not current-tree certification. The integrity regressions include local subprocess lifecycles and provider-mocked benchmark cases. Run the full suite and static gates with:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -B -m unittest discover -s tests
+.venv/bin/python benchmarks/runner/audit.py
+.venv/bin/python benchmarks/runner/validate.py --episodes benchmarks/results --allow-empty
+.venv/bin/python -m py_compile gravitas_cli.py gravitas_init.py plugins/gravitas-antigravity/scripts/*.py
+.venv/bin/python .github/scripts/validate_skill.py
+.venv/bin/python scripts/check_readme_claims.py
+bash scripts/build-native-bundle.sh
+```
+
+Passing local tests does not certify an untested host version, a secure
+sandbox, or a statistically valid model comparison. Native bundle/source
+parity is checked by `tests/test_bundle_manifest.py`. Tests create temporary
+local repositories/files and mock provider calls; no paid inference is
+needed.
+
+PR #154 also has fresh post-merge evidence on main commit 35b8b15: its
+contract-bound session recorded the OpenCode fixture test, documentation
+consistency check, and full suite as PASS, then Gravitas verify confirmed the
+ledger chain and anchor. This is fixture and local-suite evidence, not a live
+OpenCode host run.
+
+## Release blockers
+
+1. Verify native validator and delegated child behavior in live Antigravity;
+   verify OpenCode V1.18.23 and V1.18.29 behavior in a live host and resolve
+   V2 compatibility.
+2. Verify clean installed CLI behavior across declared installation schemes
+   and supported Python/OS versions.
+3. Execute real licensed pinned tasks with independently held executable
+   validators, retained artifacts, and reproducible configurations.
+4. Collect the pre-registered paired study, account for task clustering, and
+   review provenance/uncertainty before publishing performance numbers.
+
+The older 2026-10-07 readiness assertions are historical observations, not
+current blanket certification. The 2026-11-03 review deliberately downgrades
+areas where tests or documentation did not support the broader claim.

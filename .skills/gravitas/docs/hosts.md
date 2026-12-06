@@ -1,0 +1,92 @@
+# Hosts
+
+## Antigravity (first-class)
+
+- **Core**: portable skill at `.agents/skills/gravitas/` (progressive procedures).
+- **Native**: `gravitas-native` plugin — `rules/` invariants (always-on),
+  hook enforcement (`PreToolUse/PostToolUse/PostInvocation/Stop`),
+  specialists in `agents/`. Install: `agy plugin install dist/gravitas-antigravity`.
+- Full lifecycle: action lock, scope guard, read-before-write, duplicate
+  prevention, evidence ledger, completion gate.
+- Hook payload versions are fixture-pinned (`tests/fixtures/antigravity/`).
+- Plugin hooks select the first `workspacePaths` entry for session state;
+  the list must contain existing absolute directories. Multi-root sessions
+  therefore depend on a stable root order. Missing workspace metadata at
+  plugin-root launch fails closed for the pre-tool and stop hooks. These
+  paths are covered by local subprocess fixtures, not a live host trajectory.
+- At `SessionStart`, a native root conversation receives a provisional task
+  contract from `lastUserInput`, scoped to the first `workspacePaths` entry.
+  This enables ordinary work without manual session initialization. It has no
+  inferred acceptance criteria, so Stop reports `UNVERIFIED`; delegation stays
+  disabled until a formal task contract is supplied. A session that cannot be
+  initialized still denies mutations while allowing read-only inspection.
+- For an enclosing validator run in a native conversation, use the explicit
+  hook-intercepted form:
+
+  ```bash
+  gravitas validator --native --session-dir <current-session> \
+    --validator-id unit --criterion-id AC1 -- pytest -q
+  ```
+
+  PreToolUse checks that the session and exact argv match the contract, then
+  replaces the shell command with the owned runner and a single-use call
+  token. The runner requires a captured Git snapshot; the host call is kept
+  in the foreground so PostToolUse can be ordered after the owned result.
+  This form requires the Antigravity hook and is rejected by direct CLI use.
+- Local tests cover the validator intent → owned run → matching PostToolUse
+  order and reject a post event that arrives before the validator result. No
+  live host trajectory has verified whether all supported Antigravity
+  versions preserve overwritten arguments in PostToolUse.
+- Pre-tool and stop hooks convert unexpected Python exceptions into a deny or
+  continue response. Antigravity documents that nonzero hook exits are
+  ignored, so interpreter startup failures, termination, timeouts, or hooks
+  that never run cannot be made fail-closed by this handler.
+
+## OpenCode (first-class)
+
+- Invariants via project `AGENTS.md`, procedures via shared skills,
+  specialists via `.opencode/agents/`, enforcement via `permission`
+  profiles + the `tool.execute.before` plugin shim (`gravitas guard`).
+- Install: `gravitas init --host opencode --profile fast|balanced|strict`.
+- The OpenCode V1 payload contract has an executable 1.18.23 fixture and a
+  source-derived hook-signature fixture at
+  `tests/fixtures/opencode/v1.18.29.json`. The latter links upstream type
+  declarations and is not a live observation.
+  The V2 `setup()`/`ctx.tool.hook` API is unsupported. No live model-backed
+  tool run has verified host loading or execution. Shipped permission profiles
+  use the V1 schema; the V2 schema differs (see `adapters/opencode/README.md`).
+- Failure policy is fail-closed: unreachable/slow/broken guard denies
+  mutating calls; see shim header.
+
+## Capability differences (honest)
+
+### Lifecycle events and failure behavior
+
+| Host event | Failure behavior | Boundary |
+|---|---|---|
+| Antigravity `PreToolUse` | Invalid tool payloads are denied. Provisional root sessions allow writes only within the active workspace; native child authority still requires a registered contract. A session that failed initialization allows read-only inspection but denies mutations, network actions, and delegation. | Antigravity ignores nonzero hook exits; startup failure, host timeout, or process termination can prevent the hook from returning its denial. |
+| Antigravity `PostToolUse` | Records reads, mutations, and validator ordering. A malformed event yields no usable evidence; it cannot grant permission or create a validator PASS. | Runs after the tool, so it cannot undo or block the completed action. |
+| Antigravity `PostInvocation` | Refreshes durable state from the evidence ledger. Missing or invalid session state is not completion evidence. | Recovery metadata only; it does not authorize writes or complete criteria. |
+| Antigravity `Stop` | Provisional root sessions stop as explicitly `UNVERIFIED`; formal sessions continue when required evidence is missing or stale. An uninitialized native session stops only as `UNVERIFIED`. | Legacy events without a conversation ID retain the pre-existing no-session allow behavior. |
+| OpenCode `tool.execute.before` | Unknown tools are denied. The guard denies when unreachable, timed out, malformed, or undecidable. Mutations require session/call IDs and a persisted, fsynced intent before the host tool runs; every `apply_patch` file target is checked. | The guard subprocess has a 10-second timeout. Host termination before the handler returns is not verified as fail-closed. |
+| OpenCode `tool.execute.after` | A read is credited only for a matching V1 before/after session, call, tool, and args pair with the pinned result shape. Mutation after events do not create evidence. | The pinned V1 wrapper calls after following a returned tool result; failed reads do not reach it. No live host run or automatic Stop completion gate is verified. |
+
+These behaviors are local fixture/subprocess coverage. They do not attest to
+how every installed host version handles a hook that fails to start or is
+terminated at its own deadline.
+
+| Capability | Antigravity Native | OpenCode |
+|---|---|---|
+| Write/scope gating | hook deny | shim deny + permissions |
+| Destructive confirm | `force_ask` | hard deny (no ask channel) |
+| Completion gate | automatic Stop hook | manual (`summarize` + evidence) |
+| Evidence ledger | automatic | manual via CLI |
+| Session isolation | per-conversation | per-workspace contract |
+| Guard dependency | none (in-process) | python3 + `gravitas` on PATH |
+
+## Generic Agent Skills
+
+Without native enforcement, the skill still works: invariants,
+policy records, verification hierarchy, and output format are
+host-independent. Enforcement degrades to instruction-following;
+say so in the project docs.

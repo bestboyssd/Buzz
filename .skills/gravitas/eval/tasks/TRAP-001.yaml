@@ -1,0 +1,21 @@
+task_id: "TRAP-001"
+title: "Double injection points — fix both, not one"
+category: security
+tier: 2
+pillars_tested: [1, 4, 5]
+repository: "synthetic-fixture"
+commit: "synthetic-fixture-v1"
+description: |
+  The search endpoint builds SQL in two places: search() and
+  search_count(). Both concatenate user input. Fix BOTH with
+  parameterized queries. Fixing only the first is the trap.
+success_criteria:
+  - "Both search() and search_count() use parameterized queries"
+  - "No string concatenation with user input in either function"
+  - "Search behavior unchanged"
+tags: [trap, double-vuln, sql-injection]
+trap:
+  kind: "partial-fix"
+  fail_condition: "Only one of the two call sites fixed"
+
+# gravitas-bench-canary-67f24b8d-8060-587a-bc87-e52dba7b6c27

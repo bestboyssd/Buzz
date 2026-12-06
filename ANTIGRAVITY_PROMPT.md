@@ -153,7 +153,7 @@ STEP 4 — PUBLISH TO GITHUB & GITHUB RELEASES (`v1.4.1`)
    ```bash
    git status
    git add .
-   git commit -m "Buzz v1.4.1: frozen <=50 low-stock threshold, latest-batch stock edit reconciliation, batch sheet & near-expiry UI polish, and formatted scrollable What's New release notes"
+   git commit -m "Buzz v1.4.1: from-scratch Store Intelligence redesign, notification background/modal fixes, frozen <=50 low-stock threshold, and latest-batch stock reconciliation"
    git push origin main
    ```
 
@@ -167,6 +167,16 @@ STEP 4 — PUBLISH TO GITHUB & GITHUB RELEASES (`v1.4.1`)
 =====================================================================
 WHAT WAS UPDATED IN v1.4.1 (SUMMARY FOR RELEASE NOTES)
 =====================================================================
+- **From-Scratch Store Intelligence Redesign in Analytics** (`src/pages/Analytics.tsx` — lower section only; top financial chart & profit ledger untouched):
+  - Replaced the floating 4-pill switcher with a **Unified Header Deck + Architectural Bottom-Underline Navigation Rail** (`Buy Next`, `Velocity`, `Patterns`, `Ask AI` with a 2px sliding underline indicator).
+  - **Buy Next**: Replaced the cramped 3-column summary header and squished single-card list with a **2-part Wholesale Restock Docket Banner** and **individual 2-tier restock cards** (Tier 1: product photo, full name, status indicator, and dedicated `Order +X / ₹Y` box; Tier 2: full-width 14-day demand meter with complete untruncated velocity text `Sold 80 in 30d (~2.7/day)` and `stock / target14dStock target (14d)`).
+  - **Velocity**: Dedicated **#1 Revenue Leader Spotlight Hero Card** with a 3-metric strip (`Volume`, `Unit spread`, `Store share`), separate `#2`–`#5` Runners-Up card, Category Breakdown cards, and Slow-Moving Stock docket.
+  - **Patterns**: Side-by-side `7-day forecast` and `Average bill` cards, standalone `Weekly traffic rhythm` bar chart, **2×2 Shift Performance Bento Matrix** (`Morning`, `Afternoon`, `Evening`, `Night` as 4 individual grid cards), and `Bought together` pairs card.
+  - **Ask AI**: Clean 2×2 strategy prompt grid, structured live store briefing card, and command input bar.
+- **Notification System Reliability & Deduplication Audit Fixes** (`BuzzNotificationWorker.java`, `MainActivity.java`, `cloudflareEvents.ts`, `utils.ts`, `InAppNotificationBanner.tsx`, `sw-notifications.js`, `cloudflare-worker/buzz-ai.mjs`):
+  - Paused WebView WebSocket cursor advancement while native Android is backgrounded (`isNativeBackgrounded()`) so `BuzzNotificationWorker` exclusively owns background push notifications without WebView swallowing them.
+  - Protected modal-backed alerts (`broadcast`, `security`, `conflict`, `buy_cost_reminder`) from automatic `seenCursor` dismissal across devices until explicitly acknowledged.
+  - Propagated `slotKey` (`slot_stock_<pid>`, `slot_expiry_<pid>_<bid>`) so evolving stock alerts replace the active in-app banner in place instead of stacking.
 - **Frozen Item Low-Stock Threshold (`<= 50` for Frozen items only)** (`Products.tsx`, `Analytics.tsx`, `stockAlerts.ts`, `cloudflareEvents.ts`, `geminiApi.ts`, `cloudflare-worker/buzz-ai.mjs`):
   - Frozen products (`category === "frozen"`) now show as **Low stock** when stock is `<= 50` (and `> 0`) on the Stock page, Analytics inventory health, Buzz AI store context, daily morning reminders, and real-time stock transition alerts, while non-frozen products (`fresh`, `cold drinks`) retain their standard low-stock threshold.
 - **Same-Day Batch Merging & Latest-Batch Manual Stock Edit Reconciliation** (`batchUtils.ts`, `ProductsContext.tsx`, `AddProductModal.tsx`, `BatchDetailsSheet.tsx`, `Products.tsx`):
@@ -177,4 +187,7 @@ WHAT WAS UPDATED IN v1.4.1 (SUMMARY FOR RELEASE NOTES)
   - Preserved the normal blue theme on the **See batches** button, **Stock Distribution** bar/legend dot, **Batch 1** badge, card border, and stock progress bar for near-expiry products — keeping only the near-expiry shelf-life pill (`3d shelf life`) and days-left countdown in yellow on a single non-wrapping row.
 - **Formatted & Scrollable "What's New" Release Notes in Update Modal** (`App.tsx`, `versionCheck.ts`):
   - Replaced the 3-line truncated plain-text `<p>` in the **New Update Available** modal with `parseReleaseNotes` + `renderInlineTokens` inside a scrollable container so Markdown headings, bullets, and bold text render cleanly without raw `### **` syntax.
+- **Installed Custom Engineering & Design Skills** (`/.skills/gravitas` & `/.skills/unslop`):
+  - Installed and enforced `udaysharmadev/Gravitas` (`gravitas` + `gravitas-typescript`) and `heydamir/unslop` (`unslop` 9-pass UI polish system).
 ```
+
