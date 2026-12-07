@@ -18,7 +18,7 @@
 >      2. Commit with a clear message (`git commit -m "..."`).
 >      3. Push the updates to the GitHub repository (`git push origin main`).
 > 7. **🚀 MANDATORY ANTIGRAVITY CLOUDFLARE SERVER & APK DEPLOYMENT DIRECTIVE (`v1.4.2`)** — *See `/ANTIGRAVITY_PROMPT.md` for the ready-to-paste Antigravity deployment checklist*:
->    * [ ] **Redeploy `cloudflare-worker/buzz-ai.mjs` (`v1.4.2`) to Cloudflare (`https://buzz-ai.dassusuman2009.workers.dev`, Account `004b1e645593363772bd49517a72bd63`)**:
+>    * [x] **Redeploy `cloudflare-worker/buzz-ai.mjs` (`v1.4.2`) to Cloudflare (`https://buzz-ai.dassusuman2009.workers.dev`, Account `004b1e645593363772bd49517a72bd63`)**:
 >      * Includes **Buzz AI Stream Cutoff & Speed Optimization (`v1.4.2`)**:
 >        * Raised `maxOutputTokens` from `640` to **`1536`** with `thinkingConfig: { thinkingLevel: "MINIMAL" }` in `buildGeminiChatPayload` so thinking tokens never consume the output budget and truncate responses mid-sentence.
 >        * Fixed trailing multi-line SSE buffer flushing in `handleChatStream` (`buffer.split("\n")`).
@@ -26,7 +26,7 @@
 >        * Added explicit **Creator & Developer Awareness (`Susuman Das, email: dassusuman2009@gmail.com`)** and **App Version Awareness (`v1.4.2`)** in `buildStoreSystemPrompt`.
 >      * Includes **Frozen Item Low-Stock Threshold (`<= 50` for Frozen items only)**, **Per-Account Cross-Device Event Acknowledgment (`POST /api/events/ack`)**, **Cross-Device Edge AI Chat History Sync (`GET/POST /api/chat/history`)**, and `collectBatchExpiryEvents()`.
 >      * Continues using **ONLY `gemini-3.5-flash-lite`** for `/api/gemini/chat`, `/api/gemini/chat-stream`, `/api/gemini/transcribe`, and `/api/gemini/analyze-media`, and **`gemini-3.8-flash-lite-tts`** (`"Kore"` voice) for `/api/gemini/tts`.
->    * [ ] **Build Native Android APK (`Buzz-v1.4.2.apk`) & Publish to GitHub Release `v1.4.2`**:
+>    * [x] **Build Native Android APK (`Buzz-v1.4.2.apk`) & Publish to GitHub Release `v1.4.2`**:
 >      * Includes **Buzz AI Mid-Message Cutoff Fix & Sub-Second Streaming Optimization** (`src/lib/geminiApi.ts`, `server.ts`, `cloudflare-worker/buzz-ai.mjs` — eliminated the 3s/2.2s inter-chunk abort timers that cut off streaming sentences mid-word, added `/api/gemini/chat` completion recovery if SSE drops before `done: true`, eliminated the 2.2s/2.4s duplicate request storm, shrunk system prompts by ~75% with zero dummy/canned data, and added Creator `Susuman Das, dassusuman2009@gmail.com` + `v1.4.2` version awareness), **Admin Panel Buzz AI Auto-Redirect Fix** (`src/pages/Admin.tsx` — `isAIAssistantOpen` always defaults to `false` on launch), **Z-Report Smart Default Tab (`Today` vs `Yesterday`)** (`src/pages/Analytics.tsx`, `src/lib/bugFixes.ts` — defaults to `Today` if >=1 bill was billed today, otherwise `Yesterday`), and **User Accounts `Last seen` Relative Timestamp Fix** (`src/pages/Admin.tsx`, `src/lib/bugFixes.ts` — `Last seen 1m ago`, `1h ago`, `Last seen today`, `Last seen yesterday`, `Last seen DD/MM/YYYY`).
 >      * Run `npx tsx --test --test-force-exit src/lib/*.test.ts`, `npm run build`, `npx cap sync android`, `node scripts/patch-capacitor-android.mjs`, `cd android && ./gradlew assembleDebug` (or `assembleRelease`), and upload `Buzz-v1.4.2.apk` to GitHub Release `v1.4.2`.
 > 8. **✅ NOTIFICATION SYSTEM AUDIT & FIXES COMPLETED (`v1.4.1`)**:
