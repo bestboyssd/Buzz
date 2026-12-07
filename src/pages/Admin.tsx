@@ -123,7 +123,7 @@ import {
   M3RefreshIndicator,
 } from "../components/admin/AdminM3Indicators";
 import { AdminPinLoginScreen } from "../components/admin/AdminPinLoginScreen";
-import { sortAccountsAdminsFirst } from "../lib/adminAccountUtils";
+import { sortAccountsAdminsFirst, formatLastSeenLabel } from "../lib/adminAccountUtils";
 
 export function Admin() {
   const navigate = useNavigate();
@@ -208,20 +208,15 @@ export function Admin() {
   const [dashboardReplayKey, setDashboardReplayKey] = useState(0);
   const [isAIAssistantOpen, setIsAIAssistantOpenState] = useState<boolean>(() => {
     try {
-      return sessionStorage.getItem("buzz_ai_assistant_open") === "true";
-    } catch {
-      return false;
-    }
+      sessionStorage.removeItem("buzz_ai_assistant_open");
+    } catch {}
+    return false;
   });
   const setIsAIAssistantOpen = (open: boolean | ((prev: boolean) => boolean)) => {
     setIsAIAssistantOpenState((prev) => {
       const next = typeof open === "function" ? open(prev) : open;
       try {
-        if (next) {
-          sessionStorage.setItem("buzz_ai_assistant_open", "true");
-        } else {
-          sessionStorage.removeItem("buzz_ai_assistant_open");
-        }
+        sessionStorage.removeItem("buzz_ai_assistant_open");
       } catch {}
       return next;
     });
@@ -487,6 +482,8 @@ export function Admin() {
           ? Number(localStorage.getItem(`custom_user_photo_ts_${uid}`) || 0)
           : 0;
         const profileUpdatedAt = Number(profile.updatedAt) || 0;
+        const profileLastActive = Number(profile.lastActive) || 0;
+        const profileCreatedAt = Number(profile.createdAt) || 0;
         const rawProfilePhotoUpdatedAt = Number(profile.photoUpdatedAt) || 0;
         const rawRemotePhoto = String(
           profile.customPhotoURL || profile.photoURL || profile.avatar || ""
@@ -501,6 +498,14 @@ export function Admin() {
           isLocalPhotoDirty &&
           localPhotoTs > 0 &&
           localPhotoTs >= profilePhotoUpdatedAt;
+
+        const effectiveLastSeen = Math.max(
+          profileLastActive,
+          profileUpdatedAt,
+          profileCreatedAt,
+          Number(profile.recreatedAt) || 0,
+          useLocalSelf ? localPhotoTs : 0
+        );
 
         return {
           uid,
@@ -521,7 +526,7 @@ export function Admin() {
           isAdmin: isActuallyAdmin,
           role: actualRole,
           isOnline: isActuallyOnline,
-          lastActive: profile.lastActive || 0,
+          lastActive: effectiveLastSeen,
         };
       })
       .filter(Boolean) as any[];
@@ -6271,11 +6276,11 @@ export function Admin() {
                       {/* Bottom Action Bar */}
                       <div className="flex flex-wrap items-center justify-between pt-3 border-t border-slate-200/60 dark:border-white/[0.07] mt-0.5 gap-x-2 gap-y-2 w-full min-w-0">
                         <div className="flex items-center gap-1.5 text-[10.5px] sm:text-[11px] font-semibold text-slate-400 dark:text-slate-500 truncate min-w-0">
-                          {acc.updatedAt ? (
-                            <span className="truncate">Synced {formatDateToDMY(acc.updatedAt)}</span>
-                          ) : (
-                            <span className="truncate">No recent activity</span>
-                          )}
+                          <span className="truncate">
+                            {formatLastSeenLabel(
+                              Math.max(Number(acc.lastActive) || 0, Number(acc.updatedAt) || 0)
+                            )}
+                          </span>
                         </div>
 
                         <div className="flex items-center justify-end gap-1.5 ml-auto shrink-0 max-w-full">

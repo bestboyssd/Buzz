@@ -1,6 +1,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { sortAccountsAdminsFirst } from "./adminAccountUtils";
+import {
+  sortAccountsAdminsFirst,
+  getDefaultZReportPreset,
+  formatLastSeenLabel,
+} from "./adminAccountUtils";
 
 describe("Admin User Accounts Strict Role Ordering", () => {
   it("keeps admins strictly at the top even when normal users become online or are active more recently", () => {
@@ -69,4 +73,47 @@ describe("Admin User Accounts Strict Role Ordering", () => {
       ["admin_1", "user_2", "user_3"]
     );
   });
+
+  it("defaults Z-Report preset to 'yesterday' when no bills exist today and 'today' when at least one non-cancelled bill exists today", () => {
+    const refNow = new Date(2026, 11, 14, 15, 30, 0).getTime(); // 14 Dec 2026 3:30 PM
+    const yesterdayBillTs = new Date(2026, 11, 13, 18, 0, 0).getTime();
+    const todayBillTs = new Date(2026, 11, 14, 11, 15, 0).getTime();
+
+    assert.equal(getDefaultZReportPreset([], refNow), "yesterday");
+    assert.equal(
+      getDefaultZReportPreset([{ id: "b1", date: yesterdayBillTs, status: "completed" }], refNow),
+      "yesterday"
+    );
+    assert.equal(
+      getDefaultZReportPreset([{ id: "b2", date: todayBillTs, status: "cancelled" }], refNow),
+      "yesterday"
+    );
+    assert.equal(
+      getDefaultZReportPreset([{ id: "b3", date: todayBillTs, status: "completed" }], refNow),
+      "today"
+    );
+  });
+
+  it("formats User Accounts last seen label as 1 min ago, 1h ago, today, yesterday, or DD/MM/YYYY", () => {
+    const refNow = new Date(2026, 11, 16, 16, 0, 0).getTime(); // 16 Dec 2026 4:00 PM
+
+    assert.equal(formatLastSeenLabel(0, refNow), "No recent activity");
+    assert.equal(formatLastSeenLabel(refNow - 30_000, refNow), "Last seen 1 min ago");
+    assert.equal(formatLastSeenLabel(refNow - 15 * 60_000, refNow), "Last seen 15 mins ago");
+    assert.equal(formatLastSeenLabel(refNow - 60 * 60_000, refNow), "Last seen 1h ago");
+    assert.equal(formatLastSeenLabel(refNow - 3 * 3600_000, refNow), "Last seen 3h ago");
+    assert.equal(
+      formatLastSeenLabel(new Date(2026, 11, 16, 1, 30, 0).getTime(), refNow),
+      "Last seen today"
+    );
+    assert.equal(
+      formatLastSeenLabel(new Date(2026, 11, 15, 19, 0, 0).getTime(), refNow),
+      "Last seen yesterday"
+    );
+    assert.equal(
+      formatLastSeenLabel(new Date(2026, 11, 14, 12, 0, 0).getTime(), refNow),
+      "Last seen 14/12/2026"
+    );
+  });
 });
+

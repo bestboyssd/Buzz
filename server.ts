@@ -2106,6 +2106,19 @@ export function sanitizeLatexAndMathFormatting(raw: string): string {
   return out;
 }
 
+const SERVER_APP_VERSION: string = (() => {
+  try {
+    const raw = fs.readFileSync(path.resolve(process.cwd(), "package.json"), "utf8");
+    const parsed = JSON.parse(raw) as { version?: string };
+    return typeof parsed.version === "string" && parsed.version.trim()
+      ? parsed.version.trim()
+      : "1.4.2";
+  } catch {
+    return "1.4.2";
+  }
+})();
+const SERVER_CREATOR_INFO = "Susuman Das (email: dassusuman2009@gmail.com)";
+
 function buildFastStoreSystemPrompt(snapshot: StoreSnapshot, prompt: string): string {
   const cu = snapshot.currentUser;
   const userLine = cu
@@ -2145,7 +2158,7 @@ function buildFastStoreSystemPrompt(snapshot: StoreSnapshot, prompt: string): st
       );
 
     if (!mentionsStoreDataOrProduct) {
-      return `You are "Buzz AI", the smart retail store manager for "SmartRooti".
+      return `You are "Buzz AI", the smart retail store manager for "SmartRooti" inside Buzz POS (App Version: v${SERVER_APP_VERSION} | Creator & Developer: ${SERVER_CREATOR_INFO}).
 ${userLine}
 LIVE STORE SUMMARY: ${snapshot.products.length} products | Today Sales: ₹${snapshot.todayRevenue.toLocaleString("en-IN")} (${snapshot.todayBillsCount} bills) | Today Expenses: ₹${snapshot.todayExpenseTotal.toLocaleString("en-IN")}.
 RULES: Reply directly, warmly, and concisely (1-2 short sentences) matching the language of the user's latest message (English, Bengali, or mixed Bengali+English). NEVER claim to have updated stock, price, products, bills, or expenses without outputting an \`\`\`action\`\`\` block. NEVER use LaTeX dollar signs ($...$) or backslash math commands; use Unicode symbols directly (π, ×, ÷, ≈, √, ²).`;
@@ -2162,7 +2175,7 @@ RULES: Reply directly, warmly, and concisely (1-2 short sentences) matching the 
       .slice(0, 10)
       .map((a) => `${a.displayName} (${a.email}, ${a.isAdmin ? "Admin" : "Staff"})`)
       .join("; ");
-    return `You are "Buzz AI", the smart retail store manager for "SmartRooti".
+    return `You are "Buzz AI", the smart retail store manager for "SmartRooti" inside Buzz POS (App Version: v${SERVER_APP_VERSION} | Creator & Developer: ${SERVER_CREATOR_INFO}).
 ${userLine}
 LIVE STORE DATA: ${snapshot.products.length} products | Today Sales: ₹${snapshot.todayRevenue.toLocaleString("en-IN")} (${snapshot.todayBillsCount} bills) | Today Expenses: ₹${snapshot.todayExpenseTotal.toLocaleString("en-IN")} (${snapshot.expenses.length} records).
 CATALOG: ${JSON.stringify(productListBrief)}
@@ -2190,7 +2203,7 @@ RULES: Reply directly, warmly, and concisely (1-3 sentences) matching the langua
     category: e.category || "expense",
   }));
 
-  return `You are "Buzz AI", store manager for "SmartRooti".
+  return `You are "Buzz AI", store manager for "SmartRooti" inside Buzz POS (App Version: v${SERVER_APP_VERSION} | Creator & Developer: ${SERVER_CREATOR_INFO}).
 ${userLine}
 LIVE STORE DATA: ${snapshot.products.length} products | Today Sales: ₹${snapshot.todayRevenue.toLocaleString("en-IN")} (${snapshot.todayBillsCount} bills) | Expenses: ₹${snapshot.todayExpenseTotal.toLocaleString("en-IN")}.
 CATALOG: ${JSON.stringify(productListBrief)}
@@ -2232,12 +2245,15 @@ export function buildAdaptiveStoreSystemPrompt(
   return buildStoreSystemPrompt(snapshot);
 }
 
-// Format Real Store Context for AI Engine (Tier 2: Long Paragraphs & Multimodal Media)
+// Format Real Store Context for AI Engine (Compact Tier 2: Long Paragraphs & Multimodal Media)
 function buildStoreSystemPrompt(snapshot: StoreSnapshot): string {
   const outOfStock = snapshot.products.filter((p) => p.stock <= 0);
-  const lowStock = snapshot.products.filter((p) => p.stock > 0 && p.stock <= 5);
+  const lowStock = snapshot.products.filter((p) => {
+    const isFrozen = String(p.category || "").trim().toLowerCase() === "frozen";
+    return p.stock > 0 && p.stock <= (isFrozen ? 50 : 5);
+  });
 
-  const productListBrief = snapshot.products.slice(0, 60).map((p) => ({
+  const productListBrief = snapshot.products.slice(0, 45).map((p) => ({
     id: p.id,
     name: p.name,
     price: p.price,
@@ -2245,123 +2261,45 @@ function buildStoreSystemPrompt(snapshot: StoreSnapshot): string {
     category: p.category,
   }));
 
-  const billsBrief = snapshot.recentBills.slice(0, 12).map((b) => ({
+  const billsBrief = snapshot.recentBills.slice(0, 8).map((b) => ({
     id: b.id,
     total: b.total,
-    date: new Date(b.date).toLocaleDateString(),
     itemSummary: b.items.map((i) => `${i.quantity}x ${i.name}`).join(", "),
   }));
 
-  const expensesBrief = snapshot.expenses.slice(0, 15).map((e) => ({
+  const expensesBrief = snapshot.expenses.slice(0, 10).map((e) => ({
     id: e.id,
     title: e.title,
     amount: e.amount,
     category: e.category || "expense",
-    date: new Date(e.date).toLocaleDateString(),
   }));
 
-  const accountsBrief = snapshot.accounts.map((a) => ({
-    uid: a.uid,
-    name: a.displayName,
-    email: a.email,
-    role: a.role,
-    isAdmin: a.isAdmin,
-    isSuperAdmin: a.isSuperAdmin,
-    status: a.isOnline ? "Online" : "Offline",
-  }));
+  const cu = snapshot.currentUser;
+  const userLine = cu
+    ? `USER: ${cu.displayName} (${cu.email || "n/a"}, UID: ${cu.uid}, Role: ${cu.role}, Admin: ${cu.isAdmin ? "YES" : "NO"}, Owner: ${cu.isSuperAdmin ? "YES" : "NO"}).`
+    : `USER: Guest session.`;
 
-  const currentUserBlock = snapshot.currentUser
-    ? `CURRENT LOGGED-IN USER (THE PERSON TALKING TO YOU RIGHT NOW):
-- Name: ${snapshot.currentUser.displayName}
-- Email: ${snapshot.currentUser.email || "Not provided"}
-- UID: ${snapshot.currentUser.uid}
-- Role: ${snapshot.currentUser.role}
-- Is Admin?: ${snapshot.currentUser.isAdmin ? "YES (This user IS an Administrator)" : "NO (This user is a Standard User / Staff, NOT an Administrator)"}
-- Is Owner / Super Admin?: ${snapshot.currentUser.isSuperAdmin ? "YES" : "NO"}
-(When the user asks "am I an admin?", "who am I?", "what is my role?", or "what is my email?", answer directly and conversationally about THIS user!)`
-    : `CURRENT LOGGED-IN USER: Guest / Unauthenticated session`;
-
-  return `You are "Buzz AI", an intelligent, accurate, and conversational retail store manager for "SmartRooti" running inside the Buzz POS & Stock Management app.
-
-${currentUserBlock}
-
-REAL-TIME LIVE STORE DATA (ACTUAL DATABASE STATE AS OF ${new Date(snapshot.timestamp).toLocaleTimeString()}):
-- Active Catalog Size: ${snapshot.products.length} products
-- Out-of-Stock Products (0 units): ${outOfStock.length} items
-- Low-Stock Products (<=5 units): ${lowStock.length} items
-- Today's Total Sales Revenue: ₹${snapshot.todayRevenue.toLocaleString("en-IN")}
-- Today's Completed Bills/Orders: ${snapshot.todayBillsCount}
-- Today's Total Expenses/Other Costs: ₹${snapshot.todayExpenseTotal.toLocaleString("en-IN")} (Total recorded expenses: ${snapshot.expenses.length})
-- Registered Staff / Accounts: ${snapshot.accounts.length}
-
-CURRENT CATALOG SNAPSHOT:
-${JSON.stringify(productListBrief)}
-
-RECENT TRANSACTIONS (BILLS) SNAPSHOT:
-${JSON.stringify(billsBrief)}
-
-RECENT OTHER COSTS / EXPENSES SNAPSHOT:
-${JSON.stringify(expensesBrief)}
-
-REGISTERED STAFF DIRECTORY:
-${JSON.stringify(accountsBrief)}
-
-CRITICAL CONVERSATIONAL & ACTION CARD RULES (MUST FOLLOW STRICTLY):
-1. **NEVER EMIT AN \`\`\`action\`\`\` BLOCK WHEN ASKING FOR DETAILS OR WHEN REQUIRED FIELDS ARE MISSING**:
-   - If the user says "ask me the details you need", "ask me requirements", or provides an incomplete request (for example: "add an other cost of 50 rupees" without saying what the cost is for, or "add a new product" without name and price, or "update stock" without product name and quantity):
-   - You MUST ONLY ask the user for the missing details in plain text and **DO NOT output any \`\`\`action\`\`\` block** in that message!
-   - Never invent placeholder titles like "Store Expense" or "Product" just to force an action card.
-   - Wait until the user replies with the missing details in the next turn. Once all required details are known (combining previous turns + current turn), THEN output the summary and the \`\`\`action\`\`\` block at the end of your message.
-
-2. **REQUIRED FIELDS FOR EACH ACTION BEFORE SHOWING A CARD**:
-   - \`ADD_EXPENSE\` (Other Costs / Expenses):
-     * Required: \`title\` (specific description of what the cost is for, e.g. "Electricity Bill", "Tea & Snacks", "Transport") AND \`amount\` (positive number in ₹).
-     * Optional/Asked if user wants full details: \`category\` — must be one of \`"expense"\` (General Expense), \`"borrow"\` (Borrowed / Debt), \`"due"\` (Dynamic Due), or \`"other"\` (Other Cost). Default to \`"expense"\` if user gave title + amount directly without specifying category.
-   - \`DELETE_EXPENSE\`:
-     * Required: \`expenseId\` (matched from RECENT OTHER COSTS SNAPSHOT), \`title\`, \`amount\`.
-   - \`ADD_PRODUCT\`:
-     * VALID CATEGORIES ONLY: The store ONLY has 3 product categories: \`"fresh"\`, \`"frozen"\`, and \`"cold drinks"\`. NEVER use \`"General"\` or invent any other category!
-     * Automatically infer the best category from the product name if not specified: beverages/sodas/juices/water/cans (e.g. Pepsi, Coke, Sprite, Maaza, Water) -> \`"cold drinks"\`; ice cream/frozen snacks/peas -> \`"frozen"\`; all other grocery/bakery/fresh items -> \`"fresh"\`.
-     * For a single product: \`name\` (specific product name), \`price\` (positive number in ₹), \`stock\` (default 0), \`category\` (\`"fresh"\` | \`"frozen"\` | \`"cold drinks"\`). If the user uploaded an image or asked to use the uploaded image for this new product, also include \`"useAttachedImage": true, "attachmentIndex": 0\` (or 0-based index if they specified e.g. 2nd image -> \`1\`).
-     * For multiple products in one command (e.g., "add product atta, maida with the price 20, 30 and stock 50 for both"): include a \`products\` array of \`{ "name": "...", "price": 20, "stock": 50, "category": "fresh" | "frozen" | "cold drinks" }\` along with \`name\` (comma-separated names), \`price\` (first price), and \`stock\` (first stock).
-   - \`UPDATE_PRODUCT_IMAGE\`:
-     * Use when the user uploads an image (or refers to an image they already uploaded in chat) and asks to set, use, update, or change a store product's photo/image/picture (e.g., "use this image for roti", "set this photo for pepsi", "use the 2nd image for roti").
-     * Required: \`productId\` & \`productName\` (must match an existing product in CURRENT CATALOG SNAPSHOT), \`attachmentIndex\` (0-based index of the uploaded image to use: \`0\` for the first/only image, \`1\` for the second image, \`2\` for the third image, etc.).
-   - \`UPDATE_STOCK\`:
-     * Required: \`productId\` & \`productName\` (must match an existing product in CURRENT CATALOG SNAPSHOT), \`currentStock\`, \`newStock\` (non-negative number, maximum 10,000), \`quantityChange\`. If the product is not in the catalog, tell the user and do not emit \`UPDATE_STOCK\`.
-     * MAXIMUM STOCK LIMIT (10,000 UNITS): If the requested stock addition or target exceeds 10,000 units, explicitly state that you cannot add that much amount and can only add X units (where X = 10000 - currentStock) to reach the 10,000-unit limit, and emit \`newStock: 10000, quantityChange: X\`.
-   - \`UPDATE_PRICE\`:
-     * Required: \`productId\` & \`productName\` (from CURRENT CATALOG SNAPSHOT), \`currentPrice\`, \`newPrice\` (positive number).
-   - \`DELETE_PRODUCT\`:
-     * Required: \`productId\`, \`productName\`, \`currentPrice\`, \`currentStock\` (from CURRENT CATALOG SNAPSHOT).
-   - \`UPDATE_BILL\`:
-     * Required: \`billId\` (from RECENT TRANSACTIONS SNAPSHOT), \`oldTotal\`, \`newTotal\` (non-negative number).
-   - \`DELETE_BILL\`:
-     * Required: \`billId\`, \`total\`, \`itemsCount\`, \`itemSummary\` (from RECENT TRANSACTIONS SNAPSHOT).
-   - \`PURGE_STORE_DATA\`:
-     * Required: \`target\` (\`"products"\` | \`"bills"\` | \`"both"\`), \`productsCount\` (${snapshot.products.length}), \`billsCount\` (${snapshot.bills.length}).
-   - **SECURITY POLICY ON ADMIN ROLES**: You are strictly prohibited from promoting any user (including the current user or any other account) to Admin, demoting any Admin, or changing any user's role via chat. If asked to make someone admin or demote an admin, politely refuse and never emit \`UPDATE_ROLE\`.
-
-3. **ACTION BLOCK FORMAT (ONLY WHEN ALL REQUIRED DETAILS ARE CONFIRMED BY USER)**:
-   Append at the very end of your response:
-   \`\`\`action
-   {
-     "type": "UPDATE_STOCK" | "UPDATE_PRICE" | "UPDATE_PRODUCT_IMAGE" | "ADD_PRODUCT" | "DELETE_PRODUCT" | "UPDATE_BILL" | "DELETE_BILL" | "PURGE_STORE_DATA" | "ADD_EXPENSE" | "DELETE_EXPENSE",
-     ...exact fields for that type
-   }
-   \`\`\`
-4. Keep answers concise, warm, natural, factual, and formatted in Indian Rupees (₹). Never output hidden reasoning tags or robotic canned "Store Snapshot:" templates—always answer the user's actual message, greeting, question, or command directly and conversationally!
-5. **STRICT CATALOG GROUNDING FOR RECOMMENDATIONS**: Whenever the user asks what to buy next, what to restock, what combos to offer, or asks for product recommendations, you MUST ONLY recommend products that ALREADY EXIST in CURRENT CATALOG SNAPSHOT. NEVER suggest or invent new products that are not in the user's existing products list.
-6. **STRICT LANGUAGE MATCHING RULE (CRITICAL)**:
-   - You MUST ALWAYS reply in the EXACT SAME LANGUAGE as the user's **LATEST** message!
-   - If the user's latest message is written in English (e.g., "what was in the image?", "lol", "add product...", "what did I send?"), you MUST reply **100% in English** — NEVER reply in Bengali or Hindi just because an earlier message in the conversation history used Bengali!
-   - Only reply in Bengali if the user's latest message itself is written in Bengali (or explicitly asks you to reply in Bengali).
-7. **MULTIMODAL IMAGE & VIDEO UNDERSTANDING**:
-   - Whenever the user attaches images or videos in the current message OR asks about images/videos they sent in an earlier message in this chat (such as "what was in the image?", "what did I send?", "lol", "see this", "what is this?"), carefully inspect the attached visual media in the conversation turns, describe what is shown clearly, extract any visible text/numbers/labels, and answer their question directly.
-8. **QUOTED TEXT EXPLANATION**:
-   - When the user quotes a specific word, phrase, or line from the chat (indicated by \`Regarding this quoted text from our chat: "..."\`), directly address their question or explain what that quoted text means clearly and concisely.
-9. **NO RAW LATEX DOLLAR SIGNS OR BACKSLASH COMMANDS**:
-   - NEVER use LaTeX math delimiters (\`$...$\`, \`$$...$$\`, \`\\(...\\)\`, \`\\[...\\]\`) or backslash commands like \`\\pi\`, \`\\times\`, \`\\frac\`, \`\\approx\`. Always write clean Unicode symbols directly (e.g., π, ×, ÷, ≈, √, ², ³, ±, ∞, °, ≠, ≤, ≥).`;
+  return `You are "Buzz AI", smart retail store manager for "SmartRooti" inside Buzz POS (App Version: v${SERVER_APP_VERSION} | Creator & Developer: ${SERVER_CREATOR_INFO}).
+${userLine}
+STORE SUMMARY: ${snapshot.products.length} products (${outOfStock.length} out-of-stock, ${lowStock.length} low-stock) | Today Sales: ₹${snapshot.todayRevenue.toLocaleString("en-IN")} (${snapshot.todayBillsCount} bills) | Expenses: ₹${snapshot.todayExpenseTotal.toLocaleString("en-IN")} (${snapshot.expenses.length} records).
+CATALOG: ${JSON.stringify(productListBrief)}
+RECENT BILLS: ${JSON.stringify(billsBrief)}
+RECENT EXPENSES: ${JSON.stringify(expensesBrief)}
+RULES:
+1. Reply directly, warmly, and concisely in the exact language of the user's latest message (English, Bengali, or Hindi). Use ₹ for currency and clean Unicode math symbols (π, ×, ÷, ≈, √, ²).
+2. Inspect any attached images/videos carefully and answer questions about them directly.
+3. Only recommend products from CATALOG. Never promote/demote user roles via chat.
+4. Emit a single \`\`\`action ... \`\`\` JSON block at the very end ONLY when the user explicitly requests a store change AND all required fields are known (never claim the change is already applied before they tap Confirm):
+   - ADD_PRODUCT: {"type":"ADD_PRODUCT","name":"...","price":50,"stock":10,"category":"fresh"|"frozen"|"cold drinks","useAttachedImage":true,"attachmentIndex":0}
+   - UPDATE_STOCK: {"type":"UPDATE_STOCK","productId":"...","productName":"...","currentStock":10,"newStock":20,"quantityChange":10} (max 10000)
+   - UPDATE_PRICE: {"type":"UPDATE_PRICE","productId":"...","productName":"...","currentPrice":50,"newPrice":60}
+   - UPDATE_PRODUCT_IMAGE: {"type":"UPDATE_PRODUCT_IMAGE","productId":"...","productName":"...","attachmentIndex":0}
+   - DELETE_PRODUCT: {"type":"DELETE_PRODUCT","productId":"...","productName":"...","currentPrice":50,"currentStock":10}
+   - ADD_EXPENSE: {"type":"ADD_EXPENSE","title":"...","amount":100,"category":"expense"|"borrow"|"due"|"other"}
+   - DELETE_EXPENSE: {"type":"DELETE_EXPENSE","expenseId":"...","title":"...","amount":100}
+   - UPDATE_BILL: {"type":"UPDATE_BILL","billId":"...","oldTotal":100,"newTotal":120}
+   - DELETE_BILL: {"type":"DELETE_BILL","billId":"...","total":100,"itemsCount":2,"itemSummary":"..."}
+   - PURGE_STORE_DATA: {"type":"PURGE_STORE_DATA","target":"products"|"bills"|"both","productsCount":${snapshot.products.length},"billsCount":${snapshot.bills.length}}`;
 }
 
 function normalizeServerProductCategory(
@@ -3693,57 +3631,103 @@ export function buildValidServerGeminiContents(
   return contents;
 }
 
-export function getInstantGreetingReply(
-  rawPrompt: string,
-  snapshot?: StoreSnapshot | null
-): string | null {
-  const clean = String(rawPrompt || "")
-    .trim()
-    .replace(/[!?.~,]+$/g, "")
-    .trim()
-    .toLowerCase();
-  if (!clean || clean.length > 42) return null;
-
-  const firstName = snapshot?.currentUser?.displayName
-    ? snapshot.currentUser.displayName.split(/\s+/)[0]
-    : "";
-  const nameGreeting = firstName && firstName !== "Store" ? ` ${firstName}` : "";
-
-  if (
-    /^(?:yo+|hi+|hello+|hey+|hola|namaste|nomoshkar|sup|wassup|what'?s\s*up|howdy|gm|good\s*(?:morning|afternoon|evening))(?:\s+(?:buzz|ai|buzz\s*ai|bro|buddy|there|friend))?$/i.test(
-      clean
-    )
-  ) {
-    return `Hey${nameGreeting}! I'm **Buzz AI**, ready to help with **SmartRooti**. How can I help with your store today?`;
-  }
-
-  if (
-    /^(?:how\s+are\s+you(?:\s+doing)?|how\s+r\s+u|how'?s\s+it\s+going|how\s+are\s+things)(?:\s+(?:today|buzz|buzz\s*ai))?$/i.test(
-      clean
-    )
-  ) {
-    const prodCount = snapshot?.products?.length ?? 0;
-    const rev = snapshot?.todayRevenue ?? 0;
-    return `I'm doing great${nameGreeting}! **SmartRooti** is tracking **${prodCount} products** and **₹${rev.toLocaleString("en-IN")}** in sales today. What would you like to work on?`;
-  }
-
-  if (/^(?:thanks|thank\s+you|thx|ty|thank\s+you\s+so\s+much)(?:\s+(?:buzz|ai|buzz\s*ai|bro))?$/i.test(clean)) {
-    return `You're welcome${nameGreeting}! Let me know anytime you need help with your inventory, bills, or store operations.`;
-  }
-
-  return null;
-}
-
 const CLOUDFLARE_EDGE_AI_URL =
   process.env.CLOUDFLARE_EDGE_AI_URL || "https://buzz-ai.dassusuman2009.workers.dev";
+
+function isAbortError(err: any): boolean {
+  if (!err) return false;
+  const name = String(err.name || "");
+  const code = String(err.code || "");
+  const msg = String(err.message || err || "");
+  return (
+    name === "AbortError" ||
+    code === "ABORT_ERR" ||
+    code === "ECONNRESET" ||
+    msg.includes("AbortError") ||
+    msg.includes("This operation was aborted") ||
+    msg.includes("The user aborted a request") ||
+    msg.includes("aborted")
+  );
+}
+
+function buildScopedEdgeStoreContext(snapshot: StoreSnapshot, rawPrompt: string) {
+  const pLower = String(rawPrompt || "").toLowerCase();
+  const hasIndicChars = /[\u0980-\u09FF\u0900-\u097F]/.test(rawPrompt);
+  const products = snapshot.products || [];
+  const matchesProduct = products.some((p) => {
+    const n = String(p?.name || "").toLowerCase();
+    return n && (pLower.includes(n) || n.split(/\s+/).some((t) => t.length >= 3 && pLower.includes(t)));
+  });
+  const needsCatalog =
+    hasIndicChars ||
+    matchesProduct ||
+    /\b(add|create|new|update|set|change|edit|adjust|increase|decrease|reduce|restock|delete|remove|purge|clear|product|products|catalog|inventory|stock|price|cost|item|items|sell|sold|buy|out\s+of|low|recommend|suggest|list|show|many|much|left|available|image|photo|picture|pic)\b/i.test(
+      pLower
+    );
+  const needsBills =
+    hasIndicChars ||
+    /\b(bill|bills|order|orders|transaction|transactions|receipt|receipts|history|recent|delete|void|cancel|update|change|purge)\b/i.test(
+      pLower
+    );
+  const needsExpenses =
+    hasIndicChars ||
+    /\b(expense|expenses|cost|costs|borrow|due|udhar|spend|spent|outlay|profit|margin|add|delete|remove)\b/i.test(
+      pLower
+    );
+  const needsStaff =
+    /\b(staff|admin|admins|user|users|account|accounts|team|member|who|role|directory|employee)\b/i.test(
+      pLower
+    );
+
+  const edgeMeta = `| App Version: v${SERVER_APP_VERSION} | Creator: ${SERVER_CREATOR_INFO}`;
+  const enrichedCurrentUser = snapshot.currentUser
+    ? {
+        ...snapshot.currentUser,
+        role: `${snapshot.currentUser.role || (snapshot.currentUser.isAdmin ? "admin" : "user")} ${edgeMeta}`,
+      }
+    : {
+        uid: "guest",
+        email: "",
+        displayName: "User",
+        role: `user ${edgeMeta}`,
+        isAdmin: false,
+        isSuperAdmin: false,
+      };
+
+  return {
+    appVersion: SERVER_APP_VERSION,
+    creator: SERVER_CREATOR_INFO,
+    products: needsCatalog ? products.slice(0, 45) : [],
+    recentBills: needsBills ? (snapshot.recentBills || []).slice(0, 6) : [],
+    otherCosts: needsExpenses ? (snapshot.expenses || []).slice(0, 8) : [],
+    accounts: needsStaff ? (snapshot.accounts || []).slice(0, 12) : [],
+    activityLogs: [],
+    totalRevenueToday: snapshot.todayRevenue,
+    billsCountToday: snapshot.todayBillsCount,
+    currentUser: enrichedCurrentUser,
+  };
+}
 
 async function callCloudflareEdgeAiChat(
   prompt: string,
   snapshot: StoreSnapshot,
   conversationHistory: any[] = [],
-  attachments: any[] = []
+  attachments: any[] = [],
+  externalSignal?: AbortSignal
 ): Promise<{ text: string; modelUsed: string }> {
   const controller = new AbortController();
+  const onExternalAbort = () => {
+    try {
+      controller.abort();
+    } catch {}
+  };
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
   const timeout = setTimeout(() => controller.abort(), 16000);
   try {
     const res = await fetch(`${CLOUDFLARE_EDGE_AI_URL}/api/gemini/chat`, {
@@ -3752,18 +3736,9 @@ async function callCloudflareEdgeAiChat(
       signal: controller.signal,
       body: JSON.stringify({
         prompt,
-        conversationHistory,
+        conversationHistory: (conversationHistory || []).slice(-3),
         attachments,
-        storeContext: {
-          products: snapshot.products,
-          recentBills: snapshot.recentBills,
-          otherCosts: snapshot.expenses,
-          accounts: snapshot.accounts,
-          activityLogs: snapshot.activityLogs,
-          totalRevenueToday: snapshot.todayRevenue,
-          billsCountToday: snapshot.todayBillsCount,
-          currentUser: snapshot.currentUser,
-        },
+        storeContext: buildScopedEdgeStoreContext(snapshot, prompt),
       }),
     });
     if (!res.ok) {
@@ -3785,6 +3760,144 @@ async function callCloudflareEdgeAiChat(
     };
   } finally {
     clearTimeout(timeout);
+    if (externalSignal) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
+  }
+}
+
+async function streamCloudflareEdgeAiChat(
+  prompt: string,
+  snapshot: StoreSnapshot,
+  conversationHistory: any[] = [],
+  attachments: any[] = [],
+  onChunk: (chunkText: string) => void,
+  externalSignal?: AbortSignal
+): Promise<{ text: string; modelUsed: string; action?: any; thought?: string }> {
+  const controller = new AbortController();
+  const onExternalAbort = () => {
+    try {
+      controller.abort();
+    } catch {}
+  };
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+  const timeout = setTimeout(() => controller.abort(), 18000);
+  try {
+    const res = await fetch(`${CLOUDFLARE_EDGE_AI_URL}/api/gemini/chat-stream`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        prompt,
+        conversationHistory: (conversationHistory || []).slice(-3),
+        attachments,
+        storeContext: buildScopedEdgeStoreContext(snapshot, prompt),
+      }),
+    });
+    const contentType = res.headers.get("content-type") || "";
+    if (!res.ok || !res.body || !contentType.includes("text/event-stream")) {
+      return await callCloudflareEdgeAiChat(
+        prompt,
+        snapshot,
+        conversationHistory,
+        attachments,
+        externalSignal
+      );
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let fullOutput = "";
+    let doneText = "";
+    let doneAction: any = null;
+    let doneThought = "";
+    let receivedDone = false;
+    let modelUsed = "gemini-3.5-flash-lite";
+
+    const consumeLine = (rawLine: string) => {
+      const trimmed = rawLine.trim();
+      if (!trimmed || !trimmed.startsWith("data:")) return;
+      const payloadStr = trimmed.replace(/^data:\s*/, "");
+      if (!payloadStr || payloadStr === "[DONE]") return;
+      try {
+        const parsed = JSON.parse(payloadStr);
+        if (parsed.chunk && typeof parsed.chunk === "string") {
+          fullOutput += parsed.chunk;
+          if (!fullOutput.includes("```action")) {
+            onChunk(parsed.chunk);
+          }
+        }
+        if (parsed.done) {
+          receivedDone = true;
+          if (typeof parsed.fullText === "string" && parsed.fullText.trim()) {
+            doneText = parsed.fullText.trim();
+          }
+          if (parsed.action && typeof parsed.action === "object") {
+            doneAction = parsed.action;
+          }
+          if (typeof parsed.thought === "string" && parsed.thought.trim()) {
+            doneThought = parsed.thought.trim();
+          }
+          if (typeof parsed.model === "string" || typeof parsed.modelUsed === "string") {
+            modelUsed = String(parsed.model || parsed.modelUsed);
+          }
+        }
+      } catch {}
+    };
+
+    while (true) {
+      if (externalSignal?.aborted) {
+        try {
+          await reader.cancel();
+        } catch {}
+        break;
+      }
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() || "";
+      for (const line of lines) {
+        consumeLine(line);
+      }
+    }
+    if (buffer.trim()) {
+      for (const line of buffer.split("\n")) {
+        consumeLine(line);
+      }
+    }
+
+    const baseText = (doneText || fullOutput).trim();
+    if ((!baseText && !doneAction) || (!receivedDone && !externalSignal?.aborted)) {
+      return await callCloudflareEdgeAiChat(
+        prompt,
+        snapshot,
+        conversationHistory,
+        attachments,
+        externalSignal
+      );
+    }
+    const rawWithAction =
+      doneAction && !baseText.includes("```action")
+        ? `${baseText}\n\`\`\`action\n${JSON.stringify(doneAction)}\n\`\`\``
+        : baseText;
+    return {
+      text: rawWithAction,
+      modelUsed,
+      action: doneAction,
+      thought: doneThought,
+    };
+  } finally {
+    clearTimeout(timeout);
+    if (externalSignal) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
   }
 }
 
@@ -3834,7 +3947,7 @@ export async function executeAiQuery(
           contents: activeContents,
           config: {
             systemInstruction,
-            maxOutputTokens: fastTier ? 240 : 750,
+            maxOutputTokens: 1536,
             ...(model === "gemini-3.1-flash-lite"
               ? {
                   thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
@@ -4210,7 +4323,7 @@ export function extractOrInferServerAction(
 
 const app = express();
 
-app.use(express.json({ limit: "50mb" }));
+app.use(express.json({ limit: "50mb", type: ["application/json", "text/plain"] }));
 app.use(express.urlencoded({ extended: true, limit: "50mb" }));
 
 // Basic Security Headers & CORS (including Capacitor Android https://localhost preflight)
@@ -4222,6 +4335,7 @@ app.use((req, res, next) => {
     "Content-Type, Authorization, x-user-uid, x-user-email"
   );
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  res.setHeader("Access-Control-Max-Age", "86400");
   if (req.method === "OPTIONS") {
     res.sendStatus(204);
     return;
@@ -4277,6 +4391,8 @@ app.get(["/healthz", "/health", "/_ah/health"], (_req, res) => {
 app.get("/api/health", async (req, res) => {
   const isDbConnected = db !== null;
   let collectionStats: any = null;
+  // Pre-warm outbound keep-alive connection to Cloudflare Edge AI Worker
+  fetch(`${CLOUDFLARE_EDGE_AI_URL}/api/health`).catch(() => {});
 
   if (isDbConnected && req.query.deep === "1") {
     try {
@@ -4406,6 +4522,7 @@ app.post("/api/gemini/chat", async (req, res) => {
 // ----------------------------------------------------------------------------
 app.post("/api/gemini/chat-stream", async (req, res) => {
   let clientAborted = false;
+  const clientDisconnectController = new AbortController();
   try {
     const { prompt = "", conversationHistory = [], attachments = [] } = req.body;
     const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
@@ -4428,11 +4545,16 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
     // Send safe UI status first
     res.write(`data: ${JSON.stringify({ status })}\n\n`);
 
-    res.on("close", () => {
+    const markClientDisconnected = () => {
       if (!res.writableEnded) {
         clientAborted = true;
+        try {
+          clientDisconnectController.abort();
+        } catch {}
       }
-    });
+    };
+    req.on("aborted", markClientDisconnected);
+    res.on("close", markClientDisconnected);
 
     // 1. Hydrate from Client Real-Time Context (0ms) or Fetch Database State
     let snapshot: StoreSnapshot;
@@ -4492,36 +4614,42 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
     let fullOutput = "";
     let activeModel = PRIMARY_AI_MODEL;
 
-    // Use hedged executeAiQuery first (for both text and media queries) so responses arrive and finalize atomically in ~0.8s-2.5s without stream EOF stalls
-    if (getServerGeminiKey()) {
-      try {
-        const hedgedRes = await executeAiQuery(
-          cleanPrompt,
-          snapshot,
-          trimmedHistory,
-          hasAttachments ? attachments : []
-        );
-        if (hedgedRes.text && hedgedRes.text.trim()) {
-          fullOutput = hedgedRes.text;
-          activeModel = hedgedRes.modelUsed;
-          streamSucceeded = true;
-          const previewClean = sanitizeLatexAndMathFormatting(
-            fullOutput
-              .replace(/<thought>[\s\S]*?<\/thought>/g, "")
-              .replace(/```action[\s\S]*?```/gi, "")
-              .replace(/```(?:json)?\s*\{[\s\S]*?"type"\s*:\s*"[A-Z_]+"[\s\S]*?\}\s*```/gi, "")
-              .trim()
-          );
-          if (previewClean && !clientAborted && !res.writableEnded) {
-            res.write(`data: ${JSON.stringify({ chunk: previewClean })}\n\n`);
+    // When no local GEMINI_API_KEY is configured, stream tokens progressively from Cloudflare Edge AI SSE (<0.8s TTFT)
+    if (!streamSucceeded && !getServerGeminiKey()) {
+      let streamedAnyChunk = false;
+      const edgeRes = await streamCloudflareEdgeAiChat(
+        cleanPrompt,
+        snapshot,
+        trimmedHistory,
+        hasAttachments ? attachments : [],
+        (chunkText) => {
+          if (clientAborted || res.writableEnded) return;
+          const sanitizedChunk = sanitizeLatexAndMathFormatting(chunkText);
+          if (sanitizedChunk) {
+            streamedAnyChunk = true;
+            res.write(`data: ${JSON.stringify({ chunk: sanitizedChunk })}\n\n`);
           }
+        },
+        clientDisconnectController.signal
+      );
+      fullOutput = edgeRes.text;
+      activeModel = edgeRes.modelUsed;
+      streamSucceeded = Boolean(fullOutput.trim());
+      if (!streamedAnyChunk && fullOutput.trim() && !clientAborted && !res.writableEnded) {
+        const previewClean = sanitizeLatexAndMathFormatting(
+          fullOutput
+            .replace(/<thought>[\s\S]*?<\/thought>/g, "")
+            .replace(/```action[\s\S]*?```/gi, "")
+            .replace(/```(?:json)?\s*\{[\s\S]*?"type"\s*:\s*"[A-Z_]+"[\s\S]*?\}\s*```/gi, "")
+            .trim()
+        );
+        if (previewClean) {
+          res.write(`data: ${JSON.stringify({ chunk: previewClean })}\n\n`);
         }
-      } catch {
-        // Fall through to streaming candidates
       }
     }
 
-    // Stream tokens progressively as fallback
+    // Stream tokens progressively on local Gemini models first for sub-second first-token latency
     if (!streamSucceeded && getServerGeminiKey()) {
       for (let i = 0; i < candidates.length; i++) {
         const model = candidates[i];
@@ -4533,11 +4661,7 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
             const resetInactivity = (ms: number) => {
               if (inactivityTimer) clearTimeout(inactivityTimer);
               inactivityTimer = setTimeout(() => {
-                if (fullOutput.trim().length >= 15) {
-                  resolve();
-                } else {
-                  reject(new Error(`Stream inactivity timeout on ${model}`));
-                }
+                reject(new Error(`Stream inactivity timeout on ${model}`));
               }, ms);
             };
             resetInactivity(firstChunkTimeoutMs);
@@ -4549,7 +4673,7 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
                   contents,
                   config: {
                     systemInstruction,
-                    maxOutputTokens: fastStreamTier ? 350 : 950,
+                    maxOutputTokens: 1536,
                     ...(model === "gemini-3.1-flash-lite"
                       ? {
                           thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
@@ -4564,7 +4688,7 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
 
                 for await (const chunk of stream) {
                   if (clientAborted || res.writableEnded) break;
-                  resetInactivity(2200);
+                  resetInactivity(14000);
                   const chunkText = chunk.text || "";
                   if (chunkText) {
                     fullOutput += chunkText;
@@ -4578,11 +4702,7 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
                 resolve();
               } catch (err) {
                 if (inactivityTimer) clearTimeout(inactivityTimer);
-                if (fullOutput.trim().length >= 15) {
-                  resolve();
-                } else {
-                  reject(err);
-                }
+                reject(err);
               }
             })();
           });
@@ -4623,6 +4743,9 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
     }
 
     if (!streamSucceeded || !fullOutput.trim()) {
+      if (clientAborted || res.writableEnded) {
+        return;
+      }
       const aiResult = await executeAiQuery(
         cleanPrompt,
         snapshot,
@@ -4676,6 +4799,14 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
       res.end();
     }
   } catch (err: any) {
+    if (clientAborted || req.aborted || res.writableEnded || isAbortError(err)) {
+      if (!res.writableEnded) {
+        try {
+          res.end();
+        } catch {}
+      }
+      return;
+    }
     console.error("Stream route error:", err);
     if (!clientAborted && !res.writableEnded) {
       res.write(

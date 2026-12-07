@@ -1,7 +1,11 @@
 import { Capacitor } from "@capacitor/core";
+import pkg from "../../package.json";
 import { db } from "./firebase";
 import { doc, setDoc, getDoc, getDocFromServer, onSnapshot, deleteDoc } from "firebase/firestore";
 import { MAX_PRODUCT_STOCK, MAX_BILL_AMOUNT } from "./utils";
+
+export const BUZZ_APP_VERSION = String(pkg?.version || "1.4.2").replace(/^v/i, "");
+export const BUZZ_CREATOR_INFO = "Susuman Das (dassusuman2009@gmail.com)";
 import {
   extractAndStripAiActions,
   stripStreamingJsonTail,
@@ -142,6 +146,7 @@ export interface CurrentUserIdentity {
 }
 
 export interface StoreContext {
+  appVersion?: string;
   products: any[];
   recentBills: any[];
   otherCosts: any[];
@@ -253,23 +258,20 @@ function shouldPreferFirestoreBridge(hasVideoAttachment: boolean = false): boole
   return false;
 }
 
-// Determines the best API URL depending on web vs native Android Capacitor
+// Determines the best API URL depending on web vs native Android Capacitor.
+// Uses the 24/7 Cloudflare Edge AI endpoint directly on both Web and Native Android
+// (unless a custom server URL is configured) to avoid an extra proxy hop and cold handshake on the first message.
 export function getApiBaseUrl(): string {
-  if (Capacitor.isNativePlatform()) {
-    const customHost = localStorage.getItem("buzz_api_server_url");
-    if (customHost && customHost.startsWith("http") && !isCookieGatedAiStudioUrl(customHost)) {
-      return customHost.replace(/\/$/, "");
-    }
-    if (
-      cachedBridgeServerUrl &&
-      cachedBridgeServerUrl.startsWith("http") &&
-      !isCookieGatedAiStudioUrl(cachedBridgeServerUrl)
-    ) {
-      return cachedBridgeServerUrl;
-    }
-    return CLOUDFLARE_EDGE_AI_URL;
+  const customHost =
+    typeof localStorage !== "undefined" ? localStorage.getItem("buzz_api_server_url") : null;
+  if (
+    customHost &&
+    customHost.startsWith("http") &&
+    (!Capacitor.isNativePlatform() || !isCookieGatedAiStudioUrl(customHost))
+  ) {
+    return customHost.replace(/\/$/, "");
   }
-  return "";
+  return CLOUDFLARE_EDGE_AI_URL;
 }
 
 function getCandidateApiBaseUrls(): string[] {
@@ -283,6 +285,7 @@ function getCandidateApiBaseUrls(): string[] {
   ) {
     urls.push(customHost.replace(/\/$/, ""));
   }
+  urls.push(CLOUDFLARE_EDGE_AI_URL);
   if (!Capacitor.isNativePlatform()) {
     urls.push("");
   }
@@ -293,21 +296,86 @@ function getCandidateApiBaseUrls(): string[] {
   ) {
     urls.push(cachedBridgeServerUrl);
   }
-  urls.push(CLOUDFLARE_EDGE_AI_URL);
   return Array.from(new Set(urls.filter((u) => Boolean(u) || !Capacitor.isNativePlatform())));
 }
 
-export function wakeUpBuzzServer(): void {
+let lastWakeUpAt = 0;
+let lastGeminiStreamWarmAt = 0;
+let geminiStreamWarmInFlight = false;
+
+/**
+ * Formats short casual greetings/openers (e.g. "yo", "hi", "hey", "hello", "sup", "whats up")
+ * with a clear natural question hint for Gemini so its dynamic thinking router never stalls
+ * for 4-6 seconds deliberating over a bare 2-letter prompt, while still generating a 100% live Gemini reply.
+ */
+export function formatOutgoingPromptForFastLiveGemini(rawPrompt: string): string {
+  const trimmed = String(rawPrompt || "").trim();
+  if (
+    trimmed.length <= 24 &&
+    /^(?:yo+|hi+|hey+|hello+|hlw+|sup+|what'?s\s+up|wassup|namaste|nomoskar|kemon\s+acho|ki\s+khobor|good\s+(?:morning|afternoon|evening)|gm|ge)[!.?\s]*$/i.test(
+      trimmed
+    )
+  ) {
+    return `${trimmed} (Greet me warmly in 1-2 short sentences and ask how you can help with SmartRooti today?)`;
+  }
+  return trimmed;
+}
+
+export function wakeUpBuzzServer(force: boolean = false): void {
+  const now = Date.now();
+  if (!force && now - lastWakeUpAt < 4000) return;
+  lastWakeUpAt = now;
   syncBridgeServerUrl();
   const wakeTargets = new Set<string>(getCandidateApiBaseUrls());
-  if (cachedBridgeServerUrl && cachedBridgeServerUrl.startsWith("http")) {
-    wakeTargets.add(cachedBridgeServerUrl);
-  }
   for (const baseUrl of wakeTargets) {
     if (!baseUrl && Capacitor.isNativePlatform()) continue;
-    fetch(`${baseUrl}/api/health`, { method: "GET", mode: "no-cors", cache: "no-store" }).catch(
-      () => {}
-    );
+    // Use mode: "cors" so the browser warms up the exact CORS HTTP/2 & HTTP/3 connection pool
+    // that POST /api/gemini/chat-stream will immediately reuse on the first message.
+    fetch(`${baseUrl}/api/health`, {
+      method: "GET",
+      mode: "cors",
+      cache: "no-store",
+    }).catch(() => {});
+  }
+
+  // Also pre-warm the Cloudflare Worker's outbound TLS socket to generativelanguage.googleapis.com
+  // and Google Gemini's TPU session cache if no Gemini call has run in the last 55 seconds.
+  // CRITICAL: Never abort this warm-up fetch—let it finish cleanly (~1s) in the background.
+  if (!geminiStreamWarmInFlight && now - lastGeminiStreamWarmAt > 55000) {
+    geminiStreamWarmInFlight = true;
+    lastGeminiStreamWarmAt = now;
+    const primaryUrl = getApiBaseUrl();
+    fetch(`${primaryUrl}/api/gemini/chat-stream`, {
+      method: "POST",
+      mode: "cors",
+      headers: { "Content-Type": "text/plain;charset=UTF-8" },
+      body: JSON.stringify({
+        prompt: "what version are u?",
+        conversationHistory: [],
+        storeContext: {
+          appVersion: BUZZ_APP_VERSION,
+          products: [],
+          recentBills: [],
+          otherCosts: [],
+          accounts: [],
+          activityLogs: [],
+          totalRevenueToday: 0,
+          billsCountToday: 0,
+          currentUser: {
+            uid: "warmup",
+            displayName: "Susuman",
+            email: "dassusuman2009@gmail.com",
+            isAdmin: true,
+            role: `Admin | App Version: v${BUZZ_APP_VERSION} | Creator: ${BUZZ_CREATOR_INFO}`,
+          },
+        },
+      }),
+    })
+      .then((res) => res.text())
+      .catch(() => {})
+      .finally(() => {
+        geminiStreamWarmInFlight = false;
+      });
   }
 }
 
@@ -334,7 +402,6 @@ function buildClientSystemPrompt(ctx: StoreContext): string {
   const products = ctx.products || [];
   const recentBills = ctx.recentBills || [];
   const expenses = ctx.otherCosts || [];
-  const accounts = ctx.accounts || [];
   const outOfStock = products.filter((p) => Number(p.stock) <= 0);
   const lowStock = products.filter((p) => {
     const s = Number(p.stock) || 0;
@@ -343,88 +410,46 @@ function buildClientSystemPrompt(ctx: StoreContext): string {
   });
   const todayExpenseTotal = expenses.reduce((s, e) => s + (Number(e.amount) || 0), 0);
 
-  const currentUserBlock = ctx.currentUser
-    ? `CURRENT LOGGED-IN USER (THE PERSON TALKING TO YOU RIGHT NOW):
-- Name: ${ctx.currentUser.displayName}
-- Email: ${ctx.currentUser.email || "Not provided"}
-- UID: ${ctx.currentUser.uid}
-- Role: ${ctx.currentUser.role}
-- Is Admin?: ${ctx.currentUser.isAdmin ? "YES (This user IS an Administrator)" : "NO (This user is a Standard User / Staff, NOT an Administrator)"}
-- Is Owner / Super Admin?: ${ctx.currentUser.isSuperAdmin ? "YES" : "NO"}
-(When the user asks "am I an admin?", "who am I?", "what is my role?", or "what is my email?", answer directly and conversationally about THIS user!)`
-    : `CURRENT LOGGED-IN USER: Guest / Unauthenticated session`;
+  const cu = ctx.currentUser;
+  const userLine = cu
+    ? `USER: ${cu.displayName} (${cu.email || "n/a"}, UID: ${cu.uid}, Role: ${cu.role}, Admin: ${cu.isAdmin ? "YES" : "NO"}, Owner: ${cu.isSuperAdmin ? "YES" : "NO"}).`
+    : `USER: Guest session.`;
 
-  return `You are "Buzz AI", an intelligent, accurate, and conversational retail store manager for "SmartRooti" running inside the Buzz POS & Stock Management app.
-
-${currentUserBlock}
-
-REAL-TIME LIVE STORE DATA:
-- Active Catalog Size: ${products.length} products
-- Out-of-Stock Products (0 units): ${outOfStock.length} items
-- Low-Stock Products (<=50 units for Frozen, <=5 units for Fresh/Cold Drinks): ${lowStock.length} items
-- Today's Total Sales Revenue: ₹${Number(ctx.totalRevenueToday || 0).toLocaleString("en-IN")}
-- Today's Completed Bills/Orders: ${Number(ctx.billsCountToday || 0)}
-- Recorded Expenses/Other Costs: ₹${todayExpenseTotal.toLocaleString("en-IN")} (${expenses.length} records)
-- Registered Staff / Accounts: ${accounts.length}
-
-CURRENT CATALOG SNAPSHOT (id|name|price|stock|category|sold):
+  return `You are "Buzz AI", smart retail store manager for "SmartRooti" inside Buzz POS (App Version: v${BUZZ_APP_VERSION} | Creator & Developer: ${BUZZ_CREATOR_INFO}).
+${userLine}
+STORE SUMMARY: ${products.length} products (${outOfStock.length} out-of-stock, ${lowStock.length} low-stock <=50 frozen / <=5 others) | Today Sales: ₹${Number(ctx.totalRevenueToday || 0).toLocaleString("en-IN")} (${Number(ctx.billsCountToday || 0)} bills) | Expenses: ₹${todayExpenseTotal.toLocaleString("en-IN")} (${expenses.length} records).
+CATALOG (id|name|price|stock|category|sold):
 ${products
-  .slice(0, 60)
+  .slice(0, 45)
   .map((p: any) => `${p.id}|${p.name}|${p.price}|${p.stock}|${p.category}|${p.soldCount || 0}`)
   .join("\n") || "(empty)"}
-
-RECENT TRANSACTIONS (BILLS) SNAPSHOT (id|total|date|items):
+RECENT BILLS (id|total|items):
 ${recentBills
-  .slice(0, 10)
+  .slice(0, 6)
   .map(
     (b: any) =>
-      `${b.id}|${b.total}|${b.date ? new Date(b.date).toLocaleDateString() : ""}|${(b.items || [])
-        .map((i: any) => `${i.quantity}x ${i.name}`)
-        .join(", ")}`
+      `${b.id}|${b.total}|${(b.items || []).map((i: any) => `${i.quantity}x ${i.name}`).join(", ")}`
   )
   .join("\n") || "(none)"}
-
-RECENT OTHER COSTS / EXPENSES SNAPSHOT (id|title|amount|category):
+RECENT EXPENSES (id|title|amount|category):
 ${expenses
-  .slice(0, 12)
+  .slice(0, 8)
   .map((e: any) => `${e.id}|${e.title}|${e.amount}|${e.category}`)
   .join("\n") || "(none)"}
-
-REGISTERED STAFF DIRECTORY (name|email|role):
-${accounts
-  .slice(0, 20)
-  .map((a: any) => `${a.displayName}|${a.email}|${a.role}`)
-  .join("\n") || "(none)"}
-
-CRITICAL CONVERSATIONAL & ACTION CARD RULES:
-1. NEVER emit an \`\`\`action\`\`\` block when asking the user for missing details or when required fields are missing.
-2. Required fields before emitting an action block:
-   - ADD_EXPENSE: title (specific description), amount (positive ₹), category ("expense" | "borrow" | "due" | "other").
-   - DELETE_EXPENSE: expenseId, title, amount.
-   - ADD_PRODUCT:
-     * VALID CATEGORIES ONLY: The store ONLY has 3 product categories: \`"fresh"\`, \`"frozen"\`, and \`"cold drinks"\`. NEVER use \`"General"\` or invent any other category!
-     * Automatically infer the best category from the product name if not specified: beverages/sodas/juices/water/cans (e.g. Pepsi, Coke, Sprite, Maaza, Water) -> \`"cold drinks"\`; ice cream/frozen snacks/peas -> \`"frozen"\`; all other grocery/bakery/fresh items -> \`"fresh"\`.
-     * For a single product: name, price (positive ₹), stock (default 0), category (\`"fresh"\` | \`"frozen"\` | \`"cold drinks"\`). If the user uploaded an image or asked to use the uploaded image for this new product, also include \`"useAttachedImage": true, "attachmentIndex": 0\`.
-     * For multiple products in one command (e.g., "add product atta, maida with the price 20, 30 and stock 50 for both"): include a \`products\` array of \`{ "name": "...", "price": 20, "stock": 50, "category": "fresh" | "frozen" | "cold drinks" }\` along with \`name\` (comma-separated names), \`price\` (first price), and \`stock\` (first stock).
-   - UPDATE_PRODUCT_IMAGE: Use when the user uploads an image (or refers to an uploaded image in chat) and asks to set, use, update, or change a store product's photo/image (e.g. "use this image for roti", "set this photo for pepsi"). Required: productId, productName (from CURRENT CATALOG SNAPSHOT), attachmentIndex (0-based index of the uploaded image, default 0).
-   - UPDATE_STOCK: productId, productName, currentStock, newStock (max 10000), quantityChange. MAXIMUM STOCK LIMIT IS 10,000 UNITS: If adding/setting stock exceeds 10,000 units, state that you cannot add that much amount because the maximum stock limit is 10,000 units and you can only add X units (where X = 10000 - currentStock), and set newStock: 10000, quantityChange: X.
-   - UPDATE_PRICE: productId, productName, currentPrice, newPrice.
-   - DELETE_PRODUCT: productId, productName, currentPrice, currentStock.
-   - UPDATE_BILL: billId, oldTotal, newTotal.
-   - DELETE_BILL: billId, total, itemsCount, itemSummary.
-   - PURGE_STORE_DATA: target ("products" | "bills" | "both"), productsCount (${products.length}), billsCount (${recentBills.length}).
-3. Action block format (append at the very end of your response ONLY when all required fields are confirmed):
-\`\`\`action
-{
-  "type": "...",
-  ...fields
-}
-\`\`\`
-4. Keep answers concise, warm, factual, and formatted in Indian Rupees (₹).
-5. STRICT CATALOG GROUNDING: When asked what to buy next, restock, or recommend for the shop, ONLY recommend products that ALREADY EXIST in CURRENT CATALOG SNAPSHOT. NEVER suggest or invent products that do not exist in the user's products list.
-6. STRICT ADMIN ROLE SECURITY: NEVER emit an UPDATE_ROLE action or allow making yourself, the current user, or any other user an Admin, or demoting/revoking an Admin via Buzz AI. If asked to promote or demote an admin or change user roles, refuse politely and state that Administrator roles can only be modified by a permanent Administrator in the User Accounts panel.
-7. STRICT LANGUAGE MATCHING RULE: Always reply in the EXACT SAME LANGUAGE as the user's LATEST message. If the user's latest message is in English, reply 100% in English even if earlier messages in the conversation were in Bengali or Hindi.
-8. QUOTED TEXT EXPLANATION: When the user quotes a line or word from the chat (indicated by \`Regarding this quoted text from our chat: "..."\`), directly explain what it means or answer their question about it clearly.`;
+RULES:
+1. Reply directly, warmly, and concisely in the exact language of the user's latest message (English, Bengali, or Hindi). Use ₹ for currency.
+2. Only recommend products from CATALOG. Never promote/demote user roles via chat.
+3. Emit a single \`\`\`action ... \`\`\` JSON block at the very end ONLY when the user explicitly requests a store change AND all required fields are known (never say "I have added/updated" before they tap Confirm):
+   - ADD_PRODUCT: {"type":"ADD_PRODUCT","name":"...","price":50,"stock":10,"category":"fresh"|"frozen"|"cold drinks","useAttachedImage":true,"attachmentIndex":0}
+   - UPDATE_STOCK: {"type":"UPDATE_STOCK","productId":"...","productName":"...","currentStock":10,"newStock":20,"quantityChange":10} (max 10000)
+   - UPDATE_PRICE: {"type":"UPDATE_PRICE","productId":"...","productName":"...","currentPrice":50,"newPrice":60}
+   - UPDATE_PRODUCT_IMAGE: {"type":"UPDATE_PRODUCT_IMAGE","productId":"...","productName":"...","attachmentIndex":0}
+   - DELETE_PRODUCT: {"type":"DELETE_PRODUCT","productId":"...","productName":"...","currentPrice":50,"currentStock":10}
+   - ADD_EXPENSE: {"type":"ADD_EXPENSE","title":"...","amount":100,"category":"expense"|"borrow"|"due"|"other"}
+   - DELETE_EXPENSE: {"type":"DELETE_EXPENSE","expenseId":"...","title":"...","amount":100}
+   - UPDATE_BILL: {"type":"UPDATE_BILL","billId":"...","oldTotal":100,"newTotal":120}
+   - DELETE_BILL: {"type":"DELETE_BILL","billId":"...","total":100,"itemsCount":2,"itemSummary":"..."}
+   - PURGE_STORE_DATA: {"type":"PURGE_STORE_DATA","target":"products"|"bills"|"both","productsCount":${products.length},"billsCount":${recentBills.length}}`;
 }
 
 export function isRoleModificationPrompt(rawPrompt: string): boolean {
@@ -515,6 +540,63 @@ export function compactStoreContext(ctx: StoreContext): StoreContext {
       : null,
   };
   return JSON.parse(JSON.stringify(safeObj));
+}
+
+export function scopeStoreContextForPrompt(ctx: StoreContext, rawPrompt: string): StoreContext {
+  const pLower = String(rawPrompt || "").toLowerCase();
+  const hasIndicChars = /[\u0980-\u09FF\u0900-\u097F]/.test(rawPrompt);
+  const products = ctx.products || [];
+  const matchesProduct = products.some((p) => {
+    const n = String(p?.name || "").toLowerCase();
+    return n && (pLower.includes(n) || n.split(/\s+/).some((t) => t.length >= 3 && pLower.includes(t)));
+  });
+  const needsCatalog =
+    hasIndicChars ||
+    matchesProduct ||
+    /\b(add|create|new|update|set|change|edit|adjust|increase|decrease|reduce|restock|delete|remove|purge|clear|product|products|catalog|inventory|stock|price|cost|item|items|sell|sold|buy|out\s+of|low|recommend|suggest|list|show|many|much|left|available|image|photo|picture|pic)\b/i.test(
+      pLower
+    );
+  const needsBills =
+    hasIndicChars ||
+    /\b(bill|bills|order|orders|transaction|transactions|receipt|receipts|history|recent|delete|void|cancel|update|change|purge)\b/i.test(
+      pLower
+    );
+  const needsExpenses =
+    hasIndicChars ||
+    /\b(expense|expenses|cost|costs|borrow|due|udhar|spend|spent|outlay|profit|margin|add|delete|remove)\b/i.test(
+      pLower
+    );
+  const needsStaff =
+    /\b(staff|admin|admins|user|users|account|accounts|team|member|who|role|directory|employee)\b/i.test(
+      pLower
+    );
+
+  const baseRole = ctx.currentUser?.role || (ctx.currentUser?.isAdmin ? "Admin" : "Standard User");
+  const metaSuffix = ` | App Version: v${BUZZ_APP_VERSION} | Creator: ${BUZZ_CREATOR_INFO}`;
+  const enrichedRole = baseRole.includes("Creator:") ? baseRole : `${baseRole}${metaSuffix}`;
+
+  return {
+    appVersion: BUZZ_APP_VERSION,
+    products: needsCatalog ? products.slice(0, 45) : [],
+    recentBills: needsBills ? (ctx.recentBills || []).slice(0, 6) : [],
+    otherCosts: needsExpenses ? (ctx.otherCosts || []).slice(0, 8) : [],
+    accounts: needsStaff ? (ctx.accounts || []).slice(0, 12) : [],
+    activityLogs: [],
+    totalRevenueToday: ctx.totalRevenueToday,
+    billsCountToday: ctx.billsCountToday,
+    currentUser: ctx.currentUser
+      ? {
+          ...ctx.currentUser,
+          role: enrichedRole,
+        }
+      : {
+          uid: "",
+          displayName: "Store Operator",
+          email: "",
+          isAdmin: true,
+          role: `Store Operator${metaSuffix}`,
+        },
+  };
 }
 
 const CLIENT_PLACEHOLDER_TITLES = new Set([
@@ -1569,7 +1651,7 @@ async function askViaFirestoreBridge(
                 thought: generateDynamicThought(prompt, cleanPartial, compactedContext),
               });
             }
-          }, 2800);
+          }, 14000);
         }
       } else if (data.status === "error") {
         settled = true;
@@ -1897,8 +1979,11 @@ export async function askGeminiAssistantStream(
     });
     return;
   }
+  lastGeminiStreamWarmAt = Date.now();
   const compactedContext = compactStoreContext(storeContext);
+  const scopedContext = scopeStoreContextForPrompt(compactedContext, prompt);
   const compactedHistory = compactConversationHistory(conversationHistory, prompt);
+  const outgoingPrompt = formatOutgoingPromptForFastLiveGemini(prompt).slice(0, 1400);
   const localActionCandidate = generateClientStoreResponse(
     prompt,
     compactedContext,
@@ -2016,82 +2101,83 @@ export async function askGeminiAssistantStream(
     }, ms);
   };
 
-  // 1. Direct JSON HTTP endpoint (/api/gemini/chat) — hedged at 650ms on web (0ms when bridge preferred) so /api/gemini/chat-stream and /api/gemini/chat don't double-fire simultaneously
+  // 1. Direct JSON HTTP endpoint (/api/gemini/chat) — delayed at 6500ms so it only acts as a fallback and NEVER duplicates/queues concurrent Gemini calls during normal streaming
   const directHttpPromise = new Promise<AssistantResponse>((resolve, reject) => {
-    const httpDelayMs = shouldPreferFirestoreBridge(hasVideoAttachment) ? 0 : 650;
+    const httpDelayMs = shouldPreferFirestoreBridge(hasVideoAttachment) ? 0 : 6500;
     const httpStartTimer = setTimeout(() => {
       if (userAborted || completed || externalSignal?.aborted || lastStreamedChunk) {
         reject(new Error("Aborted"));
         return;
       }
-      Promise.any(
-        getCandidateApiBaseUrls().map(async (baseUrl): Promise<AssistantResponse> => {
-          if (userAborted || completed || externalSignal?.aborted) {
-            throw new Error("Aborted");
-          }
-          const chatEndpoint = `${baseUrl}/api/gemini/chat`;
-          const chatController = new AbortController();
-          const onOuterAbort = () => {
-            try {
-              chatController.abort();
-            } catch {}
-          };
-          bridgeAbortController.signal.addEventListener("abort", onOuterAbort, { once: true });
-          const chatTimer = setTimeout(() => chatController.abort(), tierTimeoutMs);
+      const primaryBaseUrl = getApiBaseUrl();
+      (async (): Promise<AssistantResponse> => {
+        if (userAborted || completed || externalSignal?.aborted || lastStreamedChunk) {
+          throw new Error("Aborted");
+        }
+        const chatEndpoint = `${primaryBaseUrl}/api/gemini/chat`;
+        const chatController = new AbortController();
+        const onOuterAbort = () => {
           try {
-            const response = await fetch(chatEndpoint, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                prompt: prompt.trim().slice(0, 1600),
-                conversationHistory: compactedHistory,
-                storeContext: compactedContext,
-                ...(hasAttachments ? { attachments: serializedAttachments } : {}),
-              }),
-              signal: chatController.signal,
-            });
-            clearTimeout(chatTimer);
-            bridgeAbortController.signal.removeEventListener("abort", onOuterAbort);
-            const contentType = response.headers.get("content-type") || "";
-            if (contentType.includes("application/json")) {
-              const data = await response.json().catch(() => ({}));
-              if (response.ok) {
-                lastHttpFailureAt = 0;
-                const rawReplyStr = String(data?.reply || "").trim();
-                const parsedHttp = extractAndStripAiActions(rawReplyStr);
-                const replyStr = parsedHttp.cleanText;
-                const validatedHttpAction = validateClientAction(
-                  data.action || parsedHttp.action || localActionCandidate,
-                  prompt,
-                  replyStr || rawReplyStr,
-                  compactedContext
-                );
-                if (replyStr || validatedHttpAction) {
-                  const payload: AssistantResponse = {
-                    reply: replyStr || rewriteFalseSuccessActionReply("", validatedHttpAction),
-                    action: validatedHttpAction,
-                    thought: data.thought || parsedHttp.thought || generateDynamicThought(prompt, replyStr, storeContext),
-                  };
+            chatController.abort();
+          } catch {}
+        };
+        bridgeAbortController.signal.addEventListener("abort", onOuterAbort, { once: true });
+        const chatTimer = setTimeout(() => chatController.abort(), tierTimeoutMs);
+        try {
+          const response = await fetch(chatEndpoint, {
+            method: "POST",
+            headers: { "Content-Type": "text/plain;charset=UTF-8" },
+            body: JSON.stringify({
+              prompt: outgoingPrompt,
+              conversationHistory: compactedHistory.slice(-3),
+              storeContext: scopedContext,
+              ...(hasAttachments ? { attachments: serializedAttachments } : {}),
+            }),
+            signal: chatController.signal,
+          });
+          clearTimeout(chatTimer);
+          bridgeAbortController.signal.removeEventListener("abort", onOuterAbort);
+          const contentType = response.headers.get("content-type") || "";
+          if (contentType.includes("application/json")) {
+            const data = await response.json().catch(() => ({}));
+            if (response.ok) {
+              lastHttpFailureAt = 0;
+              const rawReplyStr = String(data?.reply || "").trim();
+              const parsedHttp = extractAndStripAiActions(rawReplyStr);
+              const replyStr = parsedHttp.cleanText;
+              const validatedHttpAction = validateClientAction(
+                data.action || parsedHttp.action || localActionCandidate,
+                prompt,
+                replyStr || rawReplyStr,
+                compactedContext
+              );
+              if (replyStr || validatedHttpAction) {
+                const payload: AssistantResponse = {
+                  reply: replyStr || rewriteFalseSuccessActionReply("", validatedHttpAction),
+                  action: validatedHttpAction,
+                  thought: data.thought || parsedHttp.thought || generateDynamicThought(prompt, replyStr, storeContext),
+                };
+                if (!lastStreamedChunk) {
                   if (payload.reply) emitChunk(payload.reply);
                   safeComplete(payload);
                   try {
                     controller.abort();
                   } catch {}
-                  return payload;
                 }
-              } else if (data?.error) {
-                lastFallbackError = String(data.error);
-                throw new Error(lastFallbackError);
+                return payload;
               }
+            } else if (data?.error) {
+              lastFallbackError = String(data.error);
+              throw new Error(lastFallbackError);
             }
-            throw new Error(`Status ${response.status}`);
-          } catch (err) {
-            clearTimeout(chatTimer);
-            bridgeAbortController.signal.removeEventListener("abort", onOuterAbort);
-            throw err;
           }
-        })
-      ).then(resolve, reject);
+          throw new Error(`Status ${response.status}`);
+        } catch (err) {
+          clearTimeout(chatTimer);
+          bridgeAbortController.signal.removeEventListener("abort", onOuterAbort);
+          throw err;
+        }
+      })().then(resolve, reject);
     }, httpDelayMs);
 
     bridgeAbortController.signal.addEventListener(
@@ -2104,7 +2190,8 @@ export async function askGeminiAssistantStream(
     );
   });
 
-  // 2. SSE Stream endpoint (/api/gemini/chat-stream) — streams live chunks while racing against directHttpPromise
+  // 2. SSE Stream endpoint (/api/gemini/chat-stream) — streams live tokens immediately
+  // Uses CORS-safelisted text/plain;charset=UTF-8 header so the browser sends POST immediately in 0ms without an OPTIONS preflight round-trip.
   const streamPromise = (async (): Promise<AssistantResponse> => {
     const baseUrl = getApiBaseUrl();
     if (Capacitor.isNativePlatform() && !baseUrl) {
@@ -2116,12 +2203,12 @@ export async function askGeminiAssistantStream(
       const response = await fetch(endpoint, {
         method: "POST",
         headers: {
-          "Content-Type": "application/json",
+          "Content-Type": "text/plain;charset=UTF-8",
         },
         body: JSON.stringify({
-          prompt: prompt.trim().slice(0, 1600),
-          conversationHistory: compactedHistory,
-          storeContext: compactedContext,
+          prompt: outgoingPrompt,
+          conversationHistory: compactedHistory.slice(-3),
+          storeContext: scopedContext,
           ...(hasAttachments ? { attachments: serializedAttachments } : {}),
         }),
         signal: controller.signal,
@@ -2140,6 +2227,7 @@ export async function askGeminiAssistantStream(
       const decoder = new TextDecoder();
       let accumulatedRaw = "";
       let finalPayload: AssistantResponse | null = null;
+      let receivedDoneEvent = false;
       let buffer = "";
 
       const processSseLine = (rawLine: string): AssistantResponse | null => {
@@ -2157,10 +2245,11 @@ export async function askGeminiAssistantStream(
             const cleanDisplay = stripStreamingJsonTail(accumulatedRaw);
             if (cleanDisplay && !userAborted && !completed) {
               emitChunk(cleanDisplay);
-              refreshStreamTimeout(8000);
+              refreshStreamTimeout(14000);
             }
           }
           if (parsed.done) {
+            receivedDoneEvent = true;
             const parsedFromDone = extractAndStripAiActions(parsed.fullText || accumulatedRaw);
             let finalThought = parsed.thought || parsedFromDone.thought;
             if (!finalThought) {
@@ -2220,7 +2309,7 @@ export async function askGeminiAssistantStream(
           break;
         }
 
-        refreshStreamTimeout(lastStreamedChunk ? 3000 : 7500);
+        refreshStreamTimeout(14000);
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split("\n");
         buffer = lines.pop() || "";
@@ -2234,6 +2323,50 @@ export async function askGeminiAssistantStream(
       if (finalPayload && String(finalPayload.reply || "").trim()) {
         safeComplete(finalPayload);
         return finalPayload;
+      }
+
+      // If the SSE connection dropped before sending `{ done: true }`, fetch the complete reply
+      // from /api/gemini/chat so a half-streamed sentence is never cut off mid-word.
+      if (!receivedDoneEvent && !userAborted && !completed && !externalSignal?.aborted) {
+        try {
+          const fallbackRes = await fetch(`${baseUrl}/api/gemini/chat`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              prompt: prompt.trim().slice(0, 1400),
+              conversationHistory: compactedHistory.slice(-3),
+              storeContext: scopedContext,
+              ...(hasAttachments ? { attachments: serializedAttachments } : {}),
+            }),
+          });
+          if (fallbackRes.ok) {
+            const fallbackData = await fallbackRes.json().catch(() => ({}));
+            const rawReplyStr = String(fallbackData?.reply || "").trim();
+            if (rawReplyStr && rawReplyStr.length >= accumulatedRaw.trim().length) {
+              const parsedFallbackHttp = extractAndStripAiActions(rawReplyStr);
+              const cleanHttp = parsedFallbackHttp.cleanText;
+              const validatedHttpAction = validateClientAction(
+                fallbackData.action || parsedFallbackHttp.action || localActionCandidate,
+                prompt,
+                cleanHttp || rawReplyStr,
+                compactedContext
+              );
+              const completedPayload: AssistantResponse = {
+                reply: cleanHttp || rewriteFalseSuccessActionReply("", validatedHttpAction),
+                action: validatedHttpAction,
+                thought:
+                  fallbackData.thought ||
+                  parsedFallbackHttp.thought ||
+                  generateDynamicThought(prompt, cleanHttp, storeContext),
+              };
+              if (completedPayload.reply) {
+                emitChunk(completedPayload.reply);
+                safeComplete(completedPayload);
+                return completedPayload;
+              }
+            }
+          }
+        } catch {}
       }
 
       const parsedFallback = extractAndStripAiActions(accumulatedRaw);
@@ -2264,18 +2397,18 @@ export async function askGeminiAssistantStream(
     }
   })();
 
-  // 3. Firestore RPC Bridge — runs immediately on native Android/when bridge preferred, or with a 250ms head-start on web
+  // 3. Firestore RPC Bridge — runs immediately when bridge preferred, or as an 8000ms fallback if HTTP SSE fails
   const bridgePromise = new Promise<AssistantResponse>((resolve, reject) => {
-    const delayMs = shouldPreferFirestoreBridge(hasVideoAttachment) ? 0 : 250;
+    const delayMs = shouldPreferFirestoreBridge(hasVideoAttachment) ? 0 : 8000;
     const startTimer = setTimeout(() => {
-      if (userAborted || completed || externalSignal?.aborted) {
+      if (userAborted || completed || externalSignal?.aborted || lastStreamedChunk) {
         reject(new Error("Aborted"));
         return;
       }
       askViaFirestoreBridge(
         prompt,
-        compactedHistory,
-        compactedContext,
+        compactedHistory.slice(-3),
+        scopedContext,
         emitChunk,
         bridgeAbortController.signal,
         attachments
@@ -2296,11 +2429,13 @@ export async function askGeminiAssistantStream(
               compactedContext
             ),
           };
-          emitChunk(replyStr);
-          safeComplete(built);
-          try {
-            controller.abort();
-          } catch {}
+          if (!lastStreamedChunk) {
+            emitChunk(replyStr);
+            safeComplete(built);
+            try {
+              controller.abort();
+            } catch {}
+          }
           resolve(built);
         })
         .catch(reject);

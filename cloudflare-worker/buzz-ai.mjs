@@ -39,6 +39,7 @@ const CORS_HEADERS = {
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type, Authorization, Range, x-user-uid, x-user-email",
   "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges, Content-Disposition, Content-Type",
+  "Access-Control-Max-Age": "86400",
   "X-Content-Type-Options": "nosniff",
 };
 
@@ -2572,7 +2573,7 @@ async function handleBackupsDownload(url, env) {
 // 6. BUZZ AI — GEMINI 3.5 FLASH-LITE ONLY (CHAT, STREAMING, TRANSCRIBE & VISION)
 // ============================================================================
 
-function buildStoreSystemPrompt(ctx = {}) {
+function buildStoreSystemPrompt(ctx = {}, rawPrompt = "") {
   const products = Array.isArray(ctx.products) ? ctx.products : [];
   const recentBills = Array.isArray(ctx.recentBills) ? ctx.recentBills : [];
   const expenses = Array.isArray(ctx.otherCosts) ? ctx.otherCosts : [];
@@ -2587,97 +2588,118 @@ function buildStoreSystemPrompt(ctx = {}) {
   const totalRevenueToday = Number(ctx.totalRevenueToday || 0);
   const billsCountToday = Number(ctx.billsCountToday || 0);
   const totalExpense = expenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
-  const estimatedNetProfit = totalRevenueToday - totalExpense;
 
-  const currentUserBlock = ctx.currentUser
-    ? `CURRENT LOGGED-IN USER (talking to you right now):
-- Name: ${ctx.currentUser.displayName || "Store User"}
-- Email: ${ctx.currentUser.email || "Not provided"}
-- UID: ${ctx.currentUser.uid || ""}
-- Role: ${ctx.currentUser.role || "user"}
-- Is Admin?: ${ctx.currentUser.isAdmin ? "YES (Administrator)" : "NO (Standard Staff, NOT an Administrator)"}
-- Is Owner / Super Admin?: ${ctx.currentUser.isSuperAdmin ? "YES" : "NO"}`
-    : "CURRENT LOGGED-IN USER: Store Operator";
+  const cu = ctx.currentUser;
+  const userLine = cu
+    ? `USER: ${cu.displayName || "Store User"} (${cu.email || "n/a"}, Role: ${cu.role || "user"}, Admin: ${cu.isAdmin ? "YES" : "NO"}, Owner: ${cu.isSuperAdmin ? "YES" : "NO"}).`
+    : "USER: Store Operator.";
 
-  const catalogLines =
-    products
-      .slice(0, 60)
+  const pLower = String(rawPrompt || "").toLowerCase();
+  const hasIndicChars = /[\u0980-\u09FF\u0900-\u097F]/.test(rawPrompt);
+  const matchesProduct = products.some((p) => {
+    const n = String(p?.name || "").toLowerCase();
+    return n && (pLower.includes(n) || n.split(/\s+/).some((t) => t.length >= 3 && pLower.includes(t)));
+  });
+
+  const needsAction =
+    /\b(add|create|new|update|set|change|edit|adjust|increase|decrease|reduce|restock|delete|remove|void|cancel|purge|clear|reset|cost|expense|borrow|due|stock|price|rate|bill|receipt|transaction|product|item|image|photo|picture|pic|use|admin|role|promote|demote|barao|bariye|komao|komiye|koro|korun|dao|dam|stok)\b/i.test(
+      pLower
+    ) ||
+    (matchesProduct && /[\d\u09E6-\u09EF]/.test(rawPrompt)) ||
+    hasIndicChars;
+
+  const needsCatalog =
+    needsAction ||
+    matchesProduct ||
+    /\b(product|products|catalog|inventory|stock|price|cost|item|items|sell|sold|buy|restock|out\s+of|low|recommend|suggest|list|show|many|much|left|available)\b/i.test(
+      pLower
+    );
+  const needsBills =
+    needsAction ||
+    /\b(bill|bills|order|orders|transaction|transactions|receipt|receipts|history|recent|sale|sales|sold|revenue)\b/i.test(
+      pLower
+    );
+  const needsExpenses =
+    needsAction ||
+    /\b(expense|expenses|cost|costs|borrow|due|udhar|spend|spent|outlay|profit|margin)\b/i.test(
+      pLower
+    );
+  const needsStaff =
+    /\b(staff|admin|admins|user|users|account|accounts|team|member|who|role|directory|employee)\b/i.test(
+      pLower
+    );
+
+  const appVersion = String(ctx.appVersion || "1.4.2").replace(/^v/i, "");
+  const sections = [
+    `You are "Buzz AI", smart store assistant for "SmartRooti" inside Buzz POS (App Version: v${appVersion} | Creator & Developer: Susuman Das, email: dassusuman2009@gmail.com).`,
+    userLine,
+    `STORE SUMMARY: ${products.length} products (${outOfStock.length} out-of-stock, ${lowStock.length} low-stock <=50 frozen / <=5 others) | Today Sales: ₹${totalRevenueToday.toLocaleString("en-IN")} (${billsCountToday} bills) | Expenses: ₹${totalExpense.toLocaleString("en-IN")} (${expenses.length} records).`,
+  ];
+
+  if (needsCatalog && products.length > 0) {
+    const catalogLines = products
+      .slice(0, 45)
       .map(
         (p) =>
           `${p.id || ""}|${p.name || ""}|₹${p.price ?? 0}|stock:${p.stock ?? 0}|${p.category || "fresh"}|sold:${p.soldCount || 0}`
       )
-      .join("\n") || "(empty)";
+      .join("\n");
+    sections.push(`CATALOG (id|name|price|stock|category|sold):\n${catalogLines}`);
+  }
 
-  const billLines =
-    recentBills
-      .slice(0, 12)
+  if (needsBills && recentBills.length > 0) {
+    const billLines = recentBills
+      .slice(0, 8)
       .map((b) => {
-        const dateStr = b.date ? new Date(b.date).toISOString().slice(0, 10) : "";
         const itemsStr = (Array.isArray(b.items) ? b.items : [])
           .map((i) => `${i.quantity || 1}x ${i.name || "item"}`)
           .join(", ");
-        return `${b.id || ""}|₹${b.total ?? 0}|${dateStr}|${itemsStr}`;
+        return `${b.id || ""}|₹${b.total ?? 0}|${itemsStr}`;
       })
-      .join("\n") || "(none)";
+      .join("\n");
+    sections.push(`RECENT BILLS (id|total|items):\n${billLines}`);
+  }
 
-  const expenseLines =
-    expenses
-      .slice(0, 15)
+  if (needsExpenses && expenses.length > 0) {
+    const expenseLines = expenses
+      .slice(0, 10)
       .map((e) => `${e.id || ""}|${e.title || ""}|₹${e.amount ?? 0}|${e.category || "expense"}`)
-      .join("\n") || "(none)";
+      .join("\n");
+    sections.push(`RECENT EXPENSES (id|title|amount|category):\n${expenseLines}`);
+  }
 
-  const staffLines =
-    accounts
-      .slice(0, 20)
+  if (needsStaff && accounts.length > 0) {
+    const staffLines = accounts
+      .slice(0, 12)
       .map((a) => `${a.displayName || ""}|${a.email || ""}|${a.role || "user"}`)
-      .join("\n") || "(none)";
+      .join("\n");
+    sections.push(`STAFF (name|email|role):\n${staffLines}`);
+  }
 
-  return `You are "Buzz AI", an intelligent, warm, accurate retail store manager and general assistant for "SmartRooti" inside the Buzz POS & Stock Management app.
+  if (needsAction) {
+    sections.push(
+      `RULES:
+1. Reply directly and concisely in the exact language of the user's latest message (English, Bengali, or Hindi). Use ₹ for currency.
+2. Only recommend products from CATALOG. Never promote/demote user roles via chat.
+3. Emit a single \`\`\`action ... \`\`\` JSON block at the very end ONLY when the user explicitly requests a store change AND all required fields are known (never say "I have added/updated" before they tap Confirm):
+   - ADD_PRODUCT: {"type":"ADD_PRODUCT","name":"...","price":50,"stock":10,"category":"fresh"|"frozen"|"cold drinks"}
+   - UPDATE_STOCK: {"type":"UPDATE_STOCK","productId":"...","productName":"...","currentStock":10,"newStock":20,"quantityChange":10} (max 10000)
+   - UPDATE_PRICE: {"type":"UPDATE_PRICE","productId":"...","productName":"...","currentPrice":50,"newPrice":60}
+   - DELETE_PRODUCT: {"type":"DELETE_PRODUCT","productId":"...","productName":"...","currentPrice":50,"currentStock":10}
+   - ADD_EXPENSE: {"type":"ADD_EXPENSE","title":"...","amount":100,"category":"expense"|"borrow"|"due"|"other"}
+   - DELETE_EXPENSE: {"type":"DELETE_EXPENSE","expenseId":"...","title":"...","amount":100}
+   - UPDATE_BILL: {"type":"UPDATE_BILL","billId":"...","oldTotal":100,"newTotal":120}
+   - DELETE_BILL: {"type":"DELETE_BILL","billId":"...","total":100,"itemsCount":2,"itemSummary":"..."}
+   - UPDATE_PRODUCT_IMAGE: {"type":"UPDATE_PRODUCT_IMAGE","productId":"...","productName":"...","attachmentIndex":0}
+   - PURGE_STORE_DATA: {"type":"PURGE_STORE_DATA","target":"products"|"bills"|"both","productsCount":${products.length},"billsCount":${recentBills.length}}`
+    );
+  } else {
+    sections.push(
+      `RULES: Reply directly, warmly, and concisely in the exact language of the user's latest message (English, Bengali, or Hindi). Use ₹ for currency. Do not emit any action block unless the user asks to modify store data.`
+    );
+  }
 
-${currentUserBlock}
-
-REAL-TIME LIVE STORE DATA:
-- Active Catalog Size: ${products.length} products
-- Out-of-Stock Products (0 units): ${outOfStock.length} items
-- Low-Stock Products (<=50 units for Frozen, <=5 units for Fresh/Cold Drinks): ${lowStock.length} items
-- Today's Gross Sales Revenue: ₹${totalRevenueToday.toLocaleString("en-IN")}
-- Today's Completed Bills/Orders: ${billsCountToday}
-- Recorded Expenses/Other Costs: ₹${totalExpense.toLocaleString("en-IN")} (${expenses.length} records)
-- Estimated Net Profit Today (Revenue - Recorded Expenses): ₹${estimatedNetProfit.toLocaleString("en-IN")}
-- Registered Staff / Accounts: ${accounts.length}
-
-CURRENT CATALOG SNAPSHOT (id|name|price|stock|category|sold):
-${catalogLines}
-
-RECENT TRANSACTIONS (BILLS) SNAPSHOT (id|total|date|items):
-${billLines}
-
-RECENT OTHER COSTS / EXPENSES SNAPSHOT (id|title|amount|category):
-${expenseLines}
-
-REGISTERED STAFF DIRECTORY (name|email|role):
-${staffLines}
-
-IMPORTANT BEHAVIOR & ACTION RULES:
-1. Be genuinely helpful, smart, natural, and conversational! Answer store questions using the REAL-TIME LIVE STORE DATA above, AND also answer general knowledge, math, business advice, or casual conversation naturally.
-2. STRICT LANGUAGE MATCHING: Always reply in the EXACT SAME LANGUAGE as the user's LATEST message (English -> English, Bengali/বাংলা -> Bengali, Banglish -> Banglish, Hindi -> Hindi).
-3. Format currency in Indian Rupees (₹). Keep answers clear, concise, and easy to read on a mobile screen.
-4. NEVER emit an \`\`\`action\`\`\` block unless the user explicitly asked to modify store data AND all required fields are known:
-   - ADD_EXPENSE: { "type": "ADD_EXPENSE", "title": "...", "amount": 100, "category": "expense"|"borrow"|"due"|"other" }
-   - DELETE_EXPENSE: { "type": "DELETE_EXPENSE", "expenseId": "...", "title": "...", "amount": 100 }
-   - ADD_PRODUCT: { "type": "ADD_PRODUCT", "name": "...", "price": 50, "stock": 10, "category": "fresh"|"frozen"|"cold drinks" } (ONLY these 3 categories! ALWAYS use numeric "price" without ₹ and ALWAYS use key "stock", NEVER "quantity".)
-   - UPDATE_STOCK: { "type": "UPDATE_STOCK", "productId": "...", "productName": "...", "currentStock": 10, "newStock": 20, "quantityChange": 10 } (max stock 10000)
-   - UPDATE_PRICE: { "type": "UPDATE_PRICE", "productId": "...", "productName": "...", "currentPrice": 50, "newPrice": 60 }
-   - DELETE_PRODUCT: { "type": "DELETE_PRODUCT", "productId": "...", "productName": "...", "currentPrice": 50, "currentStock": 10 }
-   - UPDATE_BILL: { "type": "UPDATE_BILL", "billId": "...", "oldTotal": 100, "newTotal": 120 }
-   - DELETE_BILL: { "type": "DELETE_BILL", "billId": "...", "total": 100, "itemsCount": 2, "itemSummary": "..." }
-   - UPDATE_PRODUCT_IMAGE: { "type": "UPDATE_PRODUCT_IMAGE", "productId": "...", "productName": "...", "attachmentIndex": 0 }
-   - PURGE_STORE_DATA: { "type": "PURGE_STORE_DATA", "target": "products"|"bills"|"both", "productsCount": ${products.length}, "billsCount": ${recentBills.length} }
-5. CRITICAL ACTION & ZERO-JSON-LEAK RULE:
-   - NEVER show raw JSON code or \`\`\`json blocks to the user in your visible reply!
-   - When adding a product or updating store data, ALWAYS write 1 short sentence telling the user to tap **Confirm** below (NEVER say "I have added it" or "Done, added!" because nothing is saved until they tap Confirm), and put ONLY the hidden \`\`\`action ... \`\`\` block at the very end with the exact "type" field included.
-6. STRICT ADMIN ROLE SECURITY: NEVER emit UPDATE_ROLE or help promote/demote any Admin/User role. Politely refuse and explain that roles can only be changed in the User Accounts panel by a permanent Administrator.
-7. STRICT CATALOG GROUNDING: When recommending products to restock or bundle, ONLY recommend products that exist in CURRENT CATALOG SNAPSHOT.`;
+  return sections.join("\n\n");
 }
 
 function extractImageInlineParts(attachments) {
@@ -2720,25 +2742,25 @@ function extractImageInlineParts(attachments) {
 }
 
 function buildGeminiChatPayload(prompt, history, storeContext, attachments) {
-  const systemPrompt = buildStoreSystemPrompt(storeContext);
+  const systemPrompt = buildStoreSystemPrompt(storeContext, prompt);
   const contents = [];
 
   if (Array.isArray(history)) {
-    for (const turn of history.slice(-8)) {
+    for (const turn of history.slice(-4)) {
       const text = String(turn?.content || "").trim();
       if (!text || text === "*(Response stopped)*") continue;
       const role = turn.role === "assistant" ? "model" : "user";
       const prev = contents[contents.length - 1];
       if (prev && prev.role === role) {
-        prev.parts.push({ text: text.slice(0, 1400) });
+        prev.parts.push({ text: text.slice(0, 600) });
       } else {
-        contents.push({ role, parts: [{ text: text.slice(0, 1400) }] });
+        contents.push({ role, parts: [{ text: text.slice(0, 600) }] });
       }
     }
   }
 
   const imageParts = extractImageInlineParts(attachments);
-  const cleanPrompt = String(prompt || "").trim().slice(0, 2000) || "Analyze the attached media.";
+  const cleanPrompt = String(prompt || "").trim().slice(0, 1400) || "Analyze the attached media.";
   const userParts = [{ text: cleanPrompt }, ...imageParts];
 
   const prev = contents[contents.length - 1];
@@ -2754,7 +2776,10 @@ function buildGeminiChatPayload(prompt, history, storeContext, attachments) {
     },
     contents,
     generationConfig: {
-      maxOutputTokens: 1024,
+      maxOutputTokens: 1536,
+      thinkingConfig: {
+        thinkingLevel: "MINIMAL",
+      },
     },
   };
 }
@@ -3161,7 +3186,9 @@ async function handleChatStream(request, env) {
           }
 
           if (buffer.trim()) {
-            consumeSseDataLine(buffer);
+            for (const remLine of buffer.split("\n")) {
+              consumeSseDataLine(remLine);
+            }
           }
         } else if (fallbackRawText) {
           fullRaw = fallbackRawText;
@@ -3891,7 +3918,7 @@ async function handleChatHistoryPost(request, env) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
@@ -3900,6 +3927,16 @@ export default {
     const path = url.pathname.replace(/\/+$/, "") || "/";
 
     if ((path === "/" || path === "/api/health" || path === "/health" || path === "/healthz") && request.method === "GET") {
+      const apiKey = getGeminiApiKey(env);
+      if (apiKey && ctx && typeof ctx.waitUntil === "function") {
+        // Pre-warm the Worker isolate's outbound HTTP/2 TLS socket to generativelanguage.googleapis.com (0 tokens used)
+        ctx.waitUntil(
+          fetch(`${GEMINI_API_BASE}/${CLOUDFLARE_GEMINI_MODEL}`, {
+            method: "GET",
+            headers: { "x-goog-api-key": apiKey },
+          }).catch(() => {})
+        );
+      }
       return jsonResponse({
         status: "ok",
         ok: true,
@@ -3907,7 +3944,7 @@ export default {
         version: "1.4.2",
         provider: "google-gemini-api",
         model: CLOUDFLARE_GEMINI_MODEL,
-        geminiConfigured: Boolean(getGeminiApiKey(env)),
+        geminiConfigured: Boolean(apiKey),
         eventHubEnabled: Boolean(env?.BUZZ_NOTIFICATION_HUB || env?.BUZZ_EVENTS_KV),
         durableObjectHubEnabled: Boolean(env?.BUZZ_NOTIFICATION_HUB),
         notificationMode: env?.BUZZ_NOTIFICATION_HUB

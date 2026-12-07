@@ -50,6 +50,7 @@ import {
   PrinterState,
 } from '../lib/printerManager';
 import { triggerIsolatedZReportPrint } from '../components/analytics/zReportPrintEngine';
+import { getDefaultZReportPreset } from '../lib/adminAccountUtils';
 
 type TimeframeTab = '30days' | 'year';
 type AiFeatureTab = 'buy_next' | 'velocity' | 'patterns' | 'advisor';
@@ -132,7 +133,9 @@ export function Analytics() {
 
   // End-of-Day Shift Closing Summary (Z-Report) State (12:00 AM business day cutoff)
   const [isZReportOpen, setIsZReportOpen] = useState(false);
-  const [zReportDatePreset, setZReportDatePreset] = useState<'today' | 'yesterday' | 'custom'>('today');
+  const [zReportDatePreset, setZReportDatePreset] = useState<'today' | 'yesterday' | 'custom'>(() =>
+    getDefaultZReportPreset(bills, getAppBusinessDate())
+  );
   const [zReportCustomDate, setZReportCustomDate] = useState<string>(() => getAppBusinessIsoDate());
   const [zReportSectionTab, setZReportSectionTab] = useState<'items' | 'cashiers' | 'outlays'>('items');
   const [showAllZItems, setShowAllZItems] = useState(false);
@@ -1477,6 +1480,8 @@ export function Analytics() {
           type="button"
           onClick={() => {
             triggerHaptic('medium');
+            const defaultPreset = getDefaultZReportPreset(bills, getAppBusinessDate());
+            setZReportDatePreset(defaultPreset);
             setIsZReportOpen(true);
           }}
           className="h-10 px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"

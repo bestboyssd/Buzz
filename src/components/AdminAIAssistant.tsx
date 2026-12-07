@@ -787,12 +787,18 @@ export function AdminAIAssistant({
     [loading, isTranscribing, isPreparingAttachments, messages]
   );
 
+  // Pre-warm the Buzz AI edge connection immediately when the Admin panel loads,
+  // even before the user opens the Buzz AI drawer, so Message #1 has 0ms connection overhead.
+  useEffect(() => {
+    wakeUpBuzzServer(true);
+  }, []);
+
   useEffect(() => {
     if (!isOpen) {
       setPreviewLightbox(null);
       return;
     }
-    wakeUpBuzzServer();
+    wakeUpBuzzServer(true);
     const keepWarmInterval = window.setInterval(() => {
       wakeUpBuzzServer();
     }, 25000);
