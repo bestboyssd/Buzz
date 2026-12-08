@@ -4,7 +4,7 @@ import { db } from "./firebase";
 import { doc, setDoc, getDoc, getDocFromServer, onSnapshot, deleteDoc } from "firebase/firestore";
 import { MAX_PRODUCT_STOCK, MAX_BILL_AMOUNT } from "./utils";
 
-export const BUZZ_APP_VERSION = String(pkg?.version || "1.4.2").replace(/^v/i, "");
+export const BUZZ_APP_VERSION = String(pkg?.version || "1.4.3").replace(/^v/i, "");
 export const BUZZ_CREATOR_INFO = "Susuman Das (dassusuman2009@gmail.com)";
 import {
   extractAndStripAiActions,

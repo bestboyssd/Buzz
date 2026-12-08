@@ -1,4 +1,4 @@
-# Handover & Architecture Guide — Buzz POS (`v1.4.2`)
+# Handover & Architecture Guide — Buzz POS (`v1.4.3`)
 
 > [!WARNING]
 > ### 🛑 CRITICAL AGENT RULES — READ FIRST
@@ -12,23 +12,24 @@
 >      1. Pull latest changes from the GitHub repo (`git pull origin main`).
 >      2. Build web assets (`npm run build`) and sync Capacitor (`npx cap sync android`).
 >      3. Build the Android APK (`cd android && ./gradlew assembleDebug` or release build).
->      4. Upload/publish the APK to GitHub Releases under tag `vX.Y.Z` (matching the version in `package.json` / `metadata.json`, e.g., `v1.4.2`) with only the `Buzz-vX.Y.Z.apk` asset (do not upload generic `Buzz.apk`).
+>      4. Upload/publish the APK to GitHub Releases under tag `vX.Y.Z` (matching the version in `package.json` / `metadata.json`, e.g., `v1.4.3`) with only the `Buzz-vX.Y.Z.apk` asset (do not upload generic `Buzz.apk`).
 >    * When the user says **`update`**:
 >      1. If any local files or app fixes were made, stage all changes (`git add .`).
 >      2. Commit with a clear message (`git commit -m "..."`).
 >      3. Push the updates to the GitHub repository (`git push origin main`).
-> 7. **🚀 MANDATORY ANTIGRAVITY CLOUDFLARE SERVER & APK DEPLOYMENT DIRECTIVE (`v1.4.2`)** — *See `/ANTIGRAVITY_PROMPT.md` for the ready-to-paste Antigravity deployment checklist*:
->    * [x] **Redeploy `cloudflare-worker/buzz-ai.mjs` (`v1.4.2`) to Cloudflare (`https://buzz-ai.dassusuman2009.workers.dev`, Account `004b1e645593363772bd49517a72bd63`)**:
->      * Includes **Buzz AI Stream Cutoff & Speed Optimization (`v1.4.2`)**:
->        * Raised `maxOutputTokens` from `640` to **`1536`** with `thinkingConfig: { thinkingLevel: "MINIMAL" }` in `buildGeminiChatPayload` so thinking tokens never consume the output budget and truncate responses mid-sentence.
+> 7. **🚀 MANDATORY ANTIGRAVITY CLOUDFLARE SERVER & APK DEPLOYMENT DIRECTIVE (`v1.4.3`)** — *See `/ANTIGRAVITY_PROMPT.md` for the ready-to-paste Antigravity deployment checklist*:
+>    * [ ] **Redeploy `cloudflare-worker/buzz-ai.mjs` (`v1.4.3`) to Cloudflare (`https://buzz-ai.dassusuman2009.workers.dev`, Account `004b1e645593363772bd49517a72bd63`)**:
+>      * Includes **Buzz AI First-Message ~1s Latency, Stream Cutoff & Speed Optimization (`v1.4.3`)**:
+>        * Raised `maxOutputTokens` from `640` to **`1536`** with `thinkingConfig: { thinkingLevel: "MINIMAL" }` in `buildGeminiChatPayload` so thinking tokens never consume the output budget, stall for 5–6 seconds on short messages, or truncate responses mid-sentence.
+>        * Added zero-token outbound Gemini TLS socket pre-warming (`ctx.waitUntil(fetch(GEMINI_API_BASE + "/" + CLOUDFLARE_GEMINI_MODEL))`) inside `GET /api/health` and `"Access-Control-Max-Age": "86400"` in `CORS_HEADERS`.
 >        * Fixed trailing multi-line SSE buffer flushing in `handleChatStream` (`buffer.split("\n")`).
 >        * Compacted `buildStoreSystemPrompt` by ~75% using intent-scoped sections (`needsCatalog`, `needsBills`, `needsExpenses`, `needsStaff`, `needsActionRules`).
->        * Added explicit **Creator & Developer Awareness (`Susuman Das, email: dassusuman2009@gmail.com`)** and **App Version Awareness (`v1.4.2`)** in `buildStoreSystemPrompt`.
+>        * Added explicit **Creator & Developer Awareness (`Susuman Das, email: dassusuman2009@gmail.com`)** and **App Version Awareness (`v1.4.3`)** in `buildStoreSystemPrompt`.
 >      * Includes **Frozen Item Low-Stock Threshold (`<= 50` for Frozen items only)**, **Per-Account Cross-Device Event Acknowledgment (`POST /api/events/ack`)**, **Cross-Device Edge AI Chat History Sync (`GET/POST /api/chat/history`)**, and `collectBatchExpiryEvents()`.
 >      * Continues using **ONLY `gemini-3.5-flash-lite`** for `/api/gemini/chat`, `/api/gemini/chat-stream`, `/api/gemini/transcribe`, and `/api/gemini/analyze-media`, and **`gemini-3.8-flash-lite-tts`** (`"Kore"` voice) for `/api/gemini/tts`.
->    * [x] **Build Native Android APK (`Buzz-v1.4.2.apk`) & Publish to GitHub Release `v1.4.2`**:
->      * Includes **Buzz AI Mid-Message Cutoff Fix & Sub-Second Streaming Optimization** (`src/lib/geminiApi.ts`, `server.ts`, `cloudflare-worker/buzz-ai.mjs` — eliminated the 3s/2.2s inter-chunk abort timers that cut off streaming sentences mid-word, added `/api/gemini/chat` completion recovery if SSE drops before `done: true`, eliminated the 2.2s/2.4s duplicate request storm, shrunk system prompts by ~75% with zero dummy/canned data, and added Creator `Susuman Das, dassusuman2009@gmail.com` + `v1.4.2` version awareness), **Admin Panel Buzz AI Auto-Redirect Fix** (`src/pages/Admin.tsx` — `isAIAssistantOpen` always defaults to `false` on launch), **Z-Report Smart Default Tab (`Today` vs `Yesterday`)** (`src/pages/Analytics.tsx`, `src/lib/bugFixes.ts` — defaults to `Today` if >=1 bill was billed today, otherwise `Yesterday`), and **User Accounts `Last seen` Relative Timestamp Fix** (`src/pages/Admin.tsx`, `src/lib/bugFixes.ts` — `Last seen 1m ago`, `1h ago`, `Last seen today`, `Last seen yesterday`, `Last seen DD/MM/YYYY`).
->      * Run `npx tsx --test --test-force-exit src/lib/*.test.ts`, `npm run build`, `npx cap sync android`, `node scripts/patch-capacitor-android.mjs`, `cd android && ./gradlew assembleDebug` (or `assembleRelease`), and upload `Buzz-v1.4.2.apk` to GitHub Release `v1.4.2`.
+>    * [ ] **Build Native Android APK (`Buzz-v1.4.3.apk`) & Publish to GitHub Release `v1.4.3`**:
+>      * Includes **Buzz AI First-Message ~1s Latency (`Thought for 1s`) & Mid-Message Cutoff Fix** (`src/lib/geminiApi.ts`, `src/components/AdminAIAssistant.tsx`, `index.html`, `server.ts`, `cloudflare-worker/buzz-ai.mjs` — direct Cloudflare Edge routing with CORS-safelisted `text/plain;charset=UTF-8` headers to skip `OPTIONS` preflight, `<link rel="preconnect" crossorigin>`, proactive `mode: "cors"` + non-aborted background `/api/gemini/chat-stream` TPU/socket pre-warm in `wakeUpBuzzServer()` on Admin mount, `formatOutgoingPromptForFastLiveGemini()` question framing for short casual openers so Gemini never stalls for 5–6s on 2-letter prompts like `"yo"`, removal of 3s/2.2s inter-chunk abort timers, `/api/gemini/chat` completion recovery if SSE drops before `done: true`, ~75% smaller system prompts with 100% live Gemini AI and zero dummy/canned data, plus Creator `Susuman Das, dassusuman2009@gmail.com` + `v1.4.3` version awareness), **Admin Panel Buzz AI Auto-Redirect Fix** (`src/pages/Admin.tsx` — `isAIAssistantOpen` always defaults to `false` on launch), **Z-Report Smart Default Tab (`Today` vs `Yesterday`)** (`src/pages/Analytics.tsx`, `src/lib/bugFixes.ts` — defaults to `Today` if >=1 bill was billed today, otherwise `Yesterday`), and **User Accounts `Last seen` Relative Timestamp Fix** (`src/pages/Admin.tsx`, `src/lib/bugFixes.ts` — `Last seen 1m ago`, `1h ago`, `Last seen today`, `Last seen yesterday`, `Last seen DD/MM/YYYY`).
+>      * Run `npx tsx --test --test-force-exit src/lib/*.test.ts`, `npm run build`, `npx cap sync android`, `node scripts/patch-capacitor-android.mjs`, `cd android && ./gradlew assembleDebug` (or `assembleRelease`), and upload `Buzz-v1.4.3.apk` to GitHub Release `v1.4.3`.
 > 8. **✅ NOTIFICATION SYSTEM AUDIT & FIXES COMPLETED (`v1.4.1`)**:
 >    * [x] **Native Android Background Single-Owner Lock & Hidden WebView Guard (`BuzzNotificationWorker.java`, `MainActivity.java`, `cloudflareEvents.ts`, `utils.ts`, `main.tsx`)**:
 >      * Fixed a bug where `MainActivity.onPause()` calling `resumeTimers()` kept the WebView WebSocket alive while backgrounded (`document.visibilityState !== "visible"`), causing `handleIncomingCloudflareEvent` and `showLocalNotification` to advance `last_cf_cursor` and mark alerts handled in `BuzzNativeAlertPrefs` before returning early on `Capacitor.isNativePlatform()`, silently swallowing background Android notifications.
@@ -63,15 +64,15 @@
 ---
 
 ## 📱 1. Application Overview & Tech Stack
-* **App Name**: Buzz (`Buzz - v1.4.2`)
+* **App Name**: Buzz (`Buzz - v1.4.3`)
 * **Android Package / Namespace**: `com.smartrooti.billing`
-* **Version**: `1.4.2` (`versionCode 142`, `versionName "1.4.2"`) synchronized across:
-  * `package.json` (`"version": "1.4.2"`)
-  * `metadata.json` (`"name": "Buzz - v1.4.2"`)
-  * `index.html` (`<title>Buzz - v1.4.2</title>`)
-  * `android/app/build.gradle` (`versionCode 142`, `versionName "1.4.2"`)
-  * `cloudflare-worker/buzz-ai.mjs` (`version: "1.4.2"`)
-  * `src/lib/versionCheck.ts` (`getInitialBundledVersion()` resolves the highest semver between `package.json` and `metadata.json`, returning `"1.4.2"`)
+* **Version**: `1.4.3` (`versionCode 143`, `versionName "1.4.3"`) synchronized across:
+  * `package.json` (`"version": "1.4.3"`)
+  * `metadata.json` (`"name": "Buzz - v1.4.3"`)
+  * `index.html` (`<title>Buzz - v1.4.3</title>`)
+  * `android/app/build.gradle` (`versionCode 143`, `versionName "1.4.3"`)
+  * `cloudflare-worker/buzz-ai.mjs` (`version: "1.4.3"`)
+  * `src/lib/versionCheck.ts` (`getInitialBundledVersion()` resolves the highest semver between `package.json` and `metadata.json`, returning `"1.4.3"`)
   * `src/pages/Settings.tsx` (`getAppVersion()` resolves via `versionCheck.ts` / `package.json`)
 * **Core Tech Stack**:
   * **Frontend**: React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + `motion/react` + `lucide-react` + `recharts`.

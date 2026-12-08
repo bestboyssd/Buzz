@@ -1,18 +1,18 @@
-# Antigravity Deployment & APK Build Prompt (`Buzz v1.4.2`)
+# Antigravity Deployment & APK Build Prompt (`Buzz v1.4.3`)
 
-> **🚀 ACTION REQUIRED BY ANTIGRAVITY (`v1.4.2`)** — Deploy the updated `cloudflare-worker/buzz-ai.mjs` (`v1.4.2`) to Cloudflare Workers (`https://buzz-ai.dassusuman2009.workers.dev`, Account `004b1e645593363772bd49517a72bd63`) so the 24/7 Edge Server runs `maxOutputTokens: 1536` + `thinkingConfig: { thinkingLevel: "MINIMAL" }` (preventing mid-message token truncation), the ~75%-smaller intent-scoped system prompt, and explicit Creator (`Susuman Das, dassusuman2009@gmail.com`) + App Version (`v1.4.2`) awareness, and build/publish `Buzz-v1.4.2.apk` to GitHub Releases (`v1.4.2`).
+> **🚀 ACTION REQUIRED BY ANTIGRAVITY (`v1.4.3`)** — Deploy the updated `cloudflare-worker/buzz-ai.mjs` (`v1.4.3`) to Cloudflare Workers (`https://buzz-ai.dassusuman2009.workers.dev`, Account `004b1e645593363772bd49517a72bd63`) so the 24/7 Edge Server runs `maxOutputTokens: 1536` + `thinkingConfig: { thinkingLevel: "MINIMAL" }` (preventing mid-message token truncation and 5–6s thinking delays), outbound Gemini TLS socket pre-warming inside `/api/health`, the ~75%-smaller intent-scoped system prompt, and explicit Creator (`Susuman Das, dassusuman2009@gmail.com`) + App Version (`v1.4.3`) awareness, and build/publish `Buzz-v1.4.3.apk` to GitHub Releases (`v1.4.3`).
 
 Copy and paste the entire prompt inside the block below directly to Antigravity after pulling/uploading this source code:
 
 ---
 
 ```text
-You are deploying Buzz POS v1.4.2 (Cloudflare 24/7 Edge Server + Android APK + GitHub Release).
-Because AI Studio cannot directly deploy to the remote Cloudflare Worker account, you MUST deploy `cloudflare-worker/buzz-ai.mjs` to Cloudflare AND build/publish `Buzz-v1.4.2.apk`.
+You are deploying Buzz POS v1.4.3 (Cloudflare 24/7 Edge Server + Android APK + GitHub Release).
+Because AI Studio cannot directly deploy to the remote Cloudflare Worker account, you MUST deploy `cloudflare-worker/buzz-ai.mjs` to Cloudflare AND build/publish `Buzz-v1.4.3.apk`.
 Follow EVERY step below in exact order and do NOT skip verification checks.
 
 =====================================================================
-STEP 1 — DEPLOY CLOUDFLARE WORKER (`buzz-ai` v1.4.2)
+STEP 1 — DEPLOY CLOUDFLARE WORKER (`buzz-ai` v1.4.3)
 =====================================================================
 Working directory: `cloudflare-worker/`
 Cloudflare Account ID: `004b1e645593363772bd49517a72bd63`
@@ -27,15 +27,16 @@ Live Worker URL: `https://buzz-ai.dassusuman2009.workers.dev`
      - `"30 18 * * *"` (12:00 AM IST midnight shift close: nightly Firestore backup + Daily Store Digest notification)
      - `"30 3 * * *"` (9:00 AM IST: morning Out-of-Stock / Low-Stock, Missing Buy-Cost, and Per-Batch 6-Day Elapsed / 4-Days-Left Quantity Expiry reminders)
 
-2. Verify what changed in `cloudflare-worker/buzz-ai.mjs` for `v1.4.2`:
-   - **Buzz AI Mid-Message Cutoff Fix & Sub-Second Streaming Optimization (`v1.4.2`)**:
-     - `buildGeminiChatPayload` now uses `maxOutputTokens: 1536` and `thinkingConfig: { thinkingLevel: "MINIMAL" }` so internal thinking tokens never consume the output token budget or cut off sentences mid-word, and trims conversation history to the last 3 turns (`420` chars per turn).
+2. Verify what changed in `cloudflare-worker/buzz-ai.mjs` for `v1.4.3`:
+   - **Buzz AI First-Message ~1s Latency & Mid-Message Cutoff Fix (`v1.4.3`)**:
+     - `buildGeminiChatPayload` uses `maxOutputTokens: 1536` and `thinkingConfig: { thinkingLevel: "MINIMAL" }` so internal thinking tokens never consume the output token budget, stall for 5–6 seconds on casual messages, or cut off sentences mid-word.
+     - `GET /api/health` pre-warms the Worker isolate's outbound HTTP/2 TLS socket to `generativelanguage.googleapis.com` via `ctx.waitUntil(...)` at 0 token cost, and `CORS_HEADERS` includes `"Access-Control-Max-Age": "86400"`.
      - `handleChatStream` splits any trailing SSE `buffer` by `\n` before closing so final chunks are never dropped.
      - `buildStoreSystemPrompt(storeContext, prompt)` is ~75% smaller via prompt-intent scoping (`needsCatalog`, `needsBills`, `needsExpenses`, `needsStaff`, `needsActionRules`) and explicitly includes:
-       `App Version: v1.4.2 | Creator & Developer: Susuman Das, email: dassusuman2009@gmail.com`.
+       `App Version: v1.4.3 | Creator & Developer: Susuman Das, email: dassusuman2009@gmail.com`.
    - **Frozen Item Low-Stock Threshold (`<= 50` for Frozen items only)** across `classifyStockDrop`, `handleAtomicCheckout`, `pruneRestockedStockEvents`, `runDailyMorningReminders`, and `buildStoreSystemPrompt`.
    - **Per-Account Cross-Device Alert Acknowledgment (`POST /api/events/ack`)** and **Unified Email-Keyed Buzz AI Chat History (`GET /api/chat/history` & `POST /api/chat/history`)**.
-   - `/api/health` returns `"version": "1.4.2"`.
+   - `/api/health` returns `"version": "1.4.3"`.
 
 3. Verify the Worker secret `GEMINI_API_KEY` is set:
    ```bash
@@ -64,7 +65,7 @@ Live Worker URL: `https://buzz-ai.dassusuman2009.workers.dev`
       curl -s https://buzz-ai.dassusuman2009.workers.dev/api/health
       ```
       MUST return:
-      - `"version": "1.4.2"`
+      - `"version": "1.4.3"`
       - `"model": "gemini-3.5-flash-lite"`
       - `"models": { "chat": "gemini-3.5-flash-lite", "vision": "gemini-3.5-flash-lite", "asr": "gemini-3.5-flash-lite", "tts": "gemini-3.8-flash-lite-tts" }`
       - `"geminiConfigured": true`
@@ -74,10 +75,10 @@ Live Worker URL: `https://buzz-ai.dassusuman2009.workers.dev`
    b) Creator & Version AI Stream check:
       ```bash
       curl -s -N -X POST https://buzz-ai.dassusuman2009.workers.dev/api/gemini/chat-stream \
-        -H "Content-Type: application/json" \
-        -d '{"prompt":"Who is your creator and what app version is this?","storeContext":{"appVersion":"1.4.2"}}'
+        -H "Content-Type: text/plain;charset=UTF-8" \
+        -d '{"prompt":"Who is your creator and what app version is this?","storeContext":{"appVersion":"1.4.3"}}'
       ```
-      MUST stream a complete, untruncated response naming **Susuman Das** (`dassusuman2009@gmail.com`) and **v1.4.2** ending with `{"done":true,...}`.
+      MUST stream a complete, untruncated response naming **Susuman Das** (`dassusuman2009@gmail.com`) and **v1.4.3** ending with `{"done":true,...}` in ~1 second.
 
 =====================================================================
 STEP 2 — BUILD WEB BUNDLE & SYNC CAPACITOR ANDROID PROJECT
@@ -90,7 +91,7 @@ From the repository root:
    npx tsx --test --test-force-exit src/lib/*.test.ts
    npm run build
    ```
-   Confirm `package.json`, `metadata.json`, `index.html`, `android/app/build.gradle`, and `cloudflare-worker/buzz-ai.mjs` are all at version `1.4.2` (`versionCode 142`, `versionName "1.4.2"`).
+   Confirm `package.json`, `metadata.json`, `index.html`, `android/app/build.gradle`, and `cloudflare-worker/buzz-ai.mjs` are all at version `1.4.3` (`versionCode 143`, `versionName "1.4.3"`).
 
 2. Confirm `android/app/google-services.json` is present and untruncated (`project_id: "buzz-8521"`, required for native Android Google Sign-In).
 
@@ -101,7 +102,7 @@ From the repository root:
    ```
 
 =====================================================================
-STEP 3 — BUILD & TEST ANDROID APK (`Buzz-v1.4.2.apk`)
+STEP 3 — BUILD & TEST ANDROID APK (`Buzz-v1.4.3.apk`)
 =====================================================================
 ```bash
 cd android
@@ -110,20 +111,20 @@ cd android
 ```
 (Or `./gradlew assembleRelease` if your signing keystore is configured.)
 
-Copy/rename the output APK to `Buzz-v1.4.2.apk` (do NOT name it generic `Buzz.apk`).
+Copy/rename the output APK to `Buzz-v1.4.3.apk` (do NOT name it generic `Buzz.apk`).
 
 =====================================================================
-STEP 4 — PUBLISH TO GITHUB & GITHUB RELEASES (`v1.4.2`)
+STEP 4 — PUBLISH TO GITHUB & GITHUB RELEASES (`v1.4.3`)
 =====================================================================
 1. Commit and push all source changes to `main`:
    ```bash
    git status
    git add .
-   git commit -m "Buzz v1.4.2: fix Buzz AI mid-message stream cutoff, compact intent-scoped system prompt with creator & version awareness, Z-Report smart default tab, and Last seen formatting"
+   git commit -m "Buzz v1.4.3: ~1s first-message live Gemini streaming with background TPU pre-warm, zero CORS preflight, mid-message cutoff fix, creator & v1.4.3 awareness, Z-Report default tab, and Last seen formatting"
    git push origin main
    ```
 
-2. Create or update GitHub Release tag `v1.4.2` on `bestboyssd/Buzz` with ONLY the single asset `Buzz-v1.4.2.apk`.
+2. Create or update GitHub Release tag `v1.4.3` on `bestboyssd/Buzz` with ONLY the single asset `Buzz-v1.4.3.apk`.
 
 3. Verify the release is visible via Cloudflare edge cache:
    ```bash
@@ -131,14 +132,14 @@ STEP 4 — PUBLISH TO GITHUB & GITHUB RELEASES (`v1.4.2`)
    ```
 
 =====================================================================
-WHAT WAS UPDATED IN v1.4.2 (SUMMARY FOR RELEASE NOTES)
+WHAT WAS UPDATED IN v1.4.3 (SUMMARY FOR RELEASE NOTES)
 =====================================================================
-- **Buzz AI Mid-Message Stream Cutoff Fix & Sub-Second Live Streaming** (`src/lib/geminiApi.ts`, `server.ts`, `cloudflare-worker/buzz-ai.mjs`):
-  - Removed the aggressive 3.0s (`geminiApi.ts`) and 2.2s (`server.ts`) inter-chunk abort timers that were aborting SSE streams mid-sentence and finalizing cut-off words.
-  - Raised `maxOutputTokens` to `1536` with `thinkingConfig: { thinkingLevel: "MINIMAL" }` so thinking tokens never exhaust the output token budget mid-sentence.
-  - Added automatic `/api/gemini/chat` completion recovery if an SSE connection drops before sending `done: true`.
-  - Shrunk Buzz AI system prompts by ~75% via prompt-intent scoping (`scopeStoreContextForPrompt` & `buildStoreSystemPrompt`) and removed the 2.2s/2.4s duplicate request storm, keeping 100% live Gemini responses with zero dummy/canned data.
-  - Added explicit Creator & Developer identity (**Susuman Das**, `dassusuman2009@gmail.com`) and App Version (**`v1.4.2`**) to Buzz AI's system prompt.
+- **Buzz AI First-Message ~1s Latency (`Thought for 1s`) & Mid-Message Stream Cutoff Fix** (`src/lib/geminiApi.ts`, `src/components/AdminAIAssistant.tsx`, `index.html`, `server.ts`, `cloudflare-worker/buzz-ai.mjs`):
+  - **Direct Edge Streaming & Zero CORS Preflight**: Routed chat streams directly to `https://buzz-ai.dassusuman2009.workers.dev` on both Web and Native Android using CORS-safelisted `Content-Type: text/plain;charset=UTF-8` headers to skip the ~300ms `OPTIONS` preflight round-trip on Message #1.
+  - **Proactive CORS Socket + Outbound Gemini Stream Pre-Warm**: Added `<link rel="preconnect" crossorigin>` in `index.html`, updated `wakeUpBuzzServer()` to run on `<AdminAIAssistant />` mount using `mode: "cors"`, and added a silent, non-aborted background `/api/gemini/chat-stream` warm-up (debounced at 55s) plus zero-token Gemini TLS socket warm-up in the Worker's `/api/health` route so the Cloudflare->Gemini socket and TPU context cache are already warm before the user presses Send on Message #1.
+  - **Zero-Deliberation Question Framing for Short Casual Openers (`formatOutgoingPromptForFastLiveGemini`)**: Short casual openers like `"yo"` or `"hi"` are sent to live Gemini with a clear question hint so Gemini's dynamic thinking router never stalls for 5–6 seconds deliberating over a 2-letter string (100% live Gemini AI, zero dummy/canned data).
+  - **Mid-Message Stream Cutoff Fix**: Removed the aggressive 3.0s (`geminiApi.ts`) and 2.2s (`server.ts`) inter-chunk abort timers, raised `maxOutputTokens` to `1536` with `thinkingConfig: { thinkingLevel: "MINIMAL" }`, and added automatic `/api/gemini/chat` completion recovery if an SSE connection drops before `done: true`.
+  - **Compact Intent-Scoped System Prompt + Creator & Version Awareness**: Shrunk Buzz AI system prompts by ~75% via prompt-intent scoping (`scopeStoreContextForPrompt` & `buildStoreSystemPrompt`) and added explicit Creator & Developer identity (**Susuman Das**, `dassusuman2009@gmail.com`) and App Version (**`v1.4.3`**).
 - **Admin Panel Buzz AI Auto-Redirect Bug Fix** (`src/pages/Admin.tsx`):
   - Fixed a bug where restarting the app and opening the Admin Panel automatically redirected into Buzz AI by always initializing `isAIAssistantOpen` to `false` and clearing `sessionStorage.removeItem("buzz_ai_assistant_open")`.
 - **Smart Z-Report Default Date (`Today` vs `Yesterday`)** (`src/pages/Analytics.tsx`, `src/lib/bugFixes.ts`):
@@ -148,5 +149,3 @@ WHAT WAS UPDATED IN v1.4.2 (SUMMARY FOR RELEASE NOTES)
 - **Backend Stream `AbortError` & Missing Key Fallback Fix** (`server.ts`):
   - Fixed `DOMException [AbortError]: This operation was aborted` and `No GEMINI_API_KEY configured` console errors by gracefully handling client disconnects and delegating to the 24/7 Cloudflare Edge AI stream when no local key is set.
 ```
-
-

@@ -2112,9 +2112,9 @@ const SERVER_APP_VERSION: string = (() => {
     const parsed = JSON.parse(raw) as { version?: string };
     return typeof parsed.version === "string" && parsed.version.trim()
       ? parsed.version.trim()
-      : "1.4.2";
+      : "1.4.3";
   } catch {
-    return "1.4.2";
+    return "1.4.3";
   }
 })();
 const SERVER_CREATOR_INFO = "Susuman Das (email: dassusuman2009@gmail.com)";

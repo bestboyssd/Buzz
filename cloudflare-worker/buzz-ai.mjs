@@ -1752,7 +1752,7 @@ async function handleLatestRelease(request, env) {
 
   const ghHeaders = {
     Accept: "application/vnd.github+json",
-    "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.2",
+    "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.3",
   };
 
   let payload = null;
@@ -1786,7 +1786,7 @@ async function handleLatestRelease(request, env) {
       const redir = await fetch("https://github.com/bestboyssd/Buzz/releases/latest", {
         method: "GET",
         redirect: "manual",
-        headers: { "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.2" },
+        headers: { "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.3" },
       });
       const loc = redir.headers.get("location") || "";
       const tagMatch = loc.match(/\/releases\/tag\/([^/?#]+)/i);
@@ -1801,7 +1801,7 @@ async function handleLatestRelease(request, env) {
           const releasePageRes = await fetch(htmlUrl, {
             headers: {
               Accept: "text/html",
-              "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.2",
+              "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.3",
             },
           });
           if (releasePageRes.ok) {
@@ -2629,7 +2629,7 @@ function buildStoreSystemPrompt(ctx = {}, rawPrompt = "") {
       pLower
     );
 
-  const appVersion = String(ctx.appVersion || "1.4.2").replace(/^v/i, "");
+  const appVersion = String(ctx.appVersion || "1.4.3").replace(/^v/i, "");
   const sections = [
     `You are "Buzz AI", smart store assistant for "SmartRooti" inside Buzz POS (App Version: v${appVersion} | Creator & Developer: Susuman Das, email: dassusuman2009@gmail.com).`,
     userLine,
@@ -3941,7 +3941,7 @@ export default {
         status: "ok",
         ok: true,
         service: "buzz-ai-cloudflare-worker",
-        version: "1.4.2",
+        version: "1.4.3",
         provider: "google-gemini-api",
         model: CLOUDFLARE_GEMINI_MODEL,
         geminiConfigured: Boolean(apiKey),

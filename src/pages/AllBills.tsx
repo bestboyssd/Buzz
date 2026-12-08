@@ -247,7 +247,6 @@ export function AllBills() {
                             <motion.div
                               initial={perfMode ? false : { opacity: 0, y: 10, scale: 0.97 }}
                               animate={{ opacity: 1, y: 0, scale: 1 }}
-                              whileHover={perfMode || isConfirmingThisBill ? undefined : { y: -1.5, scale: 1.005 }}
                               whileTap={perfMode || isConfirmingThisBill ? undefined : { scale: 0.985 }}
                               transition={
                                 perfMode
@@ -260,7 +259,7 @@ export function AllBills() {
                                       delay: Math.min(idx * 0.025, 0.15),
                                     }
                               }
-                              className={`glass-card p-4 flex flex-col cursor-pointer group transform-gpu transition-colors ${
+                              className={`glass-card p-4 flex flex-col cursor-pointer group transition-colors ${
                                 isConfirmingThisBill
                                   ? 'ring-1 ring-red-500/35 dark:ring-red-500/40 bg-red-50/40 dark:bg-red-950/20'
                                   : ''
@@ -268,7 +267,7 @@ export function AllBills() {
                             >
                               <div className="flex items-center justify-between w-full">
                                 <div className="flex gap-4 items-center min-w-0">
-                                  <div className="w-12 h-12 shrink-0 rounded-2xl bg-indigo-50/80 dark:bg-indigo-500/10 flex items-center justify-center text-indigo-400 group-hover:scale-105 transition-transform text-xs font-bold font-mono">
+                                  <div className="w-12 h-12 shrink-0 rounded-2xl bg-indigo-50/80 dark:bg-indigo-500/10 flex items-center justify-center text-indigo-400 text-xs font-bold font-mono">
                                     #{bill.id?.slice(-5) || '00000'}
                                   </div>
                                   <div className="min-w-0">

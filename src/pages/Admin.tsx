@@ -4763,7 +4763,7 @@ export function Admin() {
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: -6, scale: 0.99, transition: { duration: 0.14, ease: [0.32, 0, 0.67, 0] } }}
           transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-          className="min-h-full flex flex-col pb-2 px-4 pt-10 w-full max-w-lg mx-auto transform-gpu"
+          className="min-h-full flex flex-col pb-2 px-4 pt-10 w-full max-w-lg mx-auto [overflow-anchor:none]"
         >
           {/* Header */}
           <motion.header
@@ -4850,10 +4850,9 @@ export function Admin() {
               <motion.div
                 initial={{ opacity: 0, y: 12, scale: 0.96 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
-                whileHover={{ y: -2, scale: 1.015 }}
                 whileTap={{ scale: 0.985 }}
                 transition={{ type: "spring", stiffness: 460, damping: 30, delay: 0.04 }}
-                className="p-3.5 rounded-[22px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-0.5 shadow-2xs transform-gpu"
+                className="p-3.5 rounded-[22px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-0.5 shadow-2xs"
               >
                 <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-500 dark:text-slate-400">
                   Needs Resolution
@@ -4874,10 +4873,9 @@ export function Admin() {
               <motion.div
                 initial={{ opacity: 0, y: 12, scale: 0.96 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
-                whileHover={{ y: -2, scale: 1.015 }}
                 whileTap={{ scale: 0.985 }}
                 transition={{ type: "spring", stiffness: 460, damping: 30, delay: 0.08 }}
-                className="p-3.5 rounded-[22px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-0.5 shadow-2xs transform-gpu"
+                className="p-3.5 rounded-[22px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-0.5 shadow-2xs"
               >
                 <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-500 dark:text-slate-400">
                   Total Recorded
@@ -5090,7 +5088,6 @@ export function Admin() {
                             key={conflict.id || `conflict_${idx}`}
                             initial={{ opacity: 0, y: 14, scale: 0.97 }}
                             animate={{ opacity: 1, y: 0, scale: 1 }}
-                            whileHover={{ y: -2 }}
                             whileTap={{ scale: 0.985 }}
                             transition={{
                               type: "spring",
@@ -5099,7 +5096,7 @@ export function Admin() {
                               mass: 0.65,
                               delay: Math.min(idx * 0.035, 0.22),
                             }}
-                            className={`bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] rounded-[24px] overflow-hidden border shadow-[0_2px_10px_rgba(15,23,42,0.04)] dark:shadow-[0_10px_28px_-12px_rgba(0,0,0,0.65)] transition-[background-color,border-color,box-shadow] duration-150 transform-gpu ${
+                            className={`bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] rounded-[24px] overflow-hidden border shadow-[0_2px_10px_rgba(15,23,42,0.04)] dark:shadow-[0_10px_28px_-12px_rgba(0,0,0,0.65)] transition-[background-color,border-color,box-shadow] duration-150 ${
                               isUnresolved
                                 ? "border-amber-500/40 dark:border-amber-400/30"
                                 : "border-slate-200/80 dark:border-white/[0.08]"
@@ -5462,7 +5459,7 @@ export function Admin() {
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: -6, scale: 0.99, transition: { duration: 0.14, ease: [0.32, 0, 0.67, 0] } }}
           transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-          className="min-h-full flex flex-col pb-2 px-4 pt-10 w-full max-w-lg mx-auto transform-gpu"
+          className="min-h-full flex flex-col pb-2 px-4 pt-10 w-full max-w-lg mx-auto [overflow-anchor:none]"
         >
           {/* Header */}
           <motion.header
@@ -5771,7 +5768,6 @@ export function Admin() {
                             <motion.div
                               initial={{ opacity: 0, y: 14, scale: 0.97 }}
                               animate={{ opacity: 1, y: 0, scale: 1 }}
-                              whileHover={{ y: -2 }}
                               whileTap={{ scale: 0.985 }}
                               transition={{
                                 type: "spring",
@@ -5780,7 +5776,7 @@ export function Admin() {
                                 mass: 0.65,
                                 delay: Math.min(idx * 0.028, 0.22),
                               }}
-                              className="p-4 glass-card rounded-[24px] flex flex-col gap-2 transform-gpu"
+                              className="p-4 glass-card rounded-[24px] flex flex-col gap-2"
                             >
                               <div className="flex items-center justify-between gap-2">
                                 <span
@@ -5903,7 +5899,7 @@ export function Admin() {
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: -6, scale: 0.99, transition: { duration: 0.14, ease: [0.32, 0, 0.67, 0] } }}
           transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-          className="min-h-full flex flex-col pb-4 px-4 pt-12 w-full max-w-lg mx-auto [overflow-anchor:none] transform-gpu"
+          className="min-h-full flex flex-col pb-4 px-4 pt-12 w-full max-w-lg mx-auto [overflow-anchor:none]"
         >
           {/* Header */}
           <motion.header
@@ -5969,10 +5965,9 @@ export function Admin() {
               <motion.div
                 initial={{ opacity: 0, y: 12, scale: 0.96 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
-                whileHover={{ y: -2, scale: 1.015 }}
                 whileTap={{ scale: 0.985 }}
                 transition={{ type: "spring", stiffness: 460, damping: 30, delay: 0.04 }}
-                className="p-4 rounded-[24px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-1 shadow-2xs transform-gpu"
+                className="p-4 rounded-[24px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-1 shadow-2xs"
               >
                 <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-500 dark:text-slate-400">
                   Total Registered
@@ -5987,10 +5982,9 @@ export function Admin() {
               <motion.div
                 initial={{ opacity: 0, y: 12, scale: 0.96 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
-                whileHover={{ y: -2, scale: 1.015 }}
                 whileTap={{ scale: 0.985 }}
                 transition={{ type: "spring", stiffness: 460, damping: 30, delay: 0.08 }}
-                className="p-4 rounded-[24px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-1 shadow-2xs transform-gpu"
+                className="p-4 rounded-[24px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-1 shadow-2xs"
               >
                 <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-500 dark:text-slate-400">
                   Blocked / Locked
@@ -6116,7 +6110,6 @@ export function Admin() {
                       key={acc.uid || acc.email || `acc_${idx}`}
                       initial={{ opacity: 0, y: 12, scale: 0.975 }}
                       animate={{ opacity: 1, y: 0, scale: 1 }}
-                      whileHover={{ y: -2 }}
                       whileTap={{ scale: 0.985 }}
                       transition={{
                         type: "spring",
@@ -6125,7 +6118,7 @@ export function Admin() {
                         mass: 0.65,
                         delay: Math.min(idx * 0.025, 0.16),
                       }}
-                      className={`p-4 sm:p-5 bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 rounded-[28px] flex flex-col gap-3.5 border shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none transform-gpu ${
+                      className={`p-4 sm:p-5 bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 rounded-[28px] flex flex-col gap-3.5 border shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none ${
                         isBlocked
                           ? "border-rose-500/35 dark:border-rose-500/30"
                           : "border-slate-200/80 dark:border-white/[0.08]"
@@ -6757,7 +6750,7 @@ export function Admin() {
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: -6, scale: 0.99, transition: { duration: 0.14, ease: [0.32, 0, 0.67, 0] } }}
           transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-          className="min-h-full flex flex-col pb-6 px-4 pt-10 w-full max-w-lg mx-auto [overflow-anchor:none] transform-gpu"
+          className="min-h-full flex flex-col pb-6 px-4 pt-10 w-full max-w-lg mx-auto [overflow-anchor:none]"
         >
           {/* Clean Single-Line Header */}
           <motion.header
@@ -6812,10 +6805,9 @@ export function Admin() {
               <motion.div
                 initial={{ opacity: 0, y: 12, scale: 0.96 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
-                whileHover={{ y: -2, scale: 1.015 }}
                 whileTap={{ scale: 0.985 }}
                 transition={{ type: "spring", stiffness: 460, damping: 30, delay: 0.04 }}
-                className="p-3.5 rounded-[22px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-0.5 transform-gpu"
+                className="p-3.5 rounded-[22px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-0.5"
               >
                 <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-500 dark:text-slate-400">
                   Price Saved
@@ -6832,10 +6824,9 @@ export function Admin() {
               <motion.div
                 initial={{ opacity: 0, y: 12, scale: 0.96 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
-                whileHover={{ y: -2, scale: 1.015 }}
                 whileTap={{ scale: 0.985 }}
                 transition={{ type: "spring", stiffness: 460, damping: 30, delay: 0.08 }}
-                className="p-3.5 rounded-[22px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-0.5 transform-gpu"
+                className="p-3.5 rounded-[22px] bg-white dark:bg-[#1b1f2b] hover:bg-[#f8f5fc] dark:hover:bg-[#222736] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] transition-[background-color,border-color,box-shadow] duration-150 border border-slate-200/80 dark:border-white/[0.08] flex flex-col gap-0.5"
               >
                 <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-500 dark:text-slate-400">
                   Needs Buy Price
@@ -7104,32 +7095,32 @@ export function Admin() {
                         </div>
                       </div>
 
-                      {/* Unified Cost & Profit Strip (Single source of truth — never duplicates profit twice) */}
+                      {/* Unified Cost & Profit Strip (2-column tabular ledger — zero truncation, quiet labels, crisp figures) */}
                       {fifo.hasLockedLegacyStock ? (
-                        <div className="rounded-2xl bg-slate-50/90 dark:bg-[#131722] border border-indigo-500/25 dark:border-indigo-400/20 grid grid-cols-2 divide-x divide-slate-200/80 dark:divide-white/[0.07] overflow-hidden">
-                          <div className="px-3.5 py-2.5 min-w-0 flex flex-col justify-between gap-1.5 bg-indigo-500/[0.04] dark:bg-indigo-500/[0.07]">
+                        <div className="rounded-xl bg-slate-50/90 dark:bg-[#131722] border border-slate-200/80 dark:border-white/[0.07] grid grid-cols-2 divide-x divide-slate-200/80 dark:divide-white/[0.07] overflow-hidden">
+                          <div className="px-3.5 py-2.5 min-w-0 flex flex-col justify-between gap-1 bg-indigo-500/[0.03] dark:bg-indigo-500/[0.05]">
                             <div className="flex items-center justify-between gap-1.5">
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                <span className="w-2 h-2 rounded-full bg-indigo-500 dark:bg-indigo-400 shrink-0 shadow-[0_0_6px_rgba(99,102,241,0.6)]" />
-                                <span className="text-[10px] font-extrabold uppercase tracking-wider text-indigo-600 dark:text-indigo-300 truncate">
-                                  Active Batch
-                                </span>
-                              </div>
-                              <span className="px-1.5 py-0.5 rounded-md bg-indigo-500/10 dark:bg-indigo-500/20 text-[9.5px] font-mono font-bold text-indigo-600 dark:text-indigo-300 shrink-0">
+                              <span className="text-[11px] font-medium text-indigo-600 dark:text-indigo-300 truncate">
+                                Active batch
+                              </span>
+                              <span className="text-[11px] font-mono tabular-nums font-medium text-indigo-600/80 dark:text-indigo-300/80 shrink-0">
                                 {fifo.lockedLegacyUnits} left
                               </span>
                             </div>
-                            <div className="flex items-center justify-between gap-1.5 flex-wrap font-mono tabular-nums">
-                              <span className="text-xs font-black text-slate-900 dark:text-white">
-                                Buy ₹{formatPrice(fifo.activeUnitCost)}/u
+                            <div className="flex items-baseline justify-between gap-2 font-mono tabular-nums">
+                              <span className="text-sm font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                                ₹{formatPrice(fifo.activeUnitCost)}
+                                <span className="text-[11px] font-normal text-slate-400 dark:text-slate-500 ml-0.5">
+                                  /u
+                                </span>
                               </span>
                               <span
-                                className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold border ${
+                                className={`text-xs font-semibold whitespace-nowrap ${
                                   activeMargin > 0
-                                    ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20"
+                                    ? "text-emerald-600 dark:text-emerald-400"
                                     : activeMargin < 0
-                                    ? "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20"
-                                    : "bg-slate-500/10 text-slate-600 dark:text-slate-300 border-slate-500/20"
+                                    ? "text-rose-600 dark:text-rose-400"
+                                    : "text-slate-500 dark:text-slate-400"
                                 }`}
                               >
                                 {activeMargin >= 0
@@ -7139,26 +7130,29 @@ export function Admin() {
                             </div>
                           </div>
 
-                          <div className="px-3.5 py-2.5 min-w-0 flex flex-col justify-between gap-1.5">
+                          <div className="px-3.5 py-2.5 min-w-0 flex flex-col justify-between gap-1">
                             <div className="flex items-center justify-between gap-1.5">
-                              <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 truncate">
-                                Next Restock
+                              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                                Next restock
                               </span>
-                              <span className="text-[9.5px] font-semibold text-slate-400 dark:text-slate-500 shrink-0">
+                              <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500 shrink-0">
                                 Queued
                               </span>
                             </div>
-                            <div className="flex items-center justify-between gap-1.5 flex-wrap font-mono tabular-nums">
-                              <span className="text-xs font-black text-slate-800 dark:text-slate-200">
-                                Buy ₹{formatPrice(nextPreviewCost)}/u
+                            <div className="flex items-baseline justify-between gap-2 font-mono tabular-nums">
+                              <span className="text-sm font-bold text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                                ₹{formatPrice(nextPreviewCost)}
+                                <span className="text-[11px] font-normal text-slate-400 dark:text-slate-500 ml-0.5">
+                                  /u
+                                </span>
                               </span>
                               <span
-                                className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold border ${
+                                className={`text-xs font-semibold whitespace-nowrap ${
                                   nextMargin > 0
-                                    ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20"
+                                    ? "text-emerald-600 dark:text-emerald-400"
                                     : nextMargin < 0
-                                    ? "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20"
-                                    : "bg-slate-500/10 text-slate-600 dark:text-slate-300 border-slate-500/20"
+                                    ? "text-rose-600 dark:text-rose-400"
+                                    : "text-slate-500 dark:text-slate-400"
                                 }`}
                               >
                                 {nextMargin >= 0
@@ -7169,47 +7163,86 @@ export function Admin() {
                           </div>
                         </div>
                       ) : (
-                        <div className="rounded-2xl px-3.5 py-2.5 bg-slate-50/90 dark:bg-[#131722] border border-slate-200/80 dark:border-white/[0.07] flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span
-                              className={`w-2 h-2 rounded-full shrink-0 ${
-                                previewCost > 0
-                                  ? "bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.55)]"
-                                  : "bg-amber-500"
-                              }`}
-                            />
-                            <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 truncate">
-                              {previewCost > 0
-                                ? `Active Buy Cost: ₹${formatPrice(previewCost)}/u`
-                                : "Buy price not configured"}
+                        <div className="rounded-xl bg-slate-50/90 dark:bg-[#131722] border border-slate-200/80 dark:border-white/[0.07] grid grid-cols-2 divide-x divide-slate-200/80 dark:divide-white/[0.07] overflow-hidden">
+                          <div className="px-3.5 py-2.5 min-w-0 flex flex-col justify-between gap-1">
+                            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                              {isModified ? "Preview buy cost" : "Active buy cost"}
                             </span>
+                            {previewCost > 0 ? (
+                              <div className="flex items-baseline font-mono tabular-nums">
+                                <span className="text-[15px] font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                                  ₹{formatPrice(previewCost)}
+                                </span>
+                                <span className="text-xs font-normal text-slate-400 dark:text-slate-500 ml-1">
+                                  /unit
+                                </span>
+                              </div>
+                            ) : (
+                              <span className="text-xs font-semibold text-amber-600 dark:text-amber-400 truncate">
+                                Not configured
+                              </span>
+                            )}
                           </div>
-                          {previewCost > 0 ? (
-                            <span
-                              className={`inline-flex items-center px-2.5 py-0.5 rounded-lg text-[11px] font-mono tabular-nums font-extrabold border shrink-0 ${
-                                unitProfit > 0
-                                  ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20"
-                                  : unitProfit < 0
-                                  ? "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20"
-                                  : "bg-slate-500/10 text-slate-600 dark:text-slate-300 border-slate-500/20"
-                              }`}
-                            >
-                              {unitProfit > 0
-                                ? `+₹${formatPrice(unitProfit)}/u profit`
-                                : unitProfit < 0
-                                ? `-₹${formatPrice(Math.abs(unitProfit))}/u loss`
-                                : `₹0/u profit`}
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-lg text-[10.5px] font-bold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 shrink-0">
-                              ₹0 profit until set
-                            </span>
-                          )}
+
+                          <div className="px-3.5 py-2.5 min-w-0 flex flex-col justify-between gap-1">
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                                {previewCost > 0 && unitProfit < 0 ? "Unit loss" : "Unit profit"}
+                              </span>
+                              {previewCost > 0 && sellNum > 0 && (
+                                <span
+                                  className={`text-[11px] font-mono tabular-nums font-medium shrink-0 ${
+                                    unitProfit > 0
+                                      ? "text-emerald-600/80 dark:text-emerald-400/80"
+                                      : unitProfit < 0
+                                      ? "text-rose-600/80 dark:text-rose-400/80"
+                                      : "text-slate-400 dark:text-slate-500"
+                                  }`}
+                                >
+                                  {Math.round((unitProfit / sellNum) * 100)}%
+                                </span>
+                              )}
+                            </div>
+                            {previewCost > 0 ? (
+                              <div className="flex items-baseline font-mono tabular-nums">
+                                <span
+                                  className={`text-[15px] font-bold whitespace-nowrap ${
+                                    unitProfit > 0
+                                      ? "text-emerald-600 dark:text-emerald-400"
+                                      : unitProfit < 0
+                                      ? "text-rose-600 dark:text-rose-400"
+                                      : "text-slate-600 dark:text-slate-300"
+                                  }`}
+                                >
+                                  {unitProfit > 0
+                                    ? `+₹${formatPrice(unitProfit)}`
+                                    : unitProfit < 0
+                                    ? `-₹${formatPrice(Math.abs(unitProfit))}`
+                                    : "₹0"}
+                                </span>
+                                <span
+                                  className={`text-xs font-normal ml-1 ${
+                                    unitProfit > 0
+                                      ? "text-emerald-600/65 dark:text-emerald-400/60"
+                                      : unitProfit < 0
+                                      ? "text-rose-600/65 dark:text-rose-400/60"
+                                      : "text-slate-400 dark:text-slate-500"
+                                  }`}
+                                >
+                                  /unit
+                                </span>
+                              </div>
+                            ) : (
+                              <span className="text-xs font-mono tabular-nums font-medium text-slate-400 dark:text-slate-500 truncate">
+                                ₹0 until set
+                              </span>
+                            )}
+                          </div>
                         </div>
                       )}
 
                       {/* Bottom Row: Permanent Buy Price Input + Save / Update Button */}
-                      <div className="flex items-center gap-2.5 pt-2.5 border-t border-slate-200/60 dark:border-white/[0.06]">
+                      <div className="flex items-center gap-2.5">
                         <div className="relative flex-1">
                           <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-xs font-mono font-bold text-slate-400 dark:text-slate-500 pointer-events-none">
                             Buy ₹
@@ -7290,17 +7323,16 @@ export function Admin() {
           transition: { duration: 0.14, ease: [0.32, 0, 0.67, 0] },
         }}
         transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-        className="pb-2 px-4 pt-12 max-w-lg mx-auto transform-gpu"
+        className="min-h-full flex flex-col pb-2 px-4 pt-12 w-full max-w-lg mx-auto [overflow-anchor:none]"
       >
         <motion.header
           initial={{ opacity: 0, y: -14, scale: 0.97 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
           transition={{ type: "spring", stiffness: 460, damping: 30, mass: 0.65 }}
-          className="mb-8 p-4 rounded-[2rem] bg-white/80 dark:bg-slate-900/80 backdrop-blur-xl border border-slate-200/50 dark:border-slate-800/60 shadow-lg flex items-center justify-between transform-gpu"
+          className="mb-8 p-4 rounded-[2rem] bg-white dark:bg-[#1b1f2b] border border-slate-200/75 dark:border-white/[0.07] shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-none flex items-center justify-between"
         >
           <div className="flex items-center gap-4">
             <motion.button
-              whileHover={{ scale: 1.08 }}
               whileTap={{ scale: 0.9 }}
               onClick={handleExitAdmin}
               className="w-10 h-10 flex-shrink-0 flex items-center justify-center bg-slate-200/60 dark:bg-slate-800/80 rounded-full shadow-sm transition-colors text-slate-700 dark:text-slate-200 border border-slate-200/30 dark:border-slate-700/40 outline-none pointer-events-auto cursor-pointer"
@@ -7321,23 +7353,22 @@ export function Admin() {
           </div>
         </motion.header>
 
-        <div className="grid grid-cols-1 gap-4">
+        <div className="grid grid-cols-1 gap-4 [overflow-anchor:none]">
           {/* Gemini AI Store Manager - Premier Featured Card */}
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileHover={{ y: -3, scale: 1.018 }}
-            whileTap={{ scale: 0.965 }}
+            whileTap={{ scale: 0.98 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.02 }}
             onClick={() => {
               triggerHaptic("heavy");
               setIsAIAssistantOpen(true);
             }}
-            className="w-full relative overflow-hidden p-6 rounded-[2rem] bg-gradient-to-br from-indigo-500/10 via-purple-500/10 to-pink-500/10 active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] border-2 border-indigo-500/30 dark:border-indigo-400/30 shadow-lg shadow-indigo-500/5 hover:border-indigo-500 dark:hover:border-indigo-400 transition-[background-color,border-color,box-shadow] duration-150 flex items-center gap-5 text-left group cursor-pointer transform-gpu"
+            className="w-full relative overflow-hidden p-6 rounded-[2rem] bg-gradient-to-br from-indigo-500/10 via-purple-500/10 to-pink-500/10 active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] border-2 border-indigo-500/30 dark:border-indigo-400/30 shadow-lg shadow-indigo-500/5 hover:border-indigo-500 dark:hover:border-indigo-400 transition-[background-color,border-color,box-shadow] duration-150 flex items-center gap-5 text-left group cursor-pointer"
           >
-            <div className="absolute top-0 right-0 w-32 h-32 bg-gradient-to-bl from-indigo-500/20 via-purple-500/10 to-transparent rounded-bl-full pointer-events-none blur-xl" />
+            <div className="absolute top-0 right-0 w-32 h-32 bg-gradient-to-bl from-indigo-500/20 via-purple-500/10 to-transparent rounded-bl-full pointer-events-none" />
             
-            <div className="relative w-16 h-16 rounded-2xl bg-indigo-600 flex items-center justify-center text-white shadow-lg shadow-indigo-500/25 group-hover:scale-110 group-hover:rotate-3 transition-transform duration-300 shrink-0 overflow-hidden">
+            <div className="relative w-16 h-16 rounded-2xl bg-indigo-600 flex items-center justify-center text-white shadow-lg shadow-indigo-500/25 shrink-0 overflow-hidden">
               <div className="absolute inset-0 bg-gradient-to-tr from-amber-400 via-indigo-500 to-purple-600" />
               <Zap size={32} className="relative z-10 fill-white text-white" />
             </div>
@@ -7355,8 +7386,7 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileHover={{ y: -2.5, scale: 1.015 }}
-            whileTap={{ scale: 0.965 }}
+            whileTap={{ scale: 0.98 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.05 }}
             onClick={() => {
               triggerHaptic("medium");
@@ -7364,7 +7394,7 @@ export function Admin() {
             }}
             className="w-full h-[112px] glass-card p-6 flex items-center gap-6 group hover:border-indigo-500/50 cursor-pointer"
           >
-            <div className="w-16 h-16 shrink-0 rounded-2xl bg-indigo-50 dark:bg-indigo-500/10 flex items-center justify-center text-indigo-600 dark:text-indigo-400 group-hover:scale-110 group-hover:-rotate-3 transition-transform duration-300">
+            <div className="w-16 h-16 shrink-0 rounded-2xl bg-indigo-50 dark:bg-indigo-500/10 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
               <BarChart3 size={32} />
             </div>
             <div className="text-left flex-1 min-w-0">
@@ -7380,8 +7410,7 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileHover={{ y: -2.5, scale: 1.015 }}
-            whileTap={{ scale: 0.965 }}
+            whileTap={{ scale: 0.98 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.08 }}
             onClick={() => {
               triggerHaptic("medium");
@@ -7391,7 +7420,7 @@ export function Admin() {
             }}
             className="w-full h-[112px] glass-card p-6 flex items-center gap-6 group hover:border-emerald-500/50 cursor-pointer"
           >
-            <div className="w-16 h-16 shrink-0 rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 flex items-center justify-center text-emerald-600 dark:text-emerald-400 group-hover:scale-110 group-hover:rotate-3 transition-transform duration-300">
+            <div className="w-16 h-16 shrink-0 rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 flex items-center justify-center text-emerald-600 dark:text-emerald-400">
               <TrendingUp size={32} />
             </div>
             <div className="text-left flex-1 min-w-0">
@@ -7407,8 +7436,7 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileHover={{ y: -2.5, scale: 1.015 }}
-            whileTap={{ scale: 0.965 }}
+            whileTap={{ scale: 0.98 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.11 }}
             onClick={() => {
               triggerHaptic("medium");
@@ -7416,7 +7444,7 @@ export function Admin() {
             }}
             className="w-full h-[112px] glass-card p-6 flex items-center gap-6 group hover:border-indigo-500/50 cursor-pointer"
           >
-            <div className="w-16 h-16 shrink-0 rounded-2xl bg-indigo-50 dark:bg-indigo-500/10 flex items-center justify-center text-indigo-600 dark:text-indigo-400 group-hover:scale-110 group-hover:-rotate-3 transition-transform duration-300">
+            <div className="w-16 h-16 shrink-0 rounded-2xl bg-indigo-50 dark:bg-indigo-500/10 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
               <Receipt size={32} />
             </div>
             <div className="text-left flex-1 min-w-0">
@@ -7432,8 +7460,7 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileHover={{ y: -2.5, scale: 1.015 }}
-            whileTap={{ scale: 0.965 }}
+            whileTap={{ scale: 0.98 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.14 }}
             onClick={() => {
               if (!isRealAdmin) {
@@ -7456,7 +7483,7 @@ export function Admin() {
             }}
             className="w-full h-[112px] glass-card p-6 flex items-center gap-6 group hover:border-indigo-500/50 cursor-pointer"
           >
-            <div className="w-16 h-16 shrink-0 rounded-2xl bg-indigo-50 dark:bg-indigo-500/10 flex items-center justify-center text-indigo-600 dark:text-indigo-400 group-hover:scale-110 group-hover:rotate-6 transition-transform duration-300">
+            <div className="w-16 h-16 shrink-0 rounded-2xl bg-indigo-50 dark:bg-indigo-500/10 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
               <KeyRound size={32} />
             </div>
             <div className="text-left flex-1 min-w-0">
@@ -7472,8 +7499,7 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileHover={{ y: -2.5, scale: 1.015 }}
-            whileTap={{ scale: 0.965 }}
+            whileTap={{ scale: 0.98 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.17 }}
             onClick={() => {
               triggerHaptic("medium");
@@ -7481,7 +7507,7 @@ export function Admin() {
             }}
             className="w-full h-[112px] glass-card p-6 flex items-center gap-6 group hover:border-indigo-500/50 cursor-pointer"
           >
-            <div className="w-16 h-16 shrink-0 rounded-2xl bg-rose-50 dark:bg-rose-500/10 flex items-center justify-center text-rose-600 dark:text-rose-400 group-hover:scale-110 group-hover:-rotate-3 transition-transform duration-300">
+            <div className="w-16 h-16 shrink-0 rounded-2xl bg-rose-50 dark:bg-rose-500/10 flex items-center justify-center text-rose-600 dark:text-rose-400">
               <IndianRupee size={32} />
             </div>
             <div className="text-left flex-1 min-w-0">
@@ -7497,8 +7523,7 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileHover={{ y: -2.5, scale: 1.015 }}
-            whileTap={{ scale: 0.965 }}
+            whileTap={{ scale: 0.98 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.2 }}
             onClick={() => {
               triggerHaptic("medium");
@@ -7510,7 +7535,7 @@ export function Admin() {
             }}
             className="w-full h-[112px] glass-card p-6 flex items-center gap-6 group hover:border-indigo-500/50 cursor-pointer"
           >
-            <div className="w-16 h-16 shrink-0 rounded-2xl bg-indigo-50 dark:bg-indigo-500/10 flex items-center justify-center text-indigo-600 dark:text-indigo-400 group-hover:scale-110 group-hover:rotate-3 transition-transform duration-300">
+            <div className="w-16 h-16 shrink-0 rounded-2xl bg-indigo-50 dark:bg-indigo-500/10 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
               <User size={32} />
             </div>
             <div className="text-left flex-1 min-w-0">
@@ -7526,8 +7551,7 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileHover={{ y: -2.5, scale: 1.015 }}
-            whileTap={{ scale: 0.965 }}
+            whileTap={{ scale: 0.98 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.23 }}
             onClick={() => {
               triggerHaptic("medium");
@@ -7538,7 +7562,7 @@ export function Admin() {
             }}
             className="w-full h-[112px] glass-card p-6 flex items-center gap-6 group hover:border-violet-500/50 cursor-pointer"
           >
-            <div className="w-16 h-16 shrink-0 rounded-2xl bg-violet-50 dark:bg-violet-500/10 flex items-center justify-center text-violet-600 dark:text-violet-400 group-hover:scale-110 group-hover:rotate-6 transition-transform duration-300">
+            <div className="w-16 h-16 shrink-0 rounded-2xl bg-violet-50 dark:bg-violet-500/10 flex items-center justify-center text-violet-600 dark:text-violet-400">
               <Bell size={32} />
             </div>
             <div className="text-left flex-1 min-w-0">
@@ -7554,8 +7578,7 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileHover={{ y: -2.5, scale: 1.015 }}
-            whileTap={{ scale: 0.965 }}
+            whileTap={{ scale: 0.98 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.26 }}
             onClick={() => {
               triggerHaptic("medium");
@@ -7565,7 +7588,7 @@ export function Admin() {
             }}
             className="w-full h-[112px] glass-card p-6 flex items-center gap-6 group hover:border-amber-500/50 relative cursor-pointer"
           >
-            <div className="w-16 h-16 shrink-0 rounded-2xl bg-amber-50 dark:bg-amber-500/10 flex items-center justify-center text-amber-600 dark:text-amber-400 group-hover:scale-110 group-hover:-rotate-3 transition-transform duration-300">
+            <div className="w-16 h-16 shrink-0 rounded-2xl bg-amber-50 dark:bg-amber-500/10 flex items-center justify-center text-amber-600 dark:text-amber-400">
               <AlertTriangle size={32} />
             </div>
             <div className="text-left flex-1 min-w-0">
@@ -7592,8 +7615,7 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileHover={{ y: -2.5, scale: 1.015 }}
-            whileTap={{ scale: 0.965 }}
+            whileTap={{ scale: 0.98 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.29 }}
             onClick={() => {
               triggerHaptic("medium");
@@ -7603,7 +7625,7 @@ export function Admin() {
             }}
             className="w-full h-[112px] glass-card p-6 flex items-center gap-6 group hover:border-indigo-500/50 cursor-pointer"
           >
-            <div className="w-16 h-16 shrink-0 rounded-2xl bg-indigo-50 dark:bg-indigo-500/10 flex items-center justify-center text-indigo-600 dark:text-indigo-400 group-hover:scale-110 group-hover:rotate-3 transition-transform duration-300">
+            <div className="w-16 h-16 shrink-0 rounded-2xl bg-indigo-50 dark:bg-indigo-500/10 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
               <Shield size={32} />
             </div>
             <div className="text-left flex-1 min-w-0">
@@ -7619,8 +7641,7 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileHover={{ y: -2.5, scale: 1.015 }}
-            whileTap={{ scale: 0.965 }}
+            whileTap={{ scale: 0.98 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.32 }}
             onClick={() => {
               triggerHaptic("medium");
@@ -7628,7 +7649,7 @@ export function Admin() {
             }}
             className="w-full h-[112px] glass-card p-6 flex items-center gap-6 group hover:border-emerald-500/50 cursor-pointer"
           >
-            <div className="w-16 h-16 shrink-0 rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 flex items-center justify-center text-emerald-600 dark:text-emerald-400 group-hover:scale-110 group-hover:-rotate-3 transition-transform duration-300">
+            <div className="w-16 h-16 shrink-0 rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 flex items-center justify-center text-emerald-600 dark:text-emerald-400">
               <Database size={32} />
             </div>
             <div className="text-left flex-1 min-w-0">
@@ -7644,8 +7665,7 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileHover={{ y: -2.5, scale: 1.015 }}
-            whileTap={{ scale: 0.965 }}
+            whileTap={{ scale: 0.98 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.35 }}
             onClick={() => {
               if (!isRealAdmin) {
@@ -7660,7 +7680,7 @@ export function Admin() {
             }}
             className="w-full h-[112px] glass-card p-6 flex items-center gap-6 group hover:border-indigo-500/50 cursor-pointer"
           >
-            <div className="w-16 h-16 shrink-0 rounded-2xl bg-amber-50 dark:bg-amber-500/10 flex items-center justify-center text-amber-600 dark:text-amber-400 group-hover:scale-110 group-hover:rotate-3 transition-transform duration-300">
+            <div className="w-16 h-16 shrink-0 rounded-2xl bg-amber-50 dark:bg-amber-500/10 flex items-center justify-center text-amber-600 dark:text-amber-400">
               <LogOut size={32} />
             </div>
             <div className="text-left flex-1 min-w-0">
@@ -7676,8 +7696,7 @@ export function Admin() {
           <motion.button
             initial={{ opacity: 0, y: 18, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            whileHover={{ y: -2.5, scale: 1.015 }}
-            whileTap={{ scale: 0.965 }}
+            whileTap={{ scale: 0.98 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.38 }}
             onClick={() => {
               if (!isRealAdmin) {
@@ -7691,9 +7710,9 @@ export function Admin() {
               setDeleteConfMode("products");
               setDangerConfirmText("");
             }}
-            className="w-full h-[112px] p-6 flex items-center gap-6 group border border-red-500/25 bg-red-500/[0.04] dark:bg-red-500/[0.06] hover:bg-red-500/[0.08] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] hover:border-red-500 transition-[background-color,border-color,box-shadow] duration-150 rounded-[1.5rem] shadow-sm shadow-red-500/5 hover:shadow-red-500/10 cursor-pointer transform-gpu"
+            className="w-full h-[112px] p-6 flex items-center gap-6 group border border-red-500/25 bg-red-500/[0.04] dark:bg-red-500/[0.06] hover:bg-red-500/[0.08] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] hover:border-red-500 transition-[background-color,border-color,box-shadow] duration-150 rounded-[1.5rem] shadow-sm shadow-red-500/5 hover:shadow-red-500/10 cursor-pointer"
           >
-            <div className="w-16 h-16 shrink-0 rounded-2xl bg-red-100 dark:bg-red-500/20 flex items-center justify-center text-red-600 dark:text-red-400 group-hover:scale-110 group-hover:rotate-3 transition-transform duration-300 shadow-inner">
+            <div className="w-16 h-16 shrink-0 rounded-2xl bg-red-100 dark:bg-red-500/20 flex items-center justify-center text-red-600 dark:text-red-400 shadow-inner">
               <Trash2 size={32} />
             </div>
             <div className="text-left flex-1 min-w-0">

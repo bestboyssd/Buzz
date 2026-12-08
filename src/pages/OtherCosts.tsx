@@ -415,7 +415,6 @@ export function OtherCosts() {
             <motion.div
                 initial={{ opacity: 0, y: 12, scale: 0.98 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
-                whileHover={{ y: -2 }}
                 transition={{ type: 'spring', stiffness: 460, damping: 32, mass: 0.7 }}
                 className="glass-card p-6 mb-6 flex justify-between items-center bg-gradient-to-tr from-rose-500/20 via-rose-500/5 to-transparent border-rose-500/10"
             >
@@ -432,13 +431,9 @@ export function OtherCosts() {
                     </motion.p>
                     <p className="text-[10px] text-slate-500 dark:text-slate-400 font-medium mt-1">This amount will be auto-deducted from Analytics revenue</p>
                 </div>
-                <motion.div
-                    whileHover={{ scale: 1.08, rotate: -6 }}
-                    transition={{ type: 'spring', stiffness: 480, damping: 24 }}
-                    className="p-3 bg-rose-50 dark:bg-rose-500/15 rounded-2xl flex items-center justify-center text-rose-500"
-                >
+                <div className="p-3 bg-rose-50 dark:bg-rose-500/15 rounded-2xl flex items-center justify-center text-rose-500">
                     <TrendingDown size={28} />
-                </motion.div>
+                </div>
             </motion.div>
 
             {/* Slide Down Form overlay */}
@@ -721,7 +716,6 @@ export function OtherCosts() {
                                 initial={perfMode ? false : { opacity: 0, y: 12, scale: 0.97 }}
                                 animate={{ opacity: 1, y: 0, scale: 1 }}
                                 exit={perfMode ? undefined : { opacity: 0, scale: 0.94, y: -6, transition: { duration: 0.16 } }}
-                                whileHover={perfMode ? undefined : { y: -1.5 }}
                                 whileTap={perfMode ? undefined : { scale: 0.985 }}
                                 transition={
                                     perfMode
@@ -735,7 +729,7 @@ export function OtherCosts() {
                                           }
                                 }
                                 key={item.id || `cost_${idx}`}
-                                className="glass-card p-4 relative overflow-hidden group hover:border-slate-300 dark:hover:border-slate-800 transform-gpu"
+                                className="glass-card p-4 relative overflow-hidden group hover:border-slate-300 dark:hover:border-slate-800"
                             >
                                 {/* Top Row: Icon + Title/Meta + Amount (+ Delete for standard costs) */}
                                 <div className="flex items-center justify-between gap-3">
