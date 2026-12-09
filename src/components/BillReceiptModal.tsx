@@ -1173,45 +1173,6 @@ export function BillReceiptModal({
 
                 <div>
                   <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
-                    Paid Now (₹) — Optional Partial Payment
-                  </label>
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div className="relative">
-                      <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-xs font-mono font-extrabold text-emerald-600 dark:text-emerald-400">
-                        ₹
-                      </span>
-                      <input
-                        type="number"
-                        inputMode="decimal"
-                        min="0"
-                        step="any"
-                        value={udharPaidInput}
-                        onChange={(e) => {
-                          setUdharPaidInput(e.target.value);
-                          if (udhaarError) setUdhaarError('');
-                        }}
-                        placeholder="0 (Full Udhar)"
-                        className="w-full pl-8 pr-3 py-2.5 rounded-xl bg-emerald-500/[0.06] dark:bg-emerald-500/[0.08] border border-emerald-500/25 text-xs font-mono font-bold text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
-                      />
-                    </div>
-                    <div className="px-3 py-2 rounded-xl bg-amber-500/[0.08] border border-amber-500/25 flex flex-col justify-center">
-                      <span className="text-[9.5px] font-extrabold uppercase tracking-wider text-amber-700/80 dark:text-amber-300/80">
-                        Remaining On Udhar
-                      </span>
-                      <span className="text-xs font-mono font-extrabold text-amber-600 dark:text-amber-400 tabular-nums">
-                        ₹{formatPrice(
-                          Math.max(
-                            0,
-                            (Number(liveBill.total) || 0) - (Number(udharPaidInput) || 0)
-                          )
-                        )}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
                     Udhar Note (Optional)
                   </label>
                   <div className="relative">
@@ -1226,6 +1187,50 @@ export function BillReceiptModal({
                       placeholder="e.g. Will pay on Friday evening"
                       className="w-full pl-9 pr-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-500/40"
                     />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                    Paid Now (₹) — Optional Partial Payment
+                  </label>
+                  <div className="grid grid-cols-2 gap-2.5 items-stretch">
+                    <label className="flex flex-col justify-between px-3 py-2.5 rounded-xl bg-emerald-500/[0.06] dark:bg-emerald-500/[0.08] border border-emerald-500/25 focus-within:border-emerald-500 focus-within:ring-2 focus-within:ring-emerald-500/30 transition-[border-color,box-shadow] cursor-text">
+                      <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 leading-tight mb-1">
+                        Paid Now
+                      </span>
+                      <div className="flex items-baseline gap-1">
+                        <span className="text-xs font-mono font-extrabold text-emerald-600 dark:text-emerald-400 select-none">
+                          ₹
+                        </span>
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          min="0"
+                          step="any"
+                          value={udharPaidInput}
+                          onChange={(e) => {
+                            setUdharPaidInput(e.target.value);
+                            if (udhaarError) setUdhaarError('');
+                          }}
+                          placeholder="0 (Full Udhar)"
+                          className="w-full min-w-0 bg-transparent text-xs font-mono tabular-nums font-extrabold text-slate-900 dark:text-white placeholder:text-slate-400/80 dark:placeholder:text-slate-500 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                        />
+                      </div>
+                    </label>
+                    <div className="flex flex-col justify-between px-3 py-2.5 rounded-xl bg-amber-500/[0.08] dark:bg-amber-500/[0.1] border border-amber-500/25">
+                      <span className="text-[10px] font-bold text-amber-700 dark:text-amber-400 leading-tight mb-1">
+                        Remaining On Udhar
+                      </span>
+                      <span className="text-xs font-mono font-extrabold text-amber-600 dark:text-amber-400 tabular-nums">
+                        ₹{formatPrice(
+                          Math.max(
+                            0,
+                            (Number(liveBill.total) || 0) - (Number(udharPaidInput) || 0)
+                          )
+                        )}
+                      </span>
+                    </div>
                   </div>
                 </div>
               </div>

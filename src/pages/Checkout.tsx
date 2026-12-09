@@ -1248,98 +1248,6 @@ export function Checkout() {
                   </motion.button>
                 </div>
 
-                {udharModalMode === 'partial' && (
-                  <div className="mb-4 rounded-2xl bg-slate-50/90 dark:bg-[#10131c] border border-slate-200/80 dark:border-white/[0.08] overflow-hidden">
-                    {/* Top Ledger Header: Bill Total + Live Split Bar */}
-                    <div className="px-4 pt-3.5 pb-3 border-b border-slate-200/70 dark:border-white/[0.06] space-y-2.5">
-                      <div className="flex items-baseline justify-between gap-2">
-                        <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                          Bill Total
-                        </span>
-                        <span className="text-lg font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
-                          ₹{formatPrice(totalAmount)}
-                        </span>
-                      </div>
-
-                      <div className="space-y-1.5">
-                        <div className="h-2 w-full rounded-full bg-slate-200/90 dark:bg-slate-800/90 overflow-hidden flex p-0.5 gap-0.5">
-                          <motion.div
-                            initial={false}
-                            animate={{
-                              width: `${
-                                totalAmount > 0
-                                  ? Math.min(100, Math.max(0, Math.round((parsedPartialPaid / totalAmount) * 100)))
-                                  : 0
-                              }%`,
-                            }}
-                            transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                            className="h-full rounded-full bg-emerald-500 dark:bg-emerald-400"
-                          />
-                          <div className="flex-1 h-full rounded-full bg-amber-500/85 dark:bg-amber-400/90" />
-                        </div>
-                        <div className="flex items-center justify-between text-[11px] font-mono tabular-nums">
-                          <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
-                            Paid ₹{formatPrice(parsedPartialPaid)} (
-                            {totalAmount > 0 ? Math.round((parsedPartialPaid / totalAmount) * 100) : 0}%)
-                          </span>
-                          <span className="text-amber-600 dark:text-amber-400 font-semibold">
-                            Udhar ₹{formatPrice(parsedPartialUdhar)} (
-                            {totalAmount > 0 ? Math.round((parsedPartialUdhar / totalAmount) * 100) : 100}%)
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Interactive Dual Split Input Cards (Single Source of Truth — No Duplicate Readouts) */}
-                    <div className="p-3.5 grid grid-cols-2 gap-3">
-                      <label className="group flex flex-col justify-between p-3 rounded-xl bg-white dark:bg-[#171b26] border border-emerald-500/30 dark:border-emerald-500/25 focus-within:border-emerald-500 focus-within:ring-2 focus-within:ring-emerald-500/25 transition-[border-color,box-shadow] cursor-text">
-                        <div className="flex items-center justify-between gap-1.5 mb-1.5">
-                          <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
-                            Paid Now
-                          </span>
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400 shrink-0" />
-                        </div>
-                        <div className="flex items-baseline gap-1">
-                          <span className="text-sm font-mono font-extrabold text-emerald-600 dark:text-emerald-400 select-none">
-                            ₹
-                          </span>
-                          <input
-                            ref={partialPaidInputRef}
-                            type="text"
-                            inputMode="decimal"
-                            value={partialPaidInput}
-                            onChange={(e) => handlePartialPaidChange(e.target.value)}
-                            placeholder="0"
-                            className="w-full min-w-0 bg-transparent text-base font-mono tabular-nums font-extrabold text-slate-900 dark:text-white placeholder:text-slate-400/70 dark:placeholder:text-slate-600 focus:outline-none"
-                          />
-                        </div>
-                      </label>
-
-                      <label className="group flex flex-col justify-between p-3 rounded-xl bg-white dark:bg-[#171b26] border border-amber-500/30 dark:border-amber-500/25 focus-within:border-amber-500 focus-within:ring-2 focus-within:ring-amber-500/25 transition-[border-color,box-shadow] cursor-text">
-                        <div className="flex items-center justify-between gap-1.5 mb-1.5">
-                          <span className="text-[11px] font-bold text-amber-700 dark:text-amber-400">
-                            On Udhar
-                          </span>
-                          <span className="w-1.5 h-1.5 rounded-full bg-amber-500 dark:bg-amber-400 shrink-0" />
-                        </div>
-                        <div className="flex items-baseline gap-1">
-                          <span className="text-sm font-mono font-extrabold text-amber-600 dark:text-amber-400 select-none">
-                            ₹
-                          </span>
-                          <input
-                            type="text"
-                            inputMode="decimal"
-                            value={partialUdharInput}
-                            onChange={(e) => handlePartialUdharChange(e.target.value)}
-                            placeholder="0"
-                            className="w-full min-w-0 bg-transparent text-base font-mono tabular-nums font-extrabold text-slate-900 dark:text-white placeholder:text-slate-400/70 dark:placeholder:text-slate-600 focus:outline-none"
-                          />
-                        </div>
-                      </label>
-                    </div>
-                  </div>
-                )}
-
                 <div className="space-y-3">
                   <div>
                     <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
@@ -1412,6 +1320,103 @@ export function Checkout() {
                       />
                     </div>
                   </div>
+
+                  {udharModalMode === 'partial' && (
+                    <div className="pt-0.5">
+                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1.5">
+                        Partial Payment Split
+                      </label>
+                      <div className="rounded-2xl bg-slate-50/90 dark:bg-[#10131c] border border-slate-200/80 dark:border-white/[0.08] overflow-hidden">
+                        {/* Top Ledger Header: Bill Total + Live Split Bar */}
+                        <div className="px-3.5 pt-3 pb-2.5 border-b border-slate-200/70 dark:border-white/[0.06] space-y-2">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                              Bill Total
+                            </span>
+                            <span className="text-base font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
+                              ₹{formatPrice(totalAmount)}
+                            </span>
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <div className="h-2 w-full rounded-full bg-slate-200/90 dark:bg-slate-800/90 overflow-hidden flex p-0.5 gap-0.5">
+                              <motion.div
+                                initial={false}
+                                animate={{
+                                  width: `${
+                                    totalAmount > 0
+                                      ? Math.min(100, Math.max(0, Math.round((parsedPartialPaid / totalAmount) * 100)))
+                                      : 0
+                                  }%`,
+                                }}
+                                transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                                className="h-full rounded-full bg-emerald-500 dark:bg-emerald-400"
+                              />
+                              <div className="flex-1 h-full rounded-full bg-amber-500/85 dark:bg-amber-400/90" />
+                            </div>
+                            <div className="flex items-center justify-between text-[11px] font-mono tabular-nums">
+                              <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                                Paid ₹{formatPrice(parsedPartialPaid)} (
+                                {totalAmount > 0 ? Math.round((parsedPartialPaid / totalAmount) * 100) : 0}%)
+                              </span>
+                              <span className="text-amber-600 dark:text-amber-400 font-semibold">
+                                Udhar ₹{formatPrice(parsedPartialUdhar)} (
+                                {totalAmount > 0 ? Math.round((parsedPartialUdhar / totalAmount) * 100) : 100}%)
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Interactive Dual Split Input Cards — Symmetrical Equal Height & Padding */}
+                        <div className="p-3 grid grid-cols-2 gap-2.5 items-stretch">
+                          <label className="group flex flex-col justify-between px-3 py-2.5 rounded-xl bg-white dark:bg-[#171b26] border border-emerald-500/30 dark:border-emerald-500/25 focus-within:border-emerald-500 focus-within:ring-2 focus-within:ring-emerald-500/25 transition-[border-color,box-shadow] cursor-text">
+                            <div className="flex items-center justify-between gap-1.5 mb-1">
+                              <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 leading-tight">
+                                Paid Now
+                              </span>
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400 shrink-0" />
+                            </div>
+                            <div className="flex items-baseline gap-1">
+                              <span className="text-sm font-mono font-extrabold text-emerald-600 dark:text-emerald-400 select-none">
+                                ₹
+                              </span>
+                              <input
+                                ref={partialPaidInputRef}
+                                type="text"
+                                inputMode="decimal"
+                                value={partialPaidInput}
+                                onChange={(e) => handlePartialPaidChange(e.target.value)}
+                                placeholder="0"
+                                className="w-full min-w-0 bg-transparent text-base font-mono tabular-nums font-extrabold text-slate-900 dark:text-white placeholder:text-slate-400/70 dark:placeholder:text-slate-600 focus:outline-none"
+                              />
+                            </div>
+                          </label>
+
+                          <label className="group flex flex-col justify-between px-3 py-2.5 rounded-xl bg-white dark:bg-[#171b26] border border-amber-500/30 dark:border-amber-500/25 focus-within:border-amber-500 focus-within:ring-2 focus-within:ring-amber-500/25 transition-[border-color,box-shadow] cursor-text">
+                            <div className="flex items-center justify-between gap-1.5 mb-1">
+                              <span className="text-[11px] font-bold text-amber-700 dark:text-amber-400 leading-tight">
+                                On Udhar
+                              </span>
+                              <span className="w-1.5 h-1.5 rounded-full bg-amber-500 dark:bg-amber-400 shrink-0" />
+                            </div>
+                            <div className="flex items-baseline gap-1">
+                              <span className="text-sm font-mono font-extrabold text-amber-600 dark:text-amber-400 select-none">
+                                ₹
+                              </span>
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                value={partialUdharInput}
+                                onChange={(e) => handlePartialUdharChange(e.target.value)}
+                                placeholder="0"
+                                className="w-full min-w-0 bg-transparent text-base font-mono tabular-nums font-extrabold text-slate-900 dark:text-white placeholder:text-slate-400/70 dark:placeholder:text-slate-600 focus:outline-none"
+                              />
+                            </div>
+                          </label>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2.5 mt-5">
