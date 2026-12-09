@@ -175,8 +175,10 @@ export function BillReceiptModal({
     );
     setCustomerPhone(selectedBill.customerPhone || '');
     setUdhaarNote(selectedBill.udhaarNote || '');
+    const billTot = Math.max(0, Number(selectedBill.total) || 0);
     const paid = Number(selectedBill.udharPaidAmount) || 0;
-    setUdharPaidInput(paid > 0 ? String(paid) : '');
+    const safePaid = paid > 0 && paid < billTot ? paid : 0;
+    setUdharPaidInput(safePaid > 0 ? String(safePaid) : '');
     setUdhaarError('');
   }, [selectedBill]);
 

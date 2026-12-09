@@ -550,6 +550,7 @@ const removeDeletedBillFromLocalCachesAndZReport = (billId: string, explicitCost
     let discoveredLinkedCostId = explicitCostId;
     let deletedBillDate = 0;
     let deletedBillTotal = 0;
+    let deletedBillUdharAmount = 0;
     let deletedWasUdhar = false;
 
     try {
@@ -565,6 +566,12 @@ const removeDeletedBillFromLocalCachesAndZReport = (billId: string, explicitCost
                     deletedBillDate = Number(match.date) || 0;
                     deletedBillTotal = Number(match.total) || 0;
                     deletedWasUdhar = Boolean(match.isUdhar || match.status === 'on_udhar');
+                    const split = resolveUdharPaymentSplit(
+                        deletedBillTotal,
+                        match.udharPaidAmount,
+                        match.udharAmount
+                    );
+                    deletedBillUdharAmount = deletedWasUdhar ? split.udharAmount : 0;
                 }
                 const remaining = parsed.filter((b: any) => b && b.id !== billId);
                 localStorage.setItem('local_bills_fallback', JSON.stringify(remaining));
@@ -588,10 +595,12 @@ const removeDeletedBillFromLocalCachesAndZReport = (billId: string, explicitCost
                             if (entryDate === iso && Number(entry?.udharBillsCount) > 0) {
                                 changed = true;
                                 const nextCount = Math.max(0, (Number(entry.udharBillsCount) || 0) - 1);
+                                const subtractAmt =
+                                    deletedBillUdharAmount > 0 ? deletedBillUdharAmount : deletedBillTotal;
                                 const nextTotal =
                                     nextCount === 0
                                         ? 0
-                                        : Math.max(0, (Number(entry.udharBillsTotal) || 0) - deletedBillTotal);
+                                        : Math.max(0, (Number(entry.udharBillsTotal) || 0) - subtractAmt);
                                 return {
                                     ...entry,
                                     udharBillsCount: nextCount,
@@ -1121,6 +1130,14 @@ export const updateBill = async (
     let preservedUserName = existingPending?.userName || '';
     let preservedUserEmail = existingPending?.userEmail || '';
     let preservedIsUdhar = Boolean(existingPending?.isUdhar);
+    let preservedUdharPaidAmount: number | undefined =
+        existingPending?.udharPaidAmount !== undefined && !isNaN(Number(existingPending.udharPaidAmount))
+            ? Number(existingPending.udharPaidAmount)
+            : undefined;
+    let preservedUdharAmount: number | undefined =
+        existingPending?.udharAmount !== undefined && !isNaN(Number(existingPending.udharAmount))
+            ? Number(existingPending.udharAmount)
+            : undefined;
     let preservedCustomerName = existingPending?.customerName || '';
     let preservedCustomerPhone = existingPending?.customerPhone || '';
     let preservedUdhaarNote = existingPending?.udhaarNote || '';
@@ -1140,6 +1157,12 @@ export const updateBill = async (
                 if (existingData?.userName) preservedUserName = String(existingData.userName);
                 if (existingData?.userEmail) preservedUserEmail = String(existingData.userEmail);
                 if (existingData?.isUdhar !== undefined) preservedIsUdhar = Boolean(existingData.isUdhar);
+                if (existingData?.udharPaidAmount !== undefined && !isNaN(Number(existingData.udharPaidAmount))) {
+                    preservedUdharPaidAmount = Number(existingData.udharPaidAmount);
+                }
+                if (existingData?.udharAmount !== undefined && !isNaN(Number(existingData.udharAmount))) {
+                    preservedUdharAmount = Number(existingData.udharAmount);
+                }
                 if (existingData?.customerName) preservedCustomerName = String(existingData.customerName);
                 if (existingData?.customerPhone) preservedCustomerPhone = String(existingData.customerPhone);
                 if (existingData?.udhaarNote) preservedUdhaarNote = String(existingData.udhaarNote);
@@ -1162,6 +1185,20 @@ export const updateBill = async (
                             if (!preservedUserName && match.userName) preservedUserName = String(match.userName);
                             if (!preservedUserEmail && match.userEmail) preservedUserEmail = String(match.userEmail);
                             if (match.isUdhar !== undefined) preservedIsUdhar = Boolean(match.isUdhar);
+                            if (
+                                preservedUdharPaidAmount === undefined &&
+                                match.udharPaidAmount !== undefined &&
+                                !isNaN(Number(match.udharPaidAmount))
+                            ) {
+                                preservedUdharPaidAmount = Number(match.udharPaidAmount);
+                            }
+                            if (
+                                preservedUdharAmount === undefined &&
+                                match.udharAmount !== undefined &&
+                                !isNaN(Number(match.udharAmount))
+                            ) {
+                                preservedUdharAmount = Number(match.udharAmount);
+                            }
                             if (!preservedCustomerName && match.customerName) preservedCustomerName = String(match.customerName);
                             if (!preservedCustomerPhone && match.customerPhone) preservedCustomerPhone = String(match.customerPhone);
                             if (!preservedUdhaarNote && match.udhaarNote) preservedUdhaarNote = String(match.udhaarNote);
@@ -1184,8 +1221,8 @@ export const updateBill = async (
     const editSplit = rawIsHold
         ? resolveUdharPaymentSplit(
               clampedTotal,
-              holdOptions !== undefined ? holdOptions.paidAmount : existingPending?.udharPaidAmount,
-              holdOptions !== undefined ? holdOptions.udharAmount : undefined
+              holdOptions !== undefined ? holdOptions.paidAmount : preservedUdharPaidAmount,
+              holdOptions !== undefined ? holdOptions.udharAmount : preservedUdharAmount
           )
         : { billTotal: clampedTotal, paidAmount: clampedTotal, udharAmount: 0, isPartialUdhar: false };
     const isHold = rawIsHold && editSplit.udharAmount > 0;
@@ -1197,17 +1234,21 @@ export const updateBill = async (
         holdOptions !== undefined ? (holdOptions.udhaarNote || '').trim() : preservedUdhaarNote;
 
     let linkedCostId: string | undefined =
-        holdOptions === undefined && preservedLinkedOtherCostId ? preservedLinkedOtherCostId : undefined;
+        holdOptions === undefined && isHold && preservedLinkedOtherCostId
+            ? preservedLinkedOtherCostId
+            : undefined;
     if (holdOptions !== undefined) {
         if (isHold && holdOptions.linkToOtherCosts) {
             linkedCostId = await syncUdhaarOtherCost(
                 billId,
                 clampedTotal,
                 { ...holdOptions, paidAmount: editSplit.paidAmount, udharAmount: editSplit.udharAmount },
-                ownerId
+                ownerId,
+                preservedLinkedOtherCostId || undefined
             );
         } else {
-            await removeUdhaarOtherCost(billId);
+            await removeUdhaarOtherCost(billId, preservedLinkedOtherCostId || undefined);
+            linkedCostId = undefined;
         }
     } else if (isHold && linkedCostId) {
         await syncUdhaarOtherCost(
@@ -1226,6 +1267,9 @@ export const updateBill = async (
             ownerId,
             linkedCostId
         );
+    } else if (!isHold && preservedLinkedOtherCostId) {
+        await removeUdhaarOtherCost(billId, preservedLinkedOtherCostId);
+        linkedCostId = undefined;
     }
 
     const resolvedCostCategory =
@@ -1281,11 +1325,11 @@ export const updateBill = async (
                     ...(preservedUserId ? { userId: preservedUserId } : {}),
                     ...(preservedUserName ? { userName: preservedUserName } : {}),
                     ...(preservedUserEmail ? { userEmail: preservedUserEmail } : {}),
-                    ...(holdOptions !== undefined
+                    ...(holdOptions !== undefined || (!isHold && preservedLinkedOtherCostId)
                         ? {
-                              customerName: custName,
-                              customerPhone: custPhone,
-                              udhaarNote,
+                              customerName: isHold ? custName : '',
+                              customerPhone: isHold ? custPhone : '',
+                              udhaarNote: isHold ? udhaarNote : '',
                               linkedOtherCostId: linkedCostId || '',
                               costCategory: resolvedCostCategory || '',
                           }

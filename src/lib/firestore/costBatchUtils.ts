@@ -693,6 +693,14 @@ export interface SyncConflictRecord {
     userId: string;
     userName: string;
     userEmail: string;
+    isUdhar?: boolean;
+    udharPaidAmount?: number;
+    udharAmount?: number;
+    customerName?: string;
+    customerPhone?: string;
+    udhaarNote?: string;
+    linkedOtherCostId?: string;
+    costCategory?: 'borrow' | 'due';
     reason: string;
     status: 'unresolved' | 'resolved_voided' | 'resolved_forced' | 'resolved_force_approved' | 'resolved_retried';
     resolvedAt?: number;

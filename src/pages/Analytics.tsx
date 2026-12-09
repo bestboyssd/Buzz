@@ -52,6 +52,7 @@ import {
 import { triggerIsolatedZReportPrint } from '../components/analytics/zReportPrintEngine';
 import {
   getDefaultZReportPreset,
+  resolve30DayChartAnchorDate,
   shouldTriggerSheetUpwardDragShake,
   SHEET_HANDLE_SHAKE_KEYFRAMES,
 } from '../lib/adminAccountUtils';
@@ -120,19 +121,40 @@ export function Analytics() {
   const otherCostsAmount = useMemo(() => {
     const today = getAppBusinessDate();
     today.setHours(0, 0, 0, 0);
+    const chartEndDay = resolve30DayChartAnchorDate(bills, today);
     const windowStart =
       activeTab === '30days'
-        ? new Date(today.getFullYear(), today.getMonth(), today.getDate() - 29).getTime()
+        ? new Date(
+            chartEndDay.getFullYear(),
+            chartEndDay.getMonth(),
+            chartEndDay.getDate() - 29,
+            0,
+            0,
+            0,
+            0
+          ).getTime()
         : new Date(today.getFullYear(), today.getMonth() - 11, 1).getTime();
+    const windowEnd =
+      activeTab === '30days'
+        ? new Date(
+            chartEndDay.getFullYear(),
+            chartEndDay.getMonth(),
+            chartEndDay.getDate(),
+            23,
+            59,
+            59,
+            999
+          ).getTime()
+        : Infinity;
     return otherCostsList.reduce((acc, c) => {
       if (!c) return acc;
       if (c.linkedBillId || String(c.id || '').startsWith('udhaar_bill_')) return acc;
       const ts = new Date(c.date).getTime();
-      if (!Number.isNaN(ts) && ts < windowStart) return acc;
+      if (!Number.isNaN(ts) && (ts < windowStart || ts > windowEnd)) return acc;
       const amt = Number(c.amount);
       return acc + (Number.isFinite(amt) && amt > 0 ? amt : 0);
     }, 0);
-  }, [otherCostsList, activeTab]);
+  }, [otherCostsList, activeTab, bills]);
   const [copiedShoppingList, setCopiedShoppingList] = useState(false);
   const [copiedAiAdvice, setCopiedAiAdvice] = useState(false);
 
@@ -394,12 +416,12 @@ export function Analytics() {
 
     if (activeTab === '30days') {
       const data: ChartPoint[] = [];
-      // Until 12:00 AM midnight, count as today across the app
-      const today = getAppBusinessDate();
-      today.setHours(0, 0, 0, 0);
+      // Match Z-Report default date rule: show up to today if at least 1 bill exists today,
+      // otherwise show the 30-day window ending at yesterday.
+      const anchorDay = resolve30DayChartAnchorDate(bills, getAppBusinessDate());
 
       for (let i = 29; i >= 0; i--) {
-        const d = new Date(today);
+        const d = new Date(anchorDay);
         d.setDate(d.getDate() - i);
         data.push({
           name: d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }),
@@ -952,11 +974,18 @@ export function Analytics() {
 
     bills.forEach((bill) => {
       const st = String(bill.status || '');
-      if (st === 'on_hold' || st === 'on_udhar' || st === 'cancelled' || bill.isUdhar) {
+      if (st === 'cancelled') return;
+      if (st === 'on_hold' && !bill.isUdhar) return;
+      const udharBreak = getBillUdharBreakdown(bill);
+      if (udharBreak.isUdhar && !udharBreak.isPartialUdhar) {
         return;
       }
+      const rawBillTotal = Number(bill.total) || 0;
+      const billTotal = udharBreak.isPartialUdhar ? udharBreak.paidAmount : rawBillTotal;
+      const paidRatio =
+        udharBreak.isPartialUdhar && rawBillTotal > 0 ? udharBreak.paidAmount / rawBillTotal : 1;
+      if (billTotal <= 0 || paidRatio <= 0) return;
       const ts = new Date(bill.date).getTime();
-      const billTotal = Number(bill.total) || 0;
       const d = new Date(bill.date);
       if (!isNaN(d.getTime())) {
         const dow = d.getDay();
@@ -994,8 +1023,9 @@ export function Analytics() {
         const price = Number(item.price) || 0;
         const unitCost = resolveItemUnitCost(item, ts);
         const hasBuyPrice = unitCost > 0;
-        const itemProfit = hasBuyPrice ? qty * (price - unitCost) : 0;
-        const itemCogs = hasBuyPrice ? qty * unitCost : 0;
+        const itemProfit = hasBuyPrice ? qty * (price - unitCost) * paidRatio : 0;
+        const itemCogs = hasBuyPrice ? qty * unitCost * paidRatio : 0;
+        const itemRev = qty * price * paidRatio;
 
         if (ts >= sevenDaysAgo) {
           sold7dById[key] = (sold7dById[key] || 0) + qty;
@@ -1003,12 +1033,12 @@ export function Analytics() {
         }
         if (ts >= thirtyDaysAgo) {
           sold30dById[key] = (sold30dById[key] || 0) + qty;
-          rev30dById[key] = (rev30dById[key] || 0) + qty * price;
+          rev30dById[key] = (rev30dById[key] || 0) + itemRev;
           cogs30dById[key] = (cogs30dById[key] || 0) + itemCogs;
           profit30dById[key] = (profit30dById[key] || 0) + itemProfit;
           if (nameKey && nameKey !== key) {
             sold30dById[nameKey] = (sold30dById[nameKey] || 0) + qty;
-            rev30dById[nameKey] = (rev30dById[nameKey] || 0) + qty * price;
+            rev30dById[nameKey] = (rev30dById[nameKey] || 0) + itemRev;
             cogs30dById[nameKey] = (cogs30dById[nameKey] || 0) + itemCogs;
             profit30dById[nameKey] = (profit30dById[nameKey] || 0) + itemProfit;
           }
@@ -1633,8 +1663,22 @@ export function Analytics() {
                     dataKey="name"
                     axisLine={false}
                     tickLine={false}
-                    tick={{ fontSize: 10, fill: '#64748b' }}
-                    minTickGap={22}
+                    ticks={[1, 6, 11, 17, 22, 29].map((idx) => chartData[idx]?.name).filter((v): v is string => Boolean(v))}
+                    interval={0}
+                    tick={({ x, y, payload }: any) => {
+                      const isLast = payload?.value === chartData[chartData.length - 1]?.name;
+                      return (
+                        <text
+                          x={isLast ? Number(x) - 2 : x}
+                          y={Number(y) + 12}
+                          fill="#64748b"
+                          fontSize={10}
+                          textAnchor={isLast ? 'end' : 'middle'}
+                        >
+                          {payload?.value}
+                        </text>
+                      );
+                    }}
                   />
                   <Tooltip
                     contentStyle={{

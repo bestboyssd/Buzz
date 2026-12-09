@@ -4,7 +4,7 @@ import { db } from "./firebase";
 import { doc, setDoc, getDoc, getDocFromServer, onSnapshot, deleteDoc } from "firebase/firestore";
 import { MAX_PRODUCT_STOCK, MAX_BILL_AMOUNT } from "./utils";
 
-export const BUZZ_APP_VERSION = String(pkg?.version || "1.4.3").replace(/^v/i, "");
+export const BUZZ_APP_VERSION = String(pkg?.version || "1.4.4").replace(/^v/i, "");
 export const BUZZ_CREATOR_INFO = "Susuman Das (dassusuman2009@gmail.com)";
 import {
   extractAndStripAiActions,
@@ -574,8 +574,16 @@ export function normalizeClientExpenseCategory(
   raw?: string
 ): "expense" | "borrow" | "due" | "other" {
   const c = String(raw || "").toLowerCase().trim();
-  if (c.includes("borrow") || c.includes("debt") || c.includes("loan")) return "borrow";
-  if (c.includes("due") || c.includes("pending") || c.includes("credit") || c.includes("udhar"))
+  if (
+    c.includes("udhar") ||
+    c.includes("udhaar") ||
+    c.includes("borrow") ||
+    c.includes("debt") ||
+    c.includes("loan")
+  ) {
+    return "borrow";
+  }
+  if (c.includes("due") || c.includes("pending") || c.includes("credit"))
     return "due";
   if (c.includes("other")) return "other";
   return "expense";
@@ -2899,14 +2907,14 @@ export function generateClientStoreResponse(
     const category = normalizeClientExpenseCategory(prompt);
     const catLabels: Record<string, string> = {
       expense: "Expense",
-      borrow: "Borrowed / Debt",
+      borrow: "Udhar",
       due: "Dynamic Due",
       other: "Other Cost",
     };
 
     let cleanedTitle = prompt
       .replace(
-        /\b(category|type|under|as)\s*[:=-]?\s*(expense|borrow|borrowed|debt|due|dynamic due|other cost|other)\b/gi,
+        /\b(category|type|under|as)\s*[:=-]?\s*(expense|udhar|udhaar|borrow|borrowed|debt|due|dynamic due|other cost|other)\b/gi,
         ""
       )
       .replace(/\b(title|description|for|name|is|it is)\s*[:=-]?\s*/gi, "")
@@ -2916,7 +2924,7 @@ export function generateClientStoreResponse(
       .replace(/^[,.\-\s]+|[,.\-\s]+$/g, "")
       .trim();
 
-    if (/^(expense|borrow|borrowed|debt|due|other)$/i.test(cleanedTitle)) {
+    if (/^(expense|udhar|udhaar|borrow|borrowed|debt|due|other)$/i.test(cleanedTitle)) {
       cleanedTitle = "";
     }
 
@@ -3218,7 +3226,7 @@ export function generateClientStoreResponse(
   // 5. Delete Expense / Other Cost
   if (
     hasDeleteVerb &&
-    (p.includes("expense") || p.includes("other cost") || p.includes("borrow") || p.includes("due"))
+    (p.includes("expense") || p.includes("other cost") || p.includes("borrow") || p.includes("udhar") || p.includes("due"))
   ) {
     if (otherCosts.length === 0) {
       return {
@@ -3247,7 +3255,7 @@ export function generateClientStoreResponse(
   // 6. Add / Record Expense or Other Cost Request
   const isAddExpenseIntent =
     /\b(add|record|log|insert|create|new)\b/i.test(p) &&
-    /\b(expense|other\s+cost|cost|borrow|due)\b/i.test(p);
+    /\b(expense|other\s+cost|cost|borrow|udhar|udhaar|due)\b/i.test(p);
 
   if (isAddExpenseIntent) {
     const amountMatch =
@@ -3271,7 +3279,7 @@ export function generateClientStoreResponse(
       return {
         reply: `I have noted your request to add an **Other Cost / Expense**${notedAmount}. To prepare the confirmation card, please share:\n\n1. **Title / Description:** What is this cost for? *(e.g., "Electricity bill", "Tea & snacks", "Transport")*\n${
           amount <= 0 ? `2. **Amount (₹):** How much was spent?\n3. ` : `2. `
-        }**Category:** Which category should I use? *(**Expense**, **Borrowed / Debt**, **Dynamic Due**, or **Other Cost**)*\n\nReply with the details and I will generate the confirmation card for you.`,
+        }**Category:** Which category should I use? *(**Expense**, **Udhar**, **Dynamic Due**, or **Other Cost**)*\n\nReply with the details and I will generate the confirmation card for you.`,
         action: null,
         thought: generateDynamicThought(prompt, "", storeContext),
         thoughtDuration: 1,
@@ -3280,8 +3288,9 @@ export function generateClientStoreResponse(
 
     const category = normalizeClientExpenseCategory(p);
     const formattedTitle = title.charAt(0).toUpperCase() + title.slice(1);
+    const displayCatLabel = category === "borrow" ? "UDHAR" : category.toUpperCase();
     return {
-      reply: `Prepared store expense entry:\n\n• **Title:** ${formattedTitle}\n• **Amount:** ₹${amount}\n• **Category:** ${category.toUpperCase()}\n\nClick below to record this in your live expense ledger:`,
+      reply: `Prepared store expense entry:\n\n• **Title:** ${formattedTitle}\n• **Amount:** ₹${amount}\n• **Category:** ${displayCatLabel}\n\nClick below to record this in your live expense ledger:`,
       action: {
         type: "ADD_EXPENSE",
         title: formattedTitle,

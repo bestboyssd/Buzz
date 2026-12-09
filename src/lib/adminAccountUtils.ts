@@ -92,6 +92,40 @@ export function getDefaultZReportPreset(
 }
 
 /**
+ * Resolves the anchor end-date for the 30-day gross sales chart using the exact same
+ * rule as getDefaultZReportPreset:
+ * - If at least one non-cancelled bill exists today, the 30-day chart ends at today (00:00:00.000).
+ * - If zero bills exist today, the 30-day chart ends at yesterday (00:00:00.000).
+ */
+export function resolve30DayChartAnchorDate(
+  bills: readonly any[],
+  now: Date | number = Date.now()
+): Date {
+  const refDate = now instanceof Date ? new Date(now.getTime()) : new Date(now);
+  if (Number.isNaN(refDate.getTime())) {
+    const fallback = new Date();
+    fallback.setHours(0, 0, 0, 0);
+    return fallback;
+  }
+
+  const anchor = new Date(
+    refDate.getFullYear(),
+    refDate.getMonth(),
+    refDate.getDate(),
+    0,
+    0,
+    0,
+    0
+  );
+
+  if (getDefaultZReportPreset(bills, refDate) === "yesterday") {
+    anchor.setDate(anchor.getDate() - 1);
+  }
+
+  return anchor;
+}
+
+/**
  * Formats an account's activity timestamp into a human-friendly "Last seen ..." label:
  * - "Last seen 1 min ago" / "Last seen X mins ago" (< 60 minutes)
  * - "Last seen 1h ago" / "Last seen Xh ago" (>= 60 minutes on the same calendar day)

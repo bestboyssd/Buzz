@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   sortAccountsAdminsFirst,
   getDefaultZReportPreset,
+  resolve30DayChartAnchorDate,
   formatLastSeenLabel,
   shouldTriggerSheetUpwardDragShake,
   SHEET_HANDLE_SHAKE_KEYFRAMES,
@@ -96,6 +97,24 @@ describe("Admin User Accounts Strict Role Ordering", () => {
     assert.equal(
       getDefaultZReportPreset([{ id: "b3", date: todayBillTs, status: "completed" }], refNow),
       "today"
+    );
+
+    const anchorWithoutTodayBill = resolve30DayChartAnchorDate(
+      [{ id: "b1", date: yesterdayBillTs, status: "completed" }],
+      refNow
+    );
+    assert.equal(
+      anchorWithoutTodayBill.getTime(),
+      new Date(2026, 11, 13, 0, 0, 0, 0).getTime()
+    );
+
+    const anchorWithTodayBill = resolve30DayChartAnchorDate(
+      [{ id: "b3", date: todayBillTs, status: "completed" }],
+      refNow
+    );
+    assert.equal(
+      anchorWithTodayBill.getTime(),
+      new Date(2026, 11, 14, 0, 0, 0, 0).getTime()
     );
   });
 

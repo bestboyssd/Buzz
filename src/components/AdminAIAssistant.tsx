@@ -5140,7 +5140,7 @@ export function AdminAIAssistant({
                             const catKey = normalizeClientExpenseCategory(msg.action.category);
                             const catLabelMap: Record<string, string> = {
                               expense: "Expense",
-                              borrow: "Borrowed",
+                              borrow: "Udhar",
                               due: "Due",
                               other: "Other Cost",
                             };

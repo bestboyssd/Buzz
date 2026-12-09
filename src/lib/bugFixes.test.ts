@@ -59,7 +59,7 @@ describe("Bug Fix Regression Suite", () => {
     assert.equal(hasDisallowedTranscriptScript("வணக்கம்"), true);
   });
 
-  it("reports bundled app version as 1.4.3", () => {
-    assert.equal(getInitialBundledVersion(), "1.4.3");
+  it("reports bundled app version as 1.4.4", () => {
+    assert.equal(getInitialBundledVersion(), "1.4.4");
   });
 });

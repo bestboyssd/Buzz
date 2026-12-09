@@ -291,7 +291,7 @@ export const syncOfflinePendingBills = async (): Promise<void> => {
                     removeOfflinePendingBill(billId);
                     sqliteDeleteBill(billId).catch(() => {});
                     if (pendingBill.isUdhar || pendingBill.linkedOtherCostId) {
-                        removeUdhaarOtherCost(billId).catch(() => {});
+                        removeUdhaarOtherCost(billId, pendingBill.linkedOtherCostId).catch(() => {});
                     }
                     window.dispatchEvent(new CustomEvent('offlineBillRejected', { detail: { billId } }));
 
@@ -330,6 +330,18 @@ export const syncOfflinePendingBills = async (): Promise<void> => {
                         userId: pendingBill.userId || '',
                         userName: pendingBill.userName || 'Staff',
                         userEmail: pendingBill.userEmail || '',
+                        ...(pendingBill.isUdhar ? { isUdhar: true } : {}),
+                        ...(pendingBill.udharPaidAmount !== undefined
+                            ? { udharPaidAmount: Number(pendingBill.udharPaidAmount) || 0 }
+                            : {}),
+                        ...(pendingBill.udharAmount !== undefined
+                            ? { udharAmount: Number(pendingBill.udharAmount) || 0 }
+                            : {}),
+                        ...(pendingBill.customerName ? { customerName: pendingBill.customerName } : {}),
+                        ...(pendingBill.customerPhone ? { customerPhone: pendingBill.customerPhone } : {}),
+                        ...(pendingBill.udhaarNote ? { udhaarNote: pendingBill.udhaarNote } : {}),
+                        ...(pendingBill.linkedOtherCostId ? { linkedOtherCostId: pendingBill.linkedOtherCostId } : {}),
+                        ...(pendingBill.costCategory ? { costCategory: pendingBill.costCategory } : {}),
                         reason: `Offline bill #${billId.slice(-5)} failed validation because stock was already billed online: ${syncErr.message}`,
                         status: 'unresolved',
                     };
@@ -395,6 +407,14 @@ export const retryAllOfflineConflictBills = async (conflictsToRetry: SyncConflic
             total: Number(c.total) || 0,
             date: Number(c.billDate || c.createdAt) || Date.now(),
             status: 'completed',
+            isUdhar: Boolean(c.isUdhar),
+            ...(c.udharPaidAmount !== undefined ? { udharPaidAmount: Number(c.udharPaidAmount) || 0 } : {}),
+            ...(c.udharAmount !== undefined ? { udharAmount: Number(c.udharAmount) || 0 } : {}),
+            ...(c.customerName ? { customerName: c.customerName } : {}),
+            ...(c.customerPhone ? { customerPhone: c.customerPhone } : {}),
+            ...(c.udhaarNote ? { udhaarNote: c.udhaarNote } : {}),
+            ...(c.linkedOtherCostId ? { linkedOtherCostId: c.linkedOtherCostId } : {}),
+            ...(c.costCategory ? { costCategory: c.costCategory } : {}),
             pendingOfflineSync: true,
             userId: c.userId || '',
             userName: c.userName || 'Staff',
@@ -427,12 +447,25 @@ export const resolveSyncConflictForceApprove = async (
     const now = Date.now();
     const clampedTotal = Math.min(10000, Math.max(0, Number(conflict.total) || 0));
     const billDate = Number(conflict.billDate || conflict.createdAt) || now;
+    const isUdhar = Boolean(conflict.isUdhar);
     const approvedBill: Bill = {
         id: conflict.billId,
         items: conflict.items || [],
         total: clampedTotal,
         date: billDate,
         status: 'completed',
+        isUdhar,
+        ...(isUdhar && conflict.udharPaidAmount !== undefined
+            ? { udharPaidAmount: Number(conflict.udharPaidAmount) || 0 }
+            : {}),
+        ...(isUdhar && conflict.udharAmount !== undefined
+            ? { udharAmount: Number(conflict.udharAmount) || 0 }
+            : {}),
+        ...(conflict.customerName ? { customerName: conflict.customerName } : {}),
+        ...(conflict.customerPhone ? { customerPhone: conflict.customerPhone } : {}),
+        ...(conflict.udhaarNote ? { udhaarNote: conflict.udhaarNote } : {}),
+        ...(conflict.linkedOtherCostId ? { linkedOtherCostId: conflict.linkedOtherCostId } : {}),
+        ...(conflict.costCategory ? { costCategory: conflict.costCategory } : {}),
         pendingOfflineSync: false,
         ...(conflict.userId ? { userId: conflict.userId } : {}),
         ...(conflict.userName ? { userName: conflict.userName } : {}),
@@ -446,6 +479,18 @@ export const resolveSyncConflictForceApprove = async (
             total: approvedBill.total,
             date: approvedBill.date,
             status: 'completed',
+            isUdhar,
+            ...(approvedBill.udharPaidAmount !== undefined
+                ? { udharPaidAmount: approvedBill.udharPaidAmount }
+                : {}),
+            ...(approvedBill.udharAmount !== undefined
+                ? { udharAmount: approvedBill.udharAmount }
+                : {}),
+            ...(approvedBill.customerName ? { customerName: approvedBill.customerName } : {}),
+            ...(approvedBill.customerPhone ? { customerPhone: approvedBill.customerPhone } : {}),
+            ...(approvedBill.udhaarNote ? { udhaarNote: approvedBill.udhaarNote } : {}),
+            ...(approvedBill.linkedOtherCostId ? { linkedOtherCostId: approvedBill.linkedOtherCostId } : {}),
+            ...(approvedBill.costCategory ? { costCategory: approvedBill.costCategory } : {}),
             ...(approvedBill.userId ? { userId: approvedBill.userId } : {}),
             ...(approvedBill.userName ? { userName: approvedBill.userName } : {}),
             ...(approvedBill.userEmail ? { userEmail: approvedBill.userEmail } : {}),

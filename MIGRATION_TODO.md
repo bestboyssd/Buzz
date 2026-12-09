@@ -1,4 +1,4 @@
-# Handover & Architecture Guide — Buzz POS (`v1.4.3`)
+# Handover & Architecture Guide — Buzz POS (`v1.4.4`)
 
 > [!WARNING]
 > ### 🛑 CRITICAL AGENT RULES — READ FIRST
@@ -12,25 +12,28 @@
 >      1. Pull latest changes from the GitHub repo (`git pull origin main`).
 >      2. Build web assets (`npm run build`) and sync Capacitor (`npx cap sync android`).
 >      3. Build the Android APK (`cd android && ./gradlew assembleDebug` or release build).
->      4. Upload/publish the APK to GitHub Releases under tag `vX.Y.Z` (matching the version in `package.json` / `metadata.json`, e.g., `v1.4.3`) with only the `Buzz-vX.Y.Z.apk` asset (do not upload generic `Buzz.apk`).
+>      4. Upload/publish the APK to GitHub Releases under tag `vX.Y.Z` (matching the version in `package.json` / `metadata.json`, e.g., `v1.4.4`) with only the `Buzz-vX.Y.Z.apk` asset (do not upload generic `Buzz.apk`).
 >    * When the user says **`update`**:
 >      1. If any local files or app fixes were made, stage all changes (`git add .`).
 >      2. Commit with a clear message (`git commit -m "..."`).
 >      3. Push the updates to the GitHub repository (`git push origin main`).
-> 7. **🚀 MANDATORY ANTIGRAVITY CLOUDFLARE SERVER & APK DEPLOYMENT DIRECTIVE (`v1.4.3`)** — *See `/ANTIGRAVITY_PROMPT.md` for the ready-to-paste Antigravity deployment checklist*:
->    * [x] **Redeploy `cloudflare-worker/buzz-ai.mjs` (`v1.4.3`) to Cloudflare (`https://buzz-ai.dassusuman2009.workers.dev`, Account `004b1e645593363772bd49517a72bd63`)**:
+> 7. **🚀 MANDATORY ANTIGRAVITY CLOUDFLARE SERVER & APK DEPLOYMENT DIRECTIVE (`v1.4.4`)** — *See `/ANTIGRAVITY_PROMPT.md` for the ready-to-paste Antigravity deployment checklist*:
+>    * [x] **Redeploy `cloudflare-worker/buzz-ai.mjs` (`v1.4.4`) to Cloudflare (`https://buzz-ai.dassusuman2009.workers.dev`, Account `004b1e645593363772bd49517a72bd63`)**:
+>      * Includes **Partial Payment & Udhar Split Ledger, Udhar Category Alignment & 12:00 AM IST Digest Accuracy (`v1.4.4`)**:
+>        * Preserves `udharPaidAmount` and `udharAmount` inside `handleStoreSync()` (`STORE_BILLS_KV_KEY`) and updates `runNightlyBackupAndDigest()` so the collected cash portion (`udharPaidAmount`) of partial-Udhar bills is included in daily revenue while only the unpaid `udharAmount` remains on Udhar.
+>        * Normalizes `"udhar"` / `"udhaar"` to `"borrow"` in `normalizeActionWorker()` and labels `borrow` as `"Udhar"` across Buzz AI system prompts.
+>        * Updates Worker `/api/health` and system prompt version awareness to **`v1.4.4`**.
 >      * Includes **Buzz AI ~1s Latency, Google 503 Tail-Latency Hedging, Stream Cutoff & Speed Optimization (`v1.4.3`)**:
->        * Added **1,300ms adaptive tail-latency hedging** in `handleChatStream` and `runGeminiGenerateContent` so when a request hits a congested Google TPU node that stalls for 4–15s or throws `HTTP 503 ("This model is currently experiencing high demand")`, a hedged attempt fires at `1,300ms` onto a fresh replica and wins in ~1s while aborting the stuck request (`0` extra quota used whenever Attempt #1 responds in `<1.3s`).
->        * Added `formatFastWorkerPrompt` in `buildGeminiChatPayload` to frame short casual/conversational non-action prompts (`<= 52` chars, e.g., `"yo"`, `"meow"`, `"why its taking so long to answer?"`) so Gemini never deliberates for 4–8s before emitting token #1.
->        * Raised `maxOutputTokens` from `640` to **`1536`** with `thinkingConfig: { thinkingLevel: "MINIMAL" }` in `buildGeminiChatPayload` so thinking tokens never consume the output budget or truncate responses mid-sentence.
->        * Added zero-token outbound Gemini TLS socket pre-warming (`ctx.waitUntil(fetch(GEMINI_API_BASE + "/" + CLOUDFLARE_GEMINI_MODEL))`) inside `GET /api/health` and `"Access-Control-Max-Age": "86400"` in `CORS_HEADERS`.
->        * Fixed trailing multi-line SSE buffer flushing in `handleChatStream` (`buffer.split("\n")`).
->        * Compacted `buildStoreSystemPrompt` by ~75% using intent-scoped sections (`needsCatalog`, `needsBills`, `needsExpenses`, `needsStaff`, `needsActionRules`), and added explicit **Creator & Developer Awareness (`Susuman Das, email: dassusuman2009@gmail.com`)** and **App Version Awareness (`v1.4.3`)**.
+>        * Added **1,300ms adaptive tail-latency hedging** in `handleChatStream` and `runGeminiGenerateContent`.
+>        * Added `formatFastWorkerPrompt` in `buildGeminiChatPayload` to frame short casual/conversational non-action prompts (`<= 52` chars).
+>        * Raised `maxOutputTokens` from `640` to **`1536`** with `thinkingConfig: { thinkingLevel: "MINIMAL" }`.
+>        * Added zero-token outbound Gemini TLS socket pre-warming inside `GET /api/health` and `"Access-Control-Max-Age": "86400"` in `CORS_HEADERS`.
+>        * Compacted `buildStoreSystemPrompt` by ~75% using intent-scoped sections and explicit **Creator & Developer Awareness (`Susuman Das, email: dassusuman2009@gmail.com`)** and **App Version Awareness (`v1.4.4`)**.
 >      * Includes **Frozen Item Low-Stock Threshold (`<= 50` for Frozen items only)**, **Per-Account Cross-Device Event Acknowledgment (`POST /api/events/ack`)**, **Cross-Device Edge AI Chat History Sync (`GET/POST /api/chat/history`)**, and `collectBatchExpiryEvents()`.
 >      * Continues using **ONLY `gemini-3.5-flash-lite`** for `/api/gemini/chat`, `/api/gemini/chat-stream`, `/api/gemini/transcribe`, and `/api/gemini/analyze-media`, and **`gemini-3.8-flash-lite-tts`** (`"Kore"` voice) for `/api/gemini/tts`.
->    * [x] **Build Native Android APK (`Buzz-v1.4.3.apk`) & Publish to GitHub Release `v1.4.3`**:
->      * Includes **Buzz AI ~1s Latency (`Thought for 1s`), Zero-Quota CORS Pre-Warm & Mid-Message Cutoff Fix** (`src/lib/geminiApi.ts`, `src/components/AdminAIAssistant.tsx`, `index.html`, `server.ts`, `cloudflare-worker/buzz-ai.mjs` — removed the competing background `POST /api/gemini/chat-stream` `"what version are u?"` request from `wakeUpBuzzServer()` so opening Buzz AI on slow mobile data (`1.11 KB/s`) only sends a 0-token `GET /api/health` CORS pre-warm and never competes with the user's first message or Gemini RPM quota; lowered client tail-latency hedge timer in `askGeminiAssistantStream` to `1,500ms`; expanded `formatOutgoingPromptForFastLiveGemini()` to cover short casual/conversational messages like `"meow"`), **Z-Report Upward Drag Shake Animation & Medium Haptics** (`src/pages/Analytics.tsx`, `src/lib/adminAccountUtils.ts` — matched `dragElastic.top: 0.08`, `-35px` upward drag shake keyframes on the drag pill, `triggerHaptic('medium')`, and seamless bottom filler skirt with Update Inventory & Batch Details sheets), **Buy Prices 2-Column Tabular Cost & Profit Ledger Redesign** (`src/pages/Admin.tsx`), **Admin Panel Preview Scroll Distortion Fix** (`src/index.css`, `src/pages/Admin.tsx`, `src/pages/AllBills.tsx`, `src/pages/OtherCosts.tsx` — removed `transform` from `.glass-card`/`.tactile-surface` transitions, removed mouse-over hover transform springs on scrollable cards, replaced in-flow `backdrop-blur-xl` on the Admin header, and added `[overflow-anchor:none]`), **Admin Panel Buzz AI Auto-Redirect Fix**, **Z-Report Smart Default Tab (`Today` vs `Yesterday`)**, and **User Accounts `Last seen` Relative Timestamp Fix**.
->      * Run `npx tsx --test --test-force-exit src/lib/*.test.ts`, `npm run build`, `npx cap sync android`, `node scripts/patch-capacitor-android.mjs`, `cd android && ./gradlew assembleDebug` (or `assembleRelease`), and upload `Buzz-v1.4.3.apk` to GitHub Release `v1.4.3`.
+>    * [x] **Build Native Android APK (`Buzz-v1.4.4.apk`) & Publish to GitHub Release `v1.4.4`**:
+>      * Includes **Long-Press `Put on Udhar` Partial Payment & Udhar Split Modal** (`src/pages/Checkout.tsx`, `src/lib/firestore/costBatchUtils.ts`, `src/lib/firestore/billCheckoutOps.ts`, `src/lib/receiptHelpers.ts`, `src/lib/printerManager.ts`, `src/components/BillReceiptModal.tsx` — holding `Put on Udhar` for `480ms` opens the dedicated Partial Payment & Udhar modal with live `Paid Now` & `On Udhar` bidirectional inputs clamped to `[0, billTotal]`, records only the unpaid `udharAmount` in Other Costs under `Udhar`, and renders the exact split across receipts, Bluetooth thermal prints, All Bills, History, Analytics, and Z-Report), **Force Logout All (Including Triggering Admin)** (`src/pages/Admin.tsx`, `src/lib/AuthContext.tsx` — `handleForceLogoutAll` logs out every signed-in account across all phones/tabs, including the admin who triggered it), **Other Costs `Borrow` -> `Udhar` Rename, Sticky Date Section Headers & White Border Flash Fix** (`src/pages/OtherCosts.tsx`, `src/index.css` — renamed `Borrow` to `Udhar`, added sticky date headers matching All Bills with item count + `₹total` badges, and eliminated the white border glitch when switching `All -> Udhar` by removing `border-color` from `.glass-card`/`.tactile-surface` transitions and keying state branches), and **100+ Failure-Scenario Audit & 8 Edge-Case Bug Fixes** (`billCheckoutOps.ts` preserving `udharPaidAmount` on online bill edits and auto-removing linked `other_costs` when edited total drops `<= paidAmount`, fixing Z-Report local cache `udharBillsTotal` subtraction on bill delete, preserving partial-Udhar fields across `offlineBillSyncOps.ts` conflict retries/force-approvals, including partial-Udhar collected revenue/profit in `Analytics.tsx` `aiInsights`, excluding unpaid Udhar from `History.tsx` "Today's Flow", and mapping `"udhar"` to `"borrow"` in `geminiApi.ts` / `AdminAIAssistant.tsx`).
+>      * Run `npx tsx --test --test-force-exit src/lib/*.test.ts`, `npm run build`, `npx cap sync android`, `node scripts/patch-capacitor-android.mjs`, `cd android && ./gradlew assembleDebug` (or `assembleRelease`), and upload `Buzz-v1.4.4.apk` to GitHub Release `v1.4.4`.
 > 8. **✅ NOTIFICATION SYSTEM AUDIT & FIXES COMPLETED (`v1.4.1`)**:
 >    * [x] **Native Android Background Single-Owner Lock & Hidden WebView Guard (`BuzzNotificationWorker.java`, `MainActivity.java`, `cloudflareEvents.ts`, `utils.ts`, `main.tsx`)**:
 >      * Fixed a bug where `MainActivity.onPause()` calling `resumeTimers()` kept the WebView WebSocket alive while backgrounded (`document.visibilityState !== "visible"`), causing `handleIncomingCloudflareEvent` and `showLocalNotification` to advance `last_cf_cursor` and mark alerts handled in `BuzzNativeAlertPrefs` before returning early on `Capacitor.isNativePlatform()`, silently swallowing background Android notifications.
@@ -65,15 +68,15 @@
 ---
 
 ## 📱 1. Application Overview & Tech Stack
-* **App Name**: Buzz (`Buzz - v1.4.3`)
+* **App Name**: Buzz (`Buzz - v1.4.4`)
 * **Android Package / Namespace**: `com.smartrooti.billing`
-* **Version**: `1.4.3` (`versionCode 143`, `versionName "1.4.3"`) synchronized across:
-  * `package.json` (`"version": "1.4.3"`)
-  * `metadata.json` (`"name": "Buzz - v1.4.3"`)
-  * `index.html` (`<title>Buzz - v1.4.3</title>`)
-  * `android/app/build.gradle` (`versionCode 143`, `versionName "1.4.3"`)
-  * `cloudflare-worker/buzz-ai.mjs` (`version: "1.4.3"`)
-  * `src/lib/versionCheck.ts` (`getInitialBundledVersion()` resolves the highest semver between `package.json` and `metadata.json`, returning `"1.4.3"`)
+* **Version**: `1.4.4` (`versionCode 144`, `versionName "1.4.4"`) synchronized across:
+  * `package.json` (`"version": "1.4.4"`)
+  * `metadata.json` (`"name": "Buzz - v1.4.4"`)
+  * `index.html` (`<title>Buzz - v1.4.4</title>`)
+  * `android/app/build.gradle` (`versionCode 144`, `versionName "1.4.4"`)
+  * `cloudflare-worker/buzz-ai.mjs` (`version: "1.4.4"`)
+  * `src/lib/versionCheck.ts` (`getInitialBundledVersion()` resolves the highest semver between `package.json` and `metadata.json`, returning `"1.4.4"`)
   * `src/pages/Settings.tsx` (`getAppVersion()` resolves via `versionCheck.ts` / `package.json`)
 * **Core Tech Stack**:
   * **Frontend**: React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + `motion/react` + `lucide-react` + `recharts`.

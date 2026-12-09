@@ -189,6 +189,16 @@ export function normalizeActionCandidate(rawObj: any): Record<string, any> | nul
   } else if (obj.type === "ADD_EXPENSE") {
     const amt = parseLooseNumber(obj.amount ?? obj.price ?? obj.total);
     if (!isNaN(amt) && amt > 0) obj.amount = amt;
+    if (obj.category !== undefined) {
+      const c = String(obj.category || "").toLowerCase().trim();
+      if (c === "borrow" || c === "borrowed" || c === "loan" || c === "debt" || c === "udhar" || c === "udhaar") {
+        obj.category = "borrow";
+      } else if (c === "due" || c === "unpaid" || c === "pending") {
+        obj.category = "due";
+      } else {
+        obj.category = "expense";
+      }
+    }
   } else if (obj.type === "UPDATE_STOCK") {
     const ns = parseLooseNumber(obj.newStock ?? obj.stock ?? obj.quantity);
     if (!isNaN(ns) && ns >= 0) obj.newStock = Math.round(ns);

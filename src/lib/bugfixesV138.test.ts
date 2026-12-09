@@ -268,3 +268,25 @@ test("normalizeAudioMimeType and sanitizeTranscriptText clean voice payloads", (
     "আজকে 10 টা stock add করো"
   );
 });
+
+test("normalizeActionCandidate maps udhar/udhaar ADD_EXPENSE category to borrow (Udhar ledger)", () => {
+  const udharAction = normalizeActionCandidate({
+    type: "ADD_EXPENSE",
+    description: "Rahul Milk Udhar",
+    amount: 50,
+    category: "udhar",
+  });
+  assert.ok(udharAction);
+  assert.equal(udharAction!.type, "ADD_EXPENSE");
+  assert.equal(udharAction!.category, "borrow");
+
+  const udhaarAction = normalizeActionCandidate({
+    type: "ADD_EXPENSE",
+    description: "Rohan Udhaar",
+    amount: 120,
+    category: "udhaar",
+  });
+  assert.ok(udhaarAction);
+  assert.equal(udhaarAction!.category, "borrow");
+});
+

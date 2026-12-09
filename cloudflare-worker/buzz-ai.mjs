@@ -1752,7 +1752,7 @@ async function handleLatestRelease(request, env) {
 
   const ghHeaders = {
     Accept: "application/vnd.github+json",
-    "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.3",
+    "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.4",
   };
 
   let payload = null;
@@ -1786,7 +1786,7 @@ async function handleLatestRelease(request, env) {
       const redir = await fetch("https://github.com/bestboyssd/Buzz/releases/latest", {
         method: "GET",
         redirect: "manual",
-        headers: { "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.3" },
+        headers: { "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.4" },
       });
       const loc = redir.headers.get("location") || "";
       const tagMatch = loc.match(/\/releases\/tag\/([^/?#]+)/i);
@@ -1801,7 +1801,7 @@ async function handleLatestRelease(request, env) {
           const releasePageRes = await fetch(htmlUrl, {
             headers: {
               Accept: "text/html",
-              "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.3",
+              "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.4",
             },
           });
           if (releasePageRes.ok) {
@@ -2218,6 +2218,8 @@ async function handleStoreSync(request, env) {
           date: Number(b.date) || 0,
           status: b.status || "completed",
           isUdhar: Boolean(b.isUdhar),
+          ...(b.udharPaidAmount !== undefined ? { udharPaidAmount: Number(b.udharPaidAmount) || 0 } : {}),
+          ...(b.udharAmount !== undefined ? { udharAmount: Number(b.udharAmount) || 0 } : {}),
         }));
       await env.BUZZ_EVENTS_KV.put(
         STORE_BILLS_KV_KEY,
@@ -2294,12 +2296,25 @@ async function runNightlyBackupAndDigest(env, publishDigest = true) {
     return copy;
   });
 
+  const getBillCollectedAmountWorker = (b) => {
+    if (!b || b.status === "on_hold" || b.status === "cancelled") {
+      if (!b?.isUdhar && b?.status !== "on_udhar") return 0;
+    }
+    const tot = Math.max(0, Math.min(10000, Number(b.total) || 0));
+    if (b.isUdhar || b.status === "on_udhar") {
+      const paid = Number(b.udharPaidAmount);
+      if (Number.isFinite(paid) && paid > 0 && paid < tot) {
+        return Math.round(paid * 100) / 100;
+      }
+      return 0;
+    }
+    return tot;
+  };
+
   const dayBills = bills.filter((b) => {
     const ts = Number(b.date || 0);
     if (!ts) return false;
-    if (b.isUdhar || b.status === "on_hold" || b.status === "on_udhar" || b.status === "cancelled") {
-      return false;
-    }
+    if (getBillCollectedAmountWorker(b) <= 0) return false;
     return getIstDateIso(ts) === businessDate;
   });
   const dayExpenses = otherCosts.filter((c) => {
@@ -2312,8 +2327,7 @@ async function runNightlyBackupAndDigest(env, publishDigest = true) {
   });
 
   const totalRevenue = dayBills.reduce((s, b) => {
-    const n = Number(b.total);
-    return s + (Number.isFinite(n) && n >= 0 ? Math.min(10000, n) : 0);
+    return s + getBillCollectedAmountWorker(b);
   }, 0);
   const totalExpenses = dayExpenses.reduce((s, c) => {
     const n = Number(c.amount);
@@ -2629,7 +2643,7 @@ function buildStoreSystemPrompt(ctx = {}, rawPrompt = "") {
       pLower
     );
 
-  const appVersion = String(ctx.appVersion || "1.4.3").replace(/^v/i, "");
+  const appVersion = String(ctx.appVersion || "1.4.4").replace(/^v/i, "");
   const sections = [
     `You are "Buzz AI", smart store assistant for "SmartRooti" inside Buzz POS (App Version: v${appVersion} | Creator & Developer: Susuman Das, email: dassusuman2009@gmail.com).`,
     userLine,
@@ -2946,6 +2960,16 @@ function normalizeActionWorker(rawObj) {
   } else if (obj.type === "ADD_EXPENSE") {
     const amt = parseLooseNumberWorker(obj.amount ?? obj.price ?? obj.total);
     if (!isNaN(amt) && amt > 0) obj.amount = amt;
+    const rawCat = String(obj.category || "").toLowerCase().trim();
+    if (rawCat.includes("udhar") || rawCat.includes("udhaar") || rawCat.includes("borrow") || rawCat.includes("debt") || rawCat.includes("loan")) {
+      obj.category = "borrow";
+    } else if (rawCat.includes("due") || rawCat.includes("pending") || rawCat.includes("credit")) {
+      obj.category = "due";
+    } else if (rawCat.includes("other")) {
+      obj.category = "other";
+    } else if (rawCat) {
+      obj.category = "expense";
+    }
   } else if (obj.type === "UPDATE_STOCK") {
     const ns = parseLooseNumberWorker(obj.newStock ?? obj.stock ?? obj.quantity);
     if (!isNaN(ns) && ns >= 0) obj.newStock = Math.round(ns);
@@ -4089,7 +4113,7 @@ export default {
         status: "ok",
         ok: true,
         service: "buzz-ai-cloudflare-worker",
-        version: "1.4.3",
+        version: "1.4.4",
         provider: "google-gemini-api",
         model: CLOUDFLARE_GEMINI_MODEL,
         geminiConfigured: Boolean(apiKey),
