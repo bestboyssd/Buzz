@@ -2741,6 +2741,58 @@ function extractImageInlineParts(attachments) {
   return parts.slice(0, 3);
 }
 
+function formatFastWorkerPrompt(rawPrompt) {
+  const trimmed = String(rawPrompt || "").trim();
+  if (!trimmed || trimmed.length > 52 || /\((?:Greet|Reply)\b/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (
+    /[\d\u09E6-\u09EF\u0980-\u09FF\u0900-\u097F]/.test(trimmed) ||
+    /\b(add|create|new|update|set|change|edit|adjust|increase|decrease|reduce|restock|delete|remove|void|cancel|purge|clear|reset|cost|expense|borrow|due|stock|price|rate|bill|receipt|transaction|product|item|catalog|inventory|image|photo|picture|pic|use|admin|role|promote|demote|revenue|sale|sales|profit|margin|low|out\s+of|recommend|suggest|list|show|many|much|left|available|pi|calculate|math|barao|bariye|komao|komiye|koro|korun|dao|dam|stok|koto|ache|bikri|taka)\b/i.test(
+      trimmed
+    )
+  ) {
+    return trimmed;
+  }
+  if (
+    /^(?:yo+|hi+|hey+|hello+|hlw+|sup+|what'?s\s+up|wassup|namaste|nomoskar|kemon\s+acho|ki\s+khobor|good\s+(?:morning|afternoon|evening)|gm|ge)[!.?\s]*$/i.test(
+      trimmed
+    )
+  ) {
+    return `${trimmed} (Greet me warmly in 1-2 short sentences and ask how you can help with SmartRooti today?)`;
+  }
+  return `${trimmed} (Reply playfully and warmly in 1-2 complete sentences and ask how you can help with SmartRooti today?)`;
+}
+
+function isTruncatedWorkerReply(rawReply) {
+  const text = String(rawReply || "").trim();
+  if (!text) return true;
+  const core = text.replace(/[*_~`]+$/g, "").trim();
+  if (!core) return true;
+  if (/^(?:ha\s*ha+|haha+|hehe+|lol+|hmm+|oh+|ah+|well|so|pretty|sure|okay|ok)[,.\s]*$/i.test(core)) {
+    return true;
+  }
+  if (/[,;(\[{-]$/.test(core)) {
+    return true;
+  }
+  const lastLine = core.split(/\n+/).pop()?.trim() || core;
+  if (
+    lastLine.length > 0 &&
+    !/[.!?।॥”"')\]}:*]$/.test(lastLine) &&
+    !/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]$/u.test(lastLine)
+  ) {
+    if (
+      lastLine.length < 24 ||
+      /\b(?:and|or|but|with|to|for|of|in|on|at|by|from|that|which|who|is|are|was|were|be|been|have|has|had|will|would|can|could|should|a|an|the|my|your|our|their|its|very|pretty|really|so|too|quite|just|also|like|as|because|if|when|while)$/i.test(
+        lastLine
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function buildGeminiChatPayload(prompt, history, storeContext, attachments) {
   const systemPrompt = buildStoreSystemPrompt(storeContext, prompt);
   const contents = [];
@@ -2760,7 +2812,8 @@ function buildGeminiChatPayload(prompt, history, storeContext, attachments) {
   }
 
   const imageParts = extractImageInlineParts(attachments);
-  const cleanPrompt = String(prompt || "").trim().slice(0, 1400) || "Analyze the attached media.";
+  const formattedPrompt = imageParts.length === 0 ? formatFastWorkerPrompt(prompt) : String(prompt || "").trim();
+  const cleanPrompt = formattedPrompt.slice(0, 1400) || "Analyze the attached media.";
   const userParts = [{ text: cleanPrompt }, ...imageParts];
 
   const prev = contents[contents.length - 1];
@@ -3053,30 +3106,64 @@ async function runGeminiGenerateContent(env, payload) {
   }
 
   const endpoint = `${GEMINI_API_BASE}/${CLOUDFLARE_GEMINI_MODEL}:generateContent`;
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-goog-api-key": apiKey,
-    },
-    body: JSON.stringify(payload),
-  });
+  const bodyJson = JSON.stringify(payload);
+  let settled = false;
+  const controllers = [];
 
-  if (!response.ok) {
-    const errText = await response.text().catch(() => "");
-    throw new Error(`Gemini ${CLOUDFLARE_GEMINI_MODEL} error (${response.status}): ${errText.slice(0, 220)}`);
-  }
+  const attemptCall = (delayMs) =>
+    new Promise((resolve, reject) => {
+      const timer = setTimeout(async () => {
+        if (settled) {
+          reject(new Error("Settled"));
+          return;
+        }
+        const ctrl = new AbortController();
+        controllers.push(ctrl);
+        try {
+          const response = await fetch(endpoint, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-goog-api-key": apiKey,
+            },
+            body: bodyJson,
+            signal: ctrl.signal,
+          });
+          if (!response.ok) {
+            const errText = await response.text().catch(() => "");
+            throw new Error(`Gemini ${CLOUDFLARE_GEMINI_MODEL} error (${response.status}): ${errText.slice(0, 220)}`);
+          }
+          const data = await response.json();
+          const extracted = extractGeminiCandidateParts(data);
+          if (!extracted.text || !extracted.text.trim()) {
+            throw new Error(`Empty response from ${CLOUDFLARE_GEMINI_MODEL}.`);
+          }
+          settled = true;
+          for (const c of controllers) {
+            if (c !== ctrl) {
+              try {
+                c.abort();
+              } catch {}
+            }
+          }
+          resolve({
+            rawText: extracted.text,
+            modelThought: extracted.thought.trim(),
+            model: CLOUDFLARE_GEMINI_MODEL,
+          });
+        } catch (err) {
+          reject(err);
+        }
+      }, delayMs);
+      controllers.push({ abort: () => clearTimeout(timer) });
+    });
 
-  const data = await response.json();
-  const extracted = extractGeminiCandidateParts(data);
-  if (!extracted.text || !extracted.text.trim()) {
-    throw new Error(`Empty response from ${CLOUDFLARE_GEMINI_MODEL}.`);
+  try {
+    return await Promise.any([attemptCall(0), attemptCall(950), attemptCall(1900)]);
+  } catch (aggErr) {
+    const firstErr = Array.isArray(aggErr?.errors) ? aggErr.errors[0] : aggErr;
+    throw firstErr || new Error(`Failed to generate content from ${CLOUDFLARE_GEMINI_MODEL}.`);
   }
-  return {
-    rawText: extracted.text,
-    modelThought: extracted.thought.trim(),
-    model: CLOUDFLARE_GEMINI_MODEL,
-  };
 }
 
 async function handleChatStream(request, env) {
@@ -3108,23 +3195,68 @@ async function handleChatStream(request, env) {
 
   try {
     const endpoint = `${GEMINI_API_BASE}/${CLOUDFLARE_GEMINI_MODEL}:streamGenerateContent?alt=sse`;
-    const upstream = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": apiKey,
-      },
-      body: JSON.stringify(payload),
-    });
+    const bodyJson = JSON.stringify(payload);
+    let streamSettled = false;
+    const streamControllers = [];
 
-    if (upstream.ok && upstream.body) {
-      upstreamStream = upstream.body;
-    } else {
-      const errText = await upstream.text().catch(() => "");
-      lastErr = new Error(`Gemini stream (${upstream.status}): ${errText.slice(0, 220)}`);
-    }
+    // Adaptive tail-latency hedging at 1300ms:
+    // If Attempt 1 lands on a fast Google TPU replica (~750ms-1100ms), Attempt 2 is cancelled before it ever fires (0 extra quota).
+    // If Attempt 1 lands on a congested TPU replica (which stalls 4s-15s or throws HTTP 503 High Demand), Attempt 2 fires at 1300ms
+    // onto a fresh replica and wins immediately, aborting the stuck attempt.
+    const fireStreamAttempt = (delayMs) =>
+      new Promise((resolve, reject) => {
+        const timer = setTimeout(async () => {
+          if (streamSettled) {
+            reject(new Error("Settled"));
+            return;
+          }
+          const ctrl = new AbortController();
+          streamControllers.push(ctrl);
+          try {
+            const upstream = await fetch(endpoint, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "x-goog-api-key": apiKey,
+              },
+              body: bodyJson,
+              signal: ctrl.signal,
+            });
+            if (upstream.ok && upstream.body) {
+              if (streamSettled) {
+                try {
+                  ctrl.abort();
+                } catch {}
+                reject(new Error("Already settled"));
+                return;
+              }
+              streamSettled = true;
+              for (const c of streamControllers) {
+                if (c !== ctrl) {
+                  try {
+                    c.abort();
+                  } catch {}
+                }
+              }
+              resolve(upstream.body);
+            } else {
+              const errText = await upstream.text().catch(() => "");
+              reject(new Error(`Gemini stream (${upstream.status}): ${errText.slice(0, 220)}`));
+            }
+          } catch (err) {
+            reject(err);
+          }
+        }, delayMs);
+        streamControllers.push({ abort: () => clearTimeout(timer) });
+      });
+
+    upstreamStream = await Promise.any([
+      fireStreamAttempt(0),
+      fireStreamAttempt(950),
+      fireStreamAttempt(1900),
+    ]);
   } catch (err) {
-    lastErr = err;
+    lastErr = Array.isArray(err?.errors) ? err.errors[0] : err;
   }
 
   if (!upstreamStream) {
@@ -3195,7 +3327,23 @@ async function handleChatStream(request, env) {
           sendEvent({ chunk: fallbackRawText });
         }
 
-        const { reply, action, thought } = parseAssistantOutput(fullRaw);
+        let { reply, action, thought } = parseAssistantOutput(fullRaw);
+
+        // If the stream cut off prematurely on a fragment (e.g. "Ha ha", "Haha,", or "... Pretty"),
+        // automatically fetch a complete live response from runGeminiGenerateContent before emitting done: true.
+        if (!action && isTruncatedWorkerReply(reply)) {
+          try {
+            const recovery = await runGeminiGenerateContent(env, payload);
+            const parsedRec = parseAssistantOutput(recovery.rawText);
+            if (parsedRec.reply && !isTruncatedWorkerReply(parsedRec.reply)) {
+              reply = parsedRec.reply;
+              action = parsedRec.action;
+              thought = parsedRec.thought || recovery.modelThought || thought;
+              fullRaw = recovery.rawText;
+            }
+          } catch {}
+        }
+
         sendEvent({
           done: true,
           fullText: reply || fullRaw.trim(),

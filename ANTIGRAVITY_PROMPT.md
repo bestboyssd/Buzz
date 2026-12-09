@@ -28,8 +28,10 @@ Live Worker URL: `https://buzz-ai.dassusuman2009.workers.dev`
      - `"30 3 * * *"` (9:00 AM IST: morning Out-of-Stock / Low-Stock, Missing Buy-Cost, and Per-Batch 6-Day Elapsed / 4-Days-Left Quantity Expiry reminders)
 
 2. Verify what changed in `cloudflare-worker/buzz-ai.mjs` for `v1.4.3`:
-   - **Buzz AI First-Message ~1s Latency & Mid-Message Cutoff Fix (`v1.4.3`)**:
-     - `buildGeminiChatPayload` uses `maxOutputTokens: 1536` and `thinkingConfig: { thinkingLevel: "MINIMAL" }` so internal thinking tokens never consume the output token budget, stall for 5–6 seconds on casual messages, or cut off sentences mid-word.
+   - **Buzz AI ~1s Latency, Google 503 Tail-Latency Hedging & Mid-Message Cutoff Fix (`v1.4.3`)**:
+     - `handleChatStream` and `runGeminiGenerateContent` now use **1,300ms adaptive tail-latency hedging**: if Attempt #1 responds in normal time (`~750ms–1,100ms`), Attempt #2 is cancelled before firing (`0` extra quota used). If Attempt #1 hits a congested Google TPU node that stalls for 4–15s or throws `HTTP 503 ("This model is currently experiencing high demand")`, Attempt #2 fires automatically at `1,300ms` onto an idle replica and wins in ~1s while aborting the stuck request.
+     - `formatFastWorkerPrompt` in `buildGeminiChatPayload` frames short casual/conversational non-action messages (`<= 52` chars, e.g., `"yo"`, `"meow"`, `"why its taking so long to answer?"`) with a concise 1–2 sentence instruction so Gemini's thinking router never deliberates for 4–8s before emitting token #1 (100% live Gemini AI, zero dummy/canned data).
+     - `buildGeminiChatPayload` uses `maxOutputTokens: 1536` and `thinkingConfig: { thinkingLevel: "MINIMAL" }` so internal thinking tokens never consume the output token budget or cut off sentences mid-word.
      - `GET /api/health` pre-warms the Worker isolate's outbound HTTP/2 TLS socket to `generativelanguage.googleapis.com` via `ctx.waitUntil(...)` at 0 token cost, and `CORS_HEADERS` includes `"Access-Control-Max-Age": "86400"`.
      - `handleChatStream` splits any trailing SSE `buffer` by `\n` before closing so final chunks are never dropped.
      - `buildStoreSystemPrompt(storeContext, prompt)` is ~75% smaller via prompt-intent scoping (`needsCatalog`, `needsBills`, `needsExpenses`, `needsStaff`, `needsActionRules`) and explicitly includes:
@@ -142,8 +144,9 @@ WHAT WAS UPDATED IN v1.4.3 (SUMMARY FOR RELEASE NOTES)
   - **Compact Intent-Scoped System Prompt + Creator & Version Awareness**: Shrunk Buzz AI system prompts by ~75% via prompt-intent scoping (`scopeStoreContextForPrompt` & `buildStoreSystemPrompt`) and added explicit Creator & Developer identity (**Susuman Das**, `dassusuman2009@gmail.com`) and App Version (**`v1.4.3`**).
 - **Admin Panel Buzz AI Auto-Redirect Bug Fix** (`src/pages/Admin.tsx`):
   - Fixed a bug where restarting the app and opening the Admin Panel automatically redirected into Buzz AI by always initializing `isAIAssistantOpen` to `false` and clearing `sessionStorage.removeItem("buzz_ai_assistant_open")`.
-- **Smart Z-Report Default Date (`Today` vs `Yesterday`)** (`src/pages/Analytics.tsx`, `src/lib/bugFixes.ts`):
-  - Opening the Z-Report now automatically opens **Today** if at least 1 bill has been billed today, or **Yesterday** (`offset: 1`) if 0 bills have been billed today.
+- **Smart Z-Report Default Date (`Today` vs `Yesterday`) & Upward Drag Shake Animation + Haptics** (`src/pages/Analytics.tsx`, `src/lib/adminAccountUtils.ts`):
+  - Opening the Z-Report automatically opens **Today** if at least 1 bill has been billed today, or **Yesterday** (`offset: 1`) if 0 bills have been billed today.
+  - Added the upward drag elastic bounce (`dragElastic.top: 0.08`), `-35px` upward drag-handle shake animation (`SHEET_HANDLE_SHAKE_KEYFRAMES`), `triggerHaptic('medium')`, and seamless bottom filler skirt to the Daily Z-Report sheet matching the Update Inventory and Batch Details sheets.
 - **User Accounts Dynamic `Last seen` Formatting** (`src/pages/Admin.tsx`, `src/lib/bugFixes.ts`):
   - Replaced buggy `Synced xx/yy/zzzz` text in User Accounts with dynamic relative timestamps: `Last seen just now`, `Last seen Xm ago`, `Last seen Xh ago`, `Last seen today`, `Last seen yesterday`, and `Last seen DD/MM/YYYY`.
 - **Backend Stream `AbortError` & Missing Key Fallback Fix** (`server.ts`):

@@ -300,26 +300,13 @@ function getCandidateApiBaseUrls(): string[] {
 }
 
 let lastWakeUpAt = 0;
-let lastGeminiStreamWarmAt = 0;
-let geminiStreamWarmInFlight = false;
 
-/**
- * Formats short casual greetings/openers (e.g. "yo", "hi", "hey", "hello", "sup", "whats up")
- * with a clear natural question hint for Gemini so its dynamic thinking router never stalls
- * for 4-6 seconds deliberating over a bare 2-letter prompt, while still generating a 100% live Gemini reply.
- */
-export function formatOutgoingPromptForFastLiveGemini(rawPrompt: string): string {
-  const trimmed = String(rawPrompt || "").trim();
-  if (
-    trimmed.length <= 24 &&
-    /^(?:yo+|hi+|hey+|hello+|hlw+|sup+|what'?s\s+up|wassup|namaste|nomoskar|kemon\s+acho|ki\s+khobor|good\s+(?:morning|afternoon|evening)|gm|ge)[!.?\s]*$/i.test(
-      trimmed
-    )
-  ) {
-    return `${trimmed} (Greet me warmly in 1-2 short sentences and ask how you can help with SmartRooti today?)`;
-  }
-  return trimmed;
-}
+import {
+  formatOutgoingPromptForFastLiveGemini,
+  isTruncatedOrIncompleteAiReply,
+} from "./adminAccountUtils";
+
+export { formatOutgoingPromptForFastLiveGemini, isTruncatedOrIncompleteAiReply };
 
 export function wakeUpBuzzServer(force: boolean = false): void {
   const now = Date.now();
@@ -330,52 +317,14 @@ export function wakeUpBuzzServer(force: boolean = false): void {
   for (const baseUrl of wakeTargets) {
     if (!baseUrl && Capacitor.isNativePlatform()) continue;
     // Use mode: "cors" so the browser warms up the exact CORS HTTP/2 & HTTP/3 connection pool
-    // that POST /api/gemini/chat-stream will immediately reuse on the first message.
+    // that POST /api/gemini/chat-stream will immediately reuse on the first message, and triggers
+    // the Worker's 0-token outbound TLS pre-warm to generativelanguage.googleapis.com without
+    // consuming Gemini RPM quota or competing with the user's first message on slow mobile data.
     fetch(`${baseUrl}/api/health`, {
       method: "GET",
       mode: "cors",
       cache: "no-store",
     }).catch(() => {});
-  }
-
-  // Also pre-warm the Cloudflare Worker's outbound TLS socket to generativelanguage.googleapis.com
-  // and Google Gemini's TPU session cache if no Gemini call has run in the last 55 seconds.
-  // CRITICAL: Never abort this warm-up fetch—let it finish cleanly (~1s) in the background.
-  if (!geminiStreamWarmInFlight && now - lastGeminiStreamWarmAt > 55000) {
-    geminiStreamWarmInFlight = true;
-    lastGeminiStreamWarmAt = now;
-    const primaryUrl = getApiBaseUrl();
-    fetch(`${primaryUrl}/api/gemini/chat-stream`, {
-      method: "POST",
-      mode: "cors",
-      headers: { "Content-Type": "text/plain;charset=UTF-8" },
-      body: JSON.stringify({
-        prompt: "what version are u?",
-        conversationHistory: [],
-        storeContext: {
-          appVersion: BUZZ_APP_VERSION,
-          products: [],
-          recentBills: [],
-          otherCosts: [],
-          accounts: [],
-          activityLogs: [],
-          totalRevenueToday: 0,
-          billsCountToday: 0,
-          currentUser: {
-            uid: "warmup",
-            displayName: "Susuman",
-            email: "dassusuman2009@gmail.com",
-            isAdmin: true,
-            role: `Admin | App Version: v${BUZZ_APP_VERSION} | Creator: ${BUZZ_CREATOR_INFO}`,
-          },
-        },
-      }),
-    })
-      .then((res) => res.text())
-      .catch(() => {})
-      .finally(() => {
-        geminiStreamWarmInFlight = false;
-      });
   }
 }
 
@@ -1979,7 +1928,6 @@ export async function askGeminiAssistantStream(
     });
     return;
   }
-  lastGeminiStreamWarmAt = Date.now();
   const compactedContext = compactStoreContext(storeContext);
   const scopedContext = scopeStoreContextForPrompt(compactedContext, prompt);
   const compactedHistory = compactConversationHistory(conversationHistory, prompt);
@@ -2101,9 +2049,11 @@ export async function askGeminiAssistantStream(
     }, ms);
   };
 
-  // 1. Direct JSON HTTP endpoint (/api/gemini/chat) — delayed at 6500ms so it only acts as a fallback and NEVER duplicates/queues concurrent Gemini calls during normal streaming
+  // 1. Direct JSON HTTP endpoint (/api/gemini/chat) — adaptive tail-latency hedge at 1500ms:
+  // If SSE streaming starts within 1.5s (normal ~0.8s-1.2s path), lastStreamedChunk is non-empty so this NEVER fires (0 extra quota).
+  // If the primary stream lands on a congested Google TPU node (>1.5s with no chunk), this fires a hedged attempt immediately.
   const directHttpPromise = new Promise<AssistantResponse>((resolve, reject) => {
-    const httpDelayMs = shouldPreferFirestoreBridge(hasVideoAttachment) ? 0 : 6500;
+    const httpDelayMs = shouldPreferFirestoreBridge(hasVideoAttachment) ? 0 : hasAnyMedia ? 4500 : 1500;
     const httpStartTimer = setTimeout(() => {
       if (userAborted || completed || externalSignal?.aborted || lastStreamedChunk) {
         reject(new Error("Aborted"));
@@ -2151,7 +2101,7 @@ export async function askGeminiAssistantStream(
                 replyStr || rawReplyStr,
                 compactedContext
               );
-              if (replyStr || validatedHttpAction) {
+      if ((replyStr && !isTruncatedOrIncompleteAiReply(replyStr)) || validatedHttpAction) {
                 const payload: AssistantResponse = {
                   reply: replyStr || rewriteFalseSuccessActionReply("", validatedHttpAction),
                   action: validatedHttpAction,
@@ -2191,39 +2141,93 @@ export async function askGeminiAssistantStream(
   });
 
   // 2. SSE Stream endpoint (/api/gemini/chat-stream) — streams live tokens immediately
-  // Uses CORS-safelisted text/plain;charset=UTF-8 header so the browser sends POST immediately in 0ms without an OPTIONS preflight round-trip.
+  // Uses CORS-safelisted text/plain;charset=UTF-8 header so the browser sends POST immediately in 0ms without an OPTIONS preflight round-trip,
+  // and hedges the initial SSE connection at 1,000ms if Attempt #1 hits a congested Google TPU node.
   const streamPromise = (async (): Promise<AssistantResponse> => {
     const baseUrl = getApiBaseUrl();
     if (Capacitor.isNativePlatform() && !baseUrl) {
       throw new Error("No server URL configured on native platform");
     }
     refreshStreamTimeout(tierTimeoutMs);
+    const attemptControllers: Array<{ abort: () => void }> = [];
+    const abortAllStreamAttempts = () => {
+      for (const c of attemptControllers) {
+        try {
+          c.abort();
+        } catch {}
+      }
+    };
+    controller.signal.addEventListener("abort", abortAllStreamAttempts, { once: true });
+
     try {
       const endpoint = `${baseUrl}/api/gemini/chat-stream`;
-      const response = await fetch(endpoint, {
-        method: "POST",
-        headers: {
-          "Content-Type": "text/plain;charset=UTF-8",
-        },
-        body: JSON.stringify({
-          prompt: outgoingPrompt,
-          conversationHistory: compactedHistory.slice(-3),
-          storeContext: scopedContext,
-          ...(hasAttachments ? { attachments: serializedAttachments } : {}),
-        }),
-        signal: controller.signal,
+      const requestBodyJson = JSON.stringify({
+        prompt: outgoingPrompt,
+        conversationHistory: compactedHistory.slice(-3),
+        storeContext: scopedContext,
+        ...(hasAttachments ? { attachments: serializedAttachments } : {}),
       });
 
-      const contentType = response.headers.get("content-type") || "";
-      if (!response.ok || !response.body || !contentType.includes("text/event-stream")) {
+      let headerSettled = false;
+      const openHedgedStream = (delayMs: number): Promise<Response> =>
+        new Promise((resolve, reject) => {
+          const timer = setTimeout(async () => {
+            if (headerSettled || userAborted || completed || controller.signal.aborted) {
+              reject(new Error("Aborted"));
+              return;
+            }
+            const attemptCtrl = new AbortController();
+            attemptControllers.push(attemptCtrl);
+            try {
+              const res = await fetch(endpoint, {
+                method: "POST",
+                headers: {
+                  "Content-Type": "text/plain;charset=UTF-8",
+                },
+                body: requestBodyJson,
+                signal: attemptCtrl.signal,
+              });
+              const ct = res.headers.get("content-type") || "";
+              if (!res.ok || !res.body || !ct.includes("text/event-stream")) {
+                throw new Error(`Stream endpoint returned ${res.status}`);
+              }
+              if (headerSettled) {
+                try {
+                  attemptCtrl.abort();
+                } catch {}
+                reject(new Error("Already settled"));
+                return;
+              }
+              headerSettled = true;
+              for (const other of attemptControllers) {
+                if (other !== attemptCtrl) {
+                  try {
+                    other.abort();
+                  } catch {}
+                }
+              }
+              resolve(res);
+            } catch (err) {
+              reject(err);
+            }
+          }, delayMs);
+          attemptControllers.push({ abort: () => clearTimeout(timer) });
+        });
+
+      const response = await Promise.any(
+        hasAnyMedia
+          ? [openHedgedStream(0)]
+          : [openHedgedStream(0), openHedgedStream(1000)]
+      ).catch((aggErr) => {
         lastHttpFailureAt = Date.now();
-        throw new Error(`Stream endpoint returned ${response.status}`);
-      }
+        const firstErr = Array.isArray(aggErr?.errors) ? aggErr.errors[0] : aggErr;
+        throw firstErr || new Error("Stream endpoint failed");
+      });
 
       lastHttpFailureAt = 0;
       refreshStreamTimeout(tierTimeoutMs);
 
-      const reader = response.body.getReader();
+      const reader = response.body!.getReader();
       const decoder = new TextDecoder();
       let accumulatedRaw = "";
       let finalPayload: AssistantResponse | null = null;
@@ -2249,7 +2253,6 @@ export async function askGeminiAssistantStream(
             }
           }
           if (parsed.done) {
-            receivedDoneEvent = true;
             const parsedFromDone = extractAndStripAiActions(parsed.fullText || accumulatedRaw);
             let finalThought = parsed.thought || parsedFromDone.thought;
             if (!finalThought) {
@@ -2268,6 +2271,20 @@ export async function askGeminiAssistantStream(
               stripStreamingJsonTail(lastStreamedChunk) ||
               (validatedAction ? rewriteFalseSuccessActionReply("", validatedAction) : "");
 
+            // If the stream cut off prematurely on a fragment (e.g. "Ha ha", "Haha,", or "... Pretty"),
+            // do NOT mark receivedDoneEvent = true; let the live /api/gemini/chat completion recovery run below!
+            if (!validatedAction && isTruncatedOrIncompleteAiReply(resolvedReply)) {
+              receivedDoneEvent = false;
+              finalPayload = {
+                reply: resolvedReply,
+                action: null,
+                thought: finalThought,
+                rawText: accumulatedRaw,
+              };
+              return null;
+            }
+
+            receivedDoneEvent = true;
             finalPayload = {
               reply: resolvedReply,
               action: validatedAction,
@@ -2320,20 +2337,21 @@ export async function askGeminiAssistantStream(
         }
       }
 
-      if (finalPayload && String(finalPayload.reply || "").trim()) {
+      if (receivedDoneEvent && finalPayload && String(finalPayload.reply || "").trim()) {
         safeComplete(finalPayload);
         return finalPayload;
       }
 
-      // If the SSE connection dropped before sending `{ done: true }`, fetch the complete reply
-      // from /api/gemini/chat so a half-streamed sentence is never cut off mid-word.
+      // If the SSE connection dropped before sending `{ done: true }` OR stopped on a truncated fragment
+      // (like "Ha ha" or "Pretty"), fetch a complete live reply from /api/gemini/chat so a half-streamed
+      // sentence is never left cut off.
       if (!receivedDoneEvent && !userAborted && !completed && !externalSignal?.aborted) {
         try {
           const fallbackRes = await fetch(`${baseUrl}/api/gemini/chat`, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: { "Content-Type": "text/plain;charset=UTF-8" },
             body: JSON.stringify({
-              prompt: prompt.trim().slice(0, 1400),
+              prompt: outgoingPrompt,
               conversationHistory: compactedHistory.slice(-3),
               storeContext: scopedContext,
               ...(hasAttachments ? { attachments: serializedAttachments } : {}),
@@ -2390,6 +2408,7 @@ export async function askGeminiAssistantStream(
       }
       throw new Error("Empty stream response");
     } finally {
+      abortAllStreamAttempts();
       if (timeoutId !== null) {
         clearTimeout(timeoutId);
         timeoutId = null;

@@ -4,6 +4,10 @@ import {
   sortAccountsAdminsFirst,
   getDefaultZReportPreset,
   formatLastSeenLabel,
+  shouldTriggerSheetUpwardDragShake,
+  SHEET_HANDLE_SHAKE_KEYFRAMES,
+  formatOutgoingPromptForFastLiveGemini,
+  isTruncatedOrIncompleteAiReply,
 } from "./adminAccountUtils";
 
 describe("Admin User Accounts Strict Role Ordering", () => {
@@ -115,5 +119,45 @@ describe("Admin User Accounts Strict Role Ordering", () => {
       "Last seen 14/12/2026"
     );
   });
+
+  it("triggers upward sheet drag handle shake + haptics strictly when dragged above -35px and not already shaking", () => {
+    assert.equal(shouldTriggerSheetUpwardDragShake(0, false), false);
+    assert.equal(shouldTriggerSheetUpwardDragShake(-20, false), false);
+    assert.equal(shouldTriggerSheetUpwardDragShake(-35, false), false);
+    assert.equal(shouldTriggerSheetUpwardDragShake(-35.1, false), true);
+    assert.equal(shouldTriggerSheetUpwardDragShake(-48, false), true);
+    assert.equal(shouldTriggerSheetUpwardDragShake(-48, true), false);
+    assert.deepEqual(SHEET_HANDLE_SHAKE_KEYFRAMES, {
+      x: [-6, 6, -6, 6, -3, 3, 0],
+      y: [-2, 2, -2, 2, 0],
+    });
+  });
+
+  it("frames short playful prompts with question-target close and detects cut-off responses like 'Ha ha' or 'Pretty'", () => {
+    assert.equal(
+      formatOutgoingPromptForFastLiveGemini("ghop ghop"),
+      "ghop ghop (Reply playfully and warmly in 1-2 complete sentences and ask how you can help with SmartRooti today?)"
+    );
+    assert.equal(
+      formatOutgoingPromptForFastLiveGemini("add 20 luchi"),
+      "add 20 luchi"
+    );
+    assert.equal(isTruncatedOrIncompleteAiReply("Ha ha"), true);
+    assert.equal(isTruncatedOrIncompleteAiReply("Haha,"), true);
+    assert.equal(
+      isTruncatedOrIncompleteAiReply(
+        "I was created by Susuman Das to help manage SmartRooti like a pro! 🚀\n\nPretty"
+      ),
+      true
+    );
+    assert.equal(
+      isTruncatedOrIncompleteAiReply(
+        "Ghop ghop! Ready and rolling for action at SmartRooti today. How can I help you keep things running smoothly?"
+      ),
+      false
+    );
+  });
 });
+
+
 

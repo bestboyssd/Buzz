@@ -50,7 +50,11 @@ import {
   PrinterState,
 } from '../lib/printerManager';
 import { triggerIsolatedZReportPrint } from '../components/analytics/zReportPrintEngine';
-import { getDefaultZReportPreset } from '../lib/adminAccountUtils';
+import {
+  getDefaultZReportPreset,
+  shouldTriggerSheetUpwardDragShake,
+  SHEET_HANDLE_SHAKE_KEYFRAMES,
+} from '../lib/adminAccountUtils';
 
 type TimeframeTab = '30days' | 'year';
 type AiFeatureTab = 'buy_next' | 'velocity' | 'patterns' | 'advisor';
@@ -144,6 +148,7 @@ export function Analytics() {
   const [zReportPrinterAlert, setZReportPrinterAlert] = useState(false);
   const [printerState, setPrinterState] = useState<PrinterState>(() => getPrinterState());
   const zReportDragControls = useDragControls();
+  const [zReportHandleShake, setZReportHandleShake] = useState(false);
   const [perfMode, setPerfMode] = useState(() => isPerformanceModeEnabled());
 
   useEffect(() => {
@@ -2833,12 +2838,19 @@ export function Analytics() {
                   className="absolute inset-0 bg-slate-950/70 backdrop-blur-md transform-gpu"
                 />
                 <motion.div
-                  drag="y"
+                  drag={perfMode ? false : 'y'}
                   dragControls={zReportDragControls}
                   dragListener={false}
                   dragConstraints={{ top: 0, bottom: 0 }}
-                  dragElastic={{ top: 0.02, bottom: 0.85 }}
+                  dragElastic={{ top: 0.08, bottom: 0.85 }}
                   dragTransition={{ bounceStiffness: 420, bounceDamping: 36 }}
+                  onDrag={(_, info) => {
+                    if (shouldTriggerSheetUpwardDragShake(info.offset.y, zReportHandleShake)) {
+                      setZReportHandleShake(true);
+                      triggerHaptic('medium');
+                      setTimeout(() => setZReportHandleShake(false), 800);
+                    }
+                  }}
                   onDragEnd={(_, info) => {
                     if (info.offset.y > 72 || (info.offset.y > 28 && info.velocity.y > 320)) {
                       triggerHaptic('medium');
@@ -2850,17 +2862,25 @@ export function Analytics() {
                   animate={perfMode ? undefined : 'visible'}
                   exit={perfMode ? undefined : 'exit'}
                   onClick={(e) => e.stopPropagation()}
-                  className="relative z-10 w-full max-w-lg max-h-[92dvh] sm:max-h-[88vh] bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl border border-slate-200/80 dark:border-slate-800/90 shadow-2xl flex flex-col overflow-hidden transform-gpu will-change-transform"
+                  className="relative z-10 w-full max-w-lg max-h-[92dvh] sm:max-h-[88vh] bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl border border-slate-200/80 dark:border-slate-800/90 shadow-2xl flex flex-col overflow-visible transform-gpu will-change-transform"
                 >
-                  {/* Top Header & Date Selector (with GPU-accelerated Slide-Down Drag Area) */}
-                  <div className="px-4 sm:px-5 pt-2.5 pb-3.5 bg-white dark:bg-slate-900 border-b border-slate-200/70 dark:border-slate-800/80 space-y-3 shrink-0">
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-[calc(100%-2px)] inset-x-[-1px] h-[100dvh] bg-white dark:bg-slate-900 border-x border-slate-200/80 dark:border-slate-800/90 sm:hidden"
+                  />
+                  {/* Top Header & Date Selector (with GPU-accelerated Slide-Down & Upward-Shake Drag Area) */}
+                  <div className="px-4 sm:px-5 pt-2.5 pb-3.5 bg-white dark:bg-slate-900 rounded-t-3xl border-b border-slate-200/70 dark:border-slate-800/80 space-y-3 shrink-0">
                     <div
-                      onPointerDown={(e) => zReportDragControls.start(e)}
-                      className="cursor-grab active:cursor-grabbing touch-none select-none space-y-2.5"
+                      onPointerDown={(e) => !perfMode && zReportDragControls.start(e)}
+                      className="cursor-grab active:cursor-grabbing touch-none select-none space-y-2.5 -mx-4 sm:-mx-5 -mt-2.5 px-4 sm:px-5 pt-2.5"
                     >
                       {/* Drag Pill */}
                       <div className="w-full pt-1 pb-0.5 flex items-center justify-center">
-                        <div className="w-11 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full" />
+                        <motion.div
+                          animate={zReportHandleShake ? SHEET_HANDLE_SHAKE_KEYFRAMES : {}}
+                          transition={{ duration: 0.4 }}
+                          className="w-11 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full"
+                        />
                       </div>
 
                       <div className="flex items-center justify-between gap-3">
@@ -3508,7 +3528,7 @@ export function Analytics() {
               </div>
 
               {/* Sticky Bottom Action Bar */}
-              <div className="px-4 sm:px-5 py-3.5 border-t border-slate-200/70 dark:border-slate-800/80 bg-white/95 dark:bg-slate-900/95 space-y-2.5 shrink-0">
+              <div className="px-4 sm:px-5 py-3.5 border-t border-slate-200/70 dark:border-slate-800/80 bg-white/95 dark:bg-slate-900/95 sm:rounded-b-3xl space-y-2.5 shrink-0">
                 {zReportPrinterAlert && !printerState.connected && (
                   <div className="p-3 rounded-2xl bg-amber-500/10 dark:bg-amber-500/15 border border-amber-500/30 flex items-center justify-between gap-2.5">
                     <div className="flex items-center gap-2 min-w-0">

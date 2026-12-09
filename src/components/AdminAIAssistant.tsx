@@ -5495,7 +5495,7 @@ export function AdminAIAssistant({
                         data-no-chat-select="true"
                         className="mt-3 pt-2.5 border-t border-slate-200/80 dark:border-slate-800/70 space-y-2.5 select-none [-webkit-user-select:none] [-webkit-touch-callout:none]"
                       >
-                        <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 text-[10.5px] select-none [-webkit-user-select:none]">
+                        <div className="flex items-center justify-between gap-4 sm:gap-6 text-slate-500 dark:text-slate-400 text-[10.5px] select-none [-webkit-user-select:none]">
                           {msg.thought ? (
                             <div
                               data-no-chat-select="true"

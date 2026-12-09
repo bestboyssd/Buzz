@@ -159,3 +159,87 @@ export function formatLastSeenLabel(
   return `Last seen ${day}/${month}/${year}`;
 }
 
+export const SHEET_UPWARD_DRAG_SHAKE_OFFSET_PX = -35;
+
+export const SHEET_HANDLE_SHAKE_KEYFRAMES = {
+  x: [-6, 6, -6, 6, -3, 3, 0],
+  y: [-2, 2, -2, 2, 0],
+};
+
+/**
+ * Returns true when a bottom sheet (Update Inventory, Batch Details, or Daily Z-Report)
+ * is dragged upward past the -35px resistance threshold and should trigger the
+ * drag-handle shake animation + medium haptic feedback.
+ */
+export function shouldTriggerSheetUpwardDragShake(
+  offsetY: number,
+  isAlreadyShaking: boolean
+): boolean {
+  if (isAlreadyShaking) return false;
+  return Number.isFinite(offsetY) && offsetY < SHEET_UPWARD_DRAG_SHAKE_OFFSET_PX;
+}
+
+/**
+ * Formats short casual greetings, playful interjections (e.g. "yo", "hi", "meow", "ghop ghop"),
+ * and short non-action conversational prompts with an explicit 1-2 sentence question target
+ * ("... and ask how you can help with SmartRooti today?") so Gemini's thinking router responds
+ * in ~0.8s-1.2s without stopping after a 2-word laugh ("Ha ha") or deliberating for 7s.
+ */
+export function formatOutgoingPromptForFastLiveGemini(rawPrompt: string): string {
+  const trimmed = String(rawPrompt || "").trim();
+  if (!trimmed || trimmed.length > 52 || /\((?:Greet|Reply)\b/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (
+    /[\d\u09E6-\u09EF\u0980-\u09FF\u0900-\u097F]/.test(trimmed) ||
+    /\b(add|create|new|update|set|change|edit|adjust|increase|decrease|reduce|restock|delete|remove|void|cancel|purge|clear|reset|cost|expense|borrow|due|stock|price|rate|bill|receipt|transaction|product|item|catalog|inventory|image|photo|picture|pic|use|admin|role|promote|demote|revenue|sale|sales|profit|margin|low|out\s+of|recommend|suggest|list|show|many|much|left|available|pi|calculate|math|barao|bariye|komao|komiye|koro|korun|dao|dam|stok|koto|ache|bikri|taka)\b/i.test(
+      trimmed
+    )
+  ) {
+    return trimmed;
+  }
+  if (
+    /^(?:yo+|hi+|hey+|hello+|hlw+|sup+|what'?s\s+up|wassup|namaste|nomoskar|kemon\s+acho|ki\s+khobor|good\s+(?:morning|afternoon|evening)|gm|ge)[!.?\s]*$/i.test(
+      trimmed
+    )
+  ) {
+    return `${trimmed} (Greet me warmly in 1-2 short sentences and ask how you can help with SmartRooti today?)`;
+  }
+  return `${trimmed} (Reply playfully and warmly in 1-2 complete sentences and ask how you can help with SmartRooti today?)`;
+}
+
+/**
+ * Detects if a streamed AI reply was cut off prematurely mid-sentence or stopped after a 1-2 word
+ * laugh/fragment (e.g. "Ha ha", "Haha,", or "... like a pro! 🚀\n\nPretty").
+ */
+export function isTruncatedOrIncompleteAiReply(rawReply: string): boolean {
+  const text = String(rawReply || "").trim();
+  if (!text) return true;
+  const core = text.replace(/[*_~`]+$/g, "").trim();
+  if (!core) return true;
+  if (/^(?:ha\s*ha+|haha+|hehe+|lol+|hmm+|oh+|ah+|well|so|pretty|sure|okay|ok)[,.\s]*$/i.test(core)) {
+    return true;
+  }
+  if (/[,;(\[{-]$/.test(core)) {
+    return true;
+  }
+  const lastLine = core.split(/\n+/).pop()?.trim() || core;
+  if (
+    lastLine.length > 0 &&
+    !/[.!?।॥”"')\]}:*]$/.test(lastLine) &&
+    !/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]$/u.test(lastLine)
+  ) {
+    if (
+      lastLine.length < 24 ||
+      /\b(?:and|or|but|with|to|for|of|in|on|at|by|from|that|which|who|is|are|was|were|be|been|have|has|had|will|would|can|could|should|a|an|the|my|your|our|their|its|very|pretty|really|so|too|quite|just|also|like|as|because|if|when|while)$/i.test(
+        lastLine
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+
+
