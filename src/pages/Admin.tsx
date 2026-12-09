@@ -137,6 +137,7 @@ export function Admin() {
     lockedByAdmin,
     incrementFailedAttempts,
     resetFailedAttempts,
+    signOut,
   } = useAuth();
   const { adminPin, loading: pinLoading } = useAdminPin();
   const {
@@ -3712,7 +3713,7 @@ export function Admin() {
       triggerHaptic("error");
       setLogoutConfirm(false);
       setActionErrorMessage(
-        "Access Denied: Only permanent Administrators can force-logout other user sessions."
+        "Access Denied: Only permanent Administrators can force-logout all user and admin sessions."
       );
       return;
     }
@@ -3723,14 +3724,24 @@ export function Admin() {
       const securityRef = doc(db, "settings", "security_status");
       await setDoc(securityRef, {
         forcedLogoutAt,
+        includeAdmins: true,
         adminUid: user.uid,
       });
       syncCloudflareAuthGovernance({ forcedLogoutAt }).catch(() => {});
       triggerHaptic("success");
-      setActionSuccessTitle("Operation Complete");
-      setActionSuccessMessage(
-        "Logout signal broadcasted successfully to all non-admin instances."
+      localStorage.setItem(
+        "last_handled_forced_logout_at",
+        String(forcedLogoutAt)
       );
+      sessionStorage.removeItem("sessionStartTime");
+      localStorage.removeItem("buzz_session_start_time");
+      const logoutMsg =
+        "You have been logged out securely by the administrator.";
+      localStorage.setItem("adminLogoutMessage", logoutMsg);
+      window.dispatchEvent(
+        new CustomEvent("adminLogoutMessage", { detail: logoutMsg })
+      );
+      await signOut();
     } catch (err: any) {
       console.error(err);
       triggerHaptic("error");
@@ -7392,12 +7403,20 @@ export function Admin() {
               triggerHaptic("medium");
               navigate("/analytics");
             }}
-            className="w-full h-[112px] glass-card p-6 flex items-center gap-6 group hover:border-indigo-500/50 cursor-pointer"
+            className="w-full h-[112px] relative overflow-hidden glass-card p-6 flex items-center gap-6 group hover:border-indigo-500/50 cursor-pointer"
           >
-            <div className="w-16 h-16 shrink-0 rounded-2xl bg-indigo-50 dark:bg-indigo-500/10 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
+            <div
+              aria-hidden="true"
+              className="absolute -bottom-6 -right-6 w-36 h-36 bg-gradient-to-tl from-indigo-500/22 via-blue-500/10 to-transparent rounded-tl-full pointer-events-none"
+            />
+            <div
+              aria-hidden="true"
+              className="absolute -top-8 right-6 w-20 h-20 rounded-full border border-indigo-500/15 dark:border-indigo-400/15 bg-indigo-500/[0.04] pointer-events-none"
+            />
+            <div className="relative z-10 w-16 h-16 shrink-0 rounded-2xl bg-indigo-50 dark:bg-indigo-500/10 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
               <BarChart3 size={32} />
             </div>
-            <div className="text-left flex-1 min-w-0">
+            <div className="relative z-10 text-left flex-1 min-w-0">
               <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100 truncate leading-tight">
                 Analytics
               </h2>
@@ -7418,12 +7437,20 @@ export function Admin() {
               setCostFilter("all");
               setIsViewingProductCosts(true);
             }}
-            className="w-full h-[112px] glass-card p-6 flex items-center gap-6 group hover:border-emerald-500/50 cursor-pointer"
+            className="w-full h-[112px] relative overflow-hidden glass-card p-6 flex items-center gap-6 group hover:border-emerald-500/50 cursor-pointer"
           >
-            <div className="w-16 h-16 shrink-0 rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 flex items-center justify-center text-emerald-600 dark:text-emerald-400">
+            <div
+              aria-hidden="true"
+              className="absolute top-0 right-0 w-32 h-32 bg-gradient-to-bl from-emerald-500/22 via-teal-500/10 to-transparent rounded-bl-full pointer-events-none"
+            />
+            <div
+              aria-hidden="true"
+              className="absolute -bottom-5 right-10 w-16 h-16 rounded-full bg-emerald-500/10 dark:bg-emerald-400/10 pointer-events-none"
+            />
+            <div className="relative z-10 w-16 h-16 shrink-0 rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 flex items-center justify-center text-emerald-600 dark:text-emerald-400">
               <TrendingUp size={32} />
             </div>
-            <div className="text-left flex-1 min-w-0">
+            <div className="relative z-10 text-left flex-1 min-w-0">
               <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100 truncate leading-tight">
                 Buy Prices
               </h2>
@@ -7442,12 +7469,20 @@ export function Admin() {
               triggerHaptic("medium");
               navigate("/all-bills");
             }}
-            className="w-full h-[112px] glass-card p-6 flex items-center gap-6 group hover:border-indigo-500/50 cursor-pointer"
+            className="w-full h-[112px] relative overflow-hidden glass-card p-6 flex items-center gap-6 group hover:border-indigo-500/50 cursor-pointer"
           >
-            <div className="w-16 h-16 shrink-0 rounded-2xl bg-indigo-50 dark:bg-indigo-500/10 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
+            <div
+              aria-hidden="true"
+              className="absolute top-1/2 -translate-y-1/2 -right-10 w-36 h-36 rounded-full bg-gradient-to-l from-indigo-500/22 via-sky-500/10 to-transparent pointer-events-none"
+            />
+            <div
+              aria-hidden="true"
+              className="absolute top-1/2 -translate-y-1/2 -right-4 w-20 h-20 rounded-full border border-indigo-500/15 dark:border-indigo-400/15 pointer-events-none"
+            />
+            <div className="relative z-10 w-16 h-16 shrink-0 rounded-2xl bg-indigo-50 dark:bg-indigo-500/10 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
               <Receipt size={32} />
             </div>
-            <div className="text-left flex-1 min-w-0">
+            <div className="relative z-10 text-left flex-1 min-w-0">
               <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100 truncate leading-tight">
                 All Bills
               </h2>
@@ -7481,12 +7516,20 @@ export function Admin() {
               setIsChangingPin(true);
               setError(false);
             }}
-            className="w-full h-[112px] glass-card p-6 flex items-center gap-6 group hover:border-indigo-500/50 cursor-pointer"
+            className="w-full h-[112px] relative overflow-hidden glass-card p-6 flex items-center gap-6 group hover:border-indigo-500/50 cursor-pointer"
           >
-            <div className="w-16 h-16 shrink-0 rounded-2xl bg-indigo-50 dark:bg-indigo-500/10 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
+            <div
+              aria-hidden="true"
+              className="absolute -top-6 -right-6 w-32 h-32 rounded-full bg-gradient-to-bl from-indigo-500/22 via-cyan-500/10 to-transparent pointer-events-none"
+            />
+            <div
+              aria-hidden="true"
+              className="absolute bottom-2 right-4 w-14 h-14 rounded-full border-2 border-indigo-500/15 dark:border-indigo-400/15 bg-indigo-500/[0.04] pointer-events-none"
+            />
+            <div className="relative z-10 w-16 h-16 shrink-0 rounded-2xl bg-indigo-50 dark:bg-indigo-500/10 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
               <KeyRound size={32} />
             </div>
-            <div className="text-left flex-1 min-w-0">
+            <div className="relative z-10 text-left flex-1 min-w-0">
               <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100 truncate leading-tight">
                 Reset PIN
               </h2>
@@ -7505,12 +7548,20 @@ export function Admin() {
               triggerHaptic("medium");
               navigate("/other-costs");
             }}
-            className="w-full h-[112px] glass-card p-6 flex items-center gap-6 group hover:border-indigo-500/50 cursor-pointer"
+            className="w-full h-[112px] relative overflow-hidden glass-card p-6 flex items-center gap-6 group hover:border-rose-500/50 cursor-pointer"
           >
-            <div className="w-16 h-16 shrink-0 rounded-2xl bg-rose-50 dark:bg-rose-500/10 flex items-center justify-center text-rose-600 dark:text-rose-400">
+            <div
+              aria-hidden="true"
+              className="absolute bottom-0 right-0 w-36 h-28 bg-gradient-to-tl from-rose-500/22 via-pink-500/10 to-transparent rounded-tl-full pointer-events-none"
+            />
+            <div
+              aria-hidden="true"
+              className="absolute -top-6 right-8 w-16 h-16 rounded-full bg-rose-500/10 dark:bg-rose-400/10 pointer-events-none"
+            />
+            <div className="relative z-10 w-16 h-16 shrink-0 rounded-2xl bg-rose-50 dark:bg-rose-500/10 flex items-center justify-center text-rose-600 dark:text-rose-400">
               <IndianRupee size={32} />
             </div>
-            <div className="text-left flex-1 min-w-0">
+            <div className="relative z-10 text-left flex-1 min-w-0">
               <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100 truncate leading-tight">
                 Other Costs
               </h2>
@@ -7533,12 +7584,20 @@ export function Admin() {
                 fetchAccounts();
               }
             }}
-            className="w-full h-[112px] glass-card p-6 flex items-center gap-6 group hover:border-indigo-500/50 cursor-pointer"
+            className="w-full h-[112px] relative overflow-hidden glass-card p-6 flex items-center gap-6 group hover:border-indigo-500/50 cursor-pointer"
           >
-            <div className="w-16 h-16 shrink-0 rounded-2xl bg-indigo-50 dark:bg-indigo-500/10 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
+            <div
+              aria-hidden="true"
+              className="absolute -top-8 -right-4 w-28 h-28 rounded-full bg-gradient-to-bl from-indigo-500/22 via-blue-500/10 to-transparent pointer-events-none"
+            />
+            <div
+              aria-hidden="true"
+              className="absolute -bottom-8 right-6 w-24 h-24 rounded-full bg-gradient-to-tl from-blue-500/15 via-indigo-500/10 to-transparent pointer-events-none"
+            />
+            <div className="relative z-10 w-16 h-16 shrink-0 rounded-2xl bg-indigo-50 dark:bg-indigo-500/10 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
               <User size={32} />
             </div>
-            <div className="text-left flex-1 min-w-0">
+            <div className="relative z-10 text-left flex-1 min-w-0">
               <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100 truncate leading-tight">
                 User Accounts
               </h2>
@@ -7560,12 +7619,20 @@ export function Admin() {
                 fetchAccounts();
               }
             }}
-            className="w-full h-[112px] glass-card p-6 flex items-center gap-6 group hover:border-violet-500/50 cursor-pointer"
+            className="w-full h-[112px] relative overflow-hidden glass-card p-6 flex items-center gap-6 group hover:border-violet-500/50 cursor-pointer"
           >
-            <div className="w-16 h-16 shrink-0 rounded-2xl bg-violet-50 dark:bg-violet-500/10 flex items-center justify-center text-violet-600 dark:text-violet-400">
+            <div
+              aria-hidden="true"
+              className="absolute top-0 right-0 w-36 h-36 bg-gradient-to-bl from-violet-500/22 via-fuchsia-500/10 to-transparent rounded-bl-full pointer-events-none"
+            />
+            <div
+              aria-hidden="true"
+              className="absolute -top-4 -right-4 w-24 h-24 rounded-full border border-violet-500/20 dark:border-violet-400/20 pointer-events-none"
+            />
+            <div className="relative z-10 w-16 h-16 shrink-0 rounded-2xl bg-violet-50 dark:bg-violet-500/10 flex items-center justify-center text-violet-600 dark:text-violet-400">
               <Bell size={32} />
             </div>
-            <div className="text-left flex-1 min-w-0">
+            <div className="relative z-10 text-left flex-1 min-w-0">
               <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100 truncate leading-tight">
                 Send Notification
               </h2>
@@ -7586,12 +7653,20 @@ export function Admin() {
               setConflictFilter("all");
               setIsViewingSyncConflicts(true);
             }}
-            className="w-full h-[112px] glass-card p-6 flex items-center gap-6 group hover:border-amber-500/50 relative cursor-pointer"
+            className="w-full h-[112px] relative overflow-hidden glass-card p-6 flex items-center gap-6 group hover:border-amber-500/50 cursor-pointer"
           >
-            <div className="w-16 h-16 shrink-0 rounded-2xl bg-amber-50 dark:bg-amber-500/10 flex items-center justify-center text-amber-600 dark:text-amber-400">
+            <div
+              aria-hidden="true"
+              className="absolute -bottom-6 -right-4 w-32 h-32 rounded-full bg-gradient-to-tl from-amber-500/22 via-orange-500/10 to-transparent pointer-events-none"
+            />
+            <div
+              aria-hidden="true"
+              className="absolute -top-6 right-8 w-20 h-20 rounded-full border border-amber-500/20 dark:border-amber-400/20 bg-amber-500/[0.04] pointer-events-none"
+            />
+            <div className="relative z-10 w-16 h-16 shrink-0 rounded-2xl bg-amber-50 dark:bg-amber-500/10 flex items-center justify-center text-amber-600 dark:text-amber-400">
               <AlertTriangle size={32} />
             </div>
-            <div className="text-left flex-1 min-w-0">
+            <div className="relative z-10 text-left flex-1 min-w-0">
               <div className="flex items-center gap-2">
                 <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100 truncate leading-tight">
                   Sync Conflicts
@@ -7623,12 +7698,20 @@ export function Admin() {
               setActivityFilter("all");
               setIsViewingActivityLogs(true);
             }}
-            className="w-full h-[112px] glass-card p-6 flex items-center gap-6 group hover:border-indigo-500/50 cursor-pointer"
+            className="w-full h-[112px] relative overflow-hidden glass-card p-6 flex items-center gap-6 group hover:border-indigo-500/50 cursor-pointer"
           >
-            <div className="w-16 h-16 shrink-0 rounded-2xl bg-indigo-50 dark:bg-indigo-500/10 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
+            <div
+              aria-hidden="true"
+              className="absolute top-0 right-0 w-32 h-32 bg-gradient-to-bl from-indigo-500/20 via-violet-500/10 to-transparent rounded-bl-full pointer-events-none"
+            />
+            <div
+              aria-hidden="true"
+              className="absolute bottom-3 right-5 w-12 h-12 rounded-full bg-indigo-500/10 dark:bg-indigo-400/10 border border-indigo-500/15 pointer-events-none"
+            />
+            <div className="relative z-10 w-16 h-16 shrink-0 rounded-2xl bg-indigo-50 dark:bg-indigo-500/10 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
               <Shield size={32} />
             </div>
-            <div className="text-left flex-1 min-w-0">
+            <div className="relative z-10 text-left flex-1 min-w-0">
               <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100 truncate leading-tight">
                 Activity Log
               </h2>
@@ -7647,12 +7730,20 @@ export function Admin() {
               triggerHaptic("medium");
               setShowBackupModal(true);
             }}
-            className="w-full h-[112px] glass-card p-6 flex items-center gap-6 group hover:border-emerald-500/50 cursor-pointer"
+            className="w-full h-[112px] relative overflow-hidden glass-card p-6 flex items-center gap-6 group hover:border-emerald-500/50 cursor-pointer"
           >
-            <div className="w-16 h-16 shrink-0 rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 flex items-center justify-center text-emerald-600 dark:text-emerald-400">
+            <div
+              aria-hidden="true"
+              className="absolute -bottom-5 -right-5 w-36 h-36 bg-gradient-to-tl from-emerald-500/22 via-cyan-500/10 to-transparent rounded-tl-full pointer-events-none"
+            />
+            <div
+              aria-hidden="true"
+              className="absolute top-2 right-4 w-16 h-16 rounded-full border border-emerald-500/20 dark:border-emerald-400/20 bg-emerald-500/[0.05] pointer-events-none"
+            />
+            <div className="relative z-10 w-16 h-16 shrink-0 rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 flex items-center justify-center text-emerald-600 dark:text-emerald-400">
               <Database size={32} />
             </div>
-            <div className="text-left flex-1 min-w-0">
+            <div className="relative z-10 text-left flex-1 min-w-0">
               <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100 truncate leading-tight">
                 Database Backup
               </h2>
@@ -7671,24 +7762,32 @@ export function Admin() {
               if (!isRealAdmin) {
                 triggerHaptic("error");
                 setActionErrorMessage(
-                  "Access Denied: Only permanent Administrators can force-logout other user sessions."
+                  "Access Denied: Only permanent Administrators can force-logout all user and admin sessions."
                 );
                 return;
               }
               triggerHaptic("medium");
               setLogoutConfirm(true);
             }}
-            className="w-full h-[112px] glass-card p-6 flex items-center gap-6 group hover:border-indigo-500/50 cursor-pointer"
+            className="w-full h-[112px] relative overflow-hidden glass-card p-6 flex items-center gap-6 group hover:border-amber-500/50 cursor-pointer"
           >
-            <div className="w-16 h-16 shrink-0 rounded-2xl bg-amber-50 dark:bg-amber-500/10 flex items-center justify-center text-amber-600 dark:text-amber-400">
+            <div
+              aria-hidden="true"
+              className="absolute top-0 right-0 w-32 h-32 bg-gradient-to-bl from-amber-500/22 via-orange-500/10 to-transparent rounded-bl-full pointer-events-none"
+            />
+            <div
+              aria-hidden="true"
+              className="absolute -bottom-6 right-6 w-20 h-20 rounded-full bg-amber-500/10 dark:bg-amber-400/10 pointer-events-none"
+            />
+            <div className="relative z-10 w-16 h-16 shrink-0 rounded-2xl bg-amber-50 dark:bg-amber-500/10 flex items-center justify-center text-amber-600 dark:text-amber-400">
               <LogOut size={32} />
             </div>
-            <div className="text-left flex-1 min-w-0">
+            <div className="relative z-10 text-left flex-1 min-w-0">
               <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100 truncate leading-tight">
-                Log Out All Others
+                Log Out All
               </h2>
               <p className="text-sm text-slate-500 dark:text-slate-400 mt-1 truncate">
-                Sign out non-admin instances
+                Sign out all instances, including admins
               </p>
             </div>
           </motion.button>
@@ -7710,12 +7809,20 @@ export function Admin() {
               setDeleteConfMode("products");
               setDangerConfirmText("");
             }}
-            className="w-full h-[112px] p-6 flex items-center gap-6 group border border-red-500/25 bg-red-500/[0.04] dark:bg-red-500/[0.06] hover:bg-red-500/[0.08] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] hover:border-red-500 transition-[background-color,border-color,box-shadow] duration-150 rounded-[1.5rem] shadow-sm shadow-red-500/5 hover:shadow-red-500/10 cursor-pointer"
+            className="w-full h-[112px] relative overflow-hidden p-6 flex items-center gap-6 group border border-red-500/25 bg-red-500/[0.04] dark:bg-red-500/[0.06] hover:bg-red-500/[0.08] active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] hover:border-red-500 transition-[background-color,border-color,box-shadow] duration-150 rounded-[1.5rem] shadow-sm shadow-red-500/5 hover:shadow-red-500/10 cursor-pointer"
           >
-            <div className="w-16 h-16 shrink-0 rounded-2xl bg-red-100 dark:bg-red-500/20 flex items-center justify-center text-red-600 dark:text-red-400 shadow-inner">
+            <div
+              aria-hidden="true"
+              className="absolute top-0 right-0 w-36 h-36 bg-gradient-to-bl from-red-500/22 via-rose-500/12 to-transparent rounded-bl-full pointer-events-none"
+            />
+            <div
+              aria-hidden="true"
+              className="absolute -bottom-6 -right-2 w-24 h-24 rounded-full border border-red-500/20 dark:border-red-400/20 bg-red-500/[0.06] pointer-events-none"
+            />
+            <div className="relative z-10 w-16 h-16 shrink-0 rounded-2xl bg-red-100 dark:bg-red-500/20 flex items-center justify-center text-red-600 dark:text-red-400 shadow-inner">
               <Trash2 size={32} />
             </div>
-            <div className="text-left flex-1 min-w-0">
+            <div className="relative z-10 text-left flex-1 min-w-0">
               <h2 className="text-xl font-black text-red-600 dark:text-red-400 truncate leading-tight">
                 Database Purges
               </h2>
@@ -7767,13 +7874,13 @@ export function Admin() {
                   <LogOut size={32} />
                 </motion.div>
                 <h3 className="text-xl font-black text-slate-950 dark:text-white mb-2">
-                  Log Out All Others?
+                  Log Out All?
                 </h3>
                 <p className="text-xs text-slate-500 leading-relaxed max-w-xs mx-auto mb-6">
-                  Are you sure you want to securely log out all other users? All
-                  active app contexts except this admin terminal will be
-                  disconnected immediately and instructed with a security
-                  warning.
+                  Are you sure you want to securely log out all users and
+                  administrators? Every active app instance (including all admin
+                  sessions) will be disconnected immediately and instructed with
+                  a security warning.
                 </p>
                 <div className="grid grid-cols-2 gap-3">
                   <motion.button

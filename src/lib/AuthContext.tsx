@@ -48,6 +48,7 @@ import {
 } from "./cloudflareEvents";
 
 import { updateStatusBarTheme } from "./capacitor";
+import { shouldEnforceForcedLogout } from "./adminAccountUtils";
 
 const BLOCKED_LOGIN_MESSAGE =
   "Your account has been blocked by the administrator. You cannot log in to this app.";
@@ -1315,8 +1316,26 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             console.warn("Profile doc fetch bypassed", err);
           });
 
-        if (!sessionStorage.getItem("sessionStartTime")) {
-          sessionStorage.setItem("sessionStartTime", Date.now().toString());
+        const existingSessionStart = parseInt(
+          localStorage.getItem("buzz_session_start_time") ||
+            sessionStorage.getItem("sessionStartTime") ||
+            "0",
+          10
+        );
+        if (isFreshExplicitSignIn || !existingSessionStart) {
+          const lastHandledLogoutAt = parseInt(
+            localStorage.getItem("last_handled_forced_logout_at") || "0",
+            10
+          );
+          const nextSessionStart = Math.max(
+            Date.now(),
+            (Number.isFinite(lastHandledLogoutAt) ? lastHandledLogoutAt : 0) + 1
+          );
+          sessionStorage.setItem("sessionStartTime", String(nextSessionStart));
+          localStorage.setItem("buzz_session_start_time", String(nextSessionStart));
+        } else {
+          sessionStorage.setItem("sessionStartTime", String(existingSessionStart));
+          localStorage.setItem("buzz_session_start_time", String(existingSessionStart));
         }
 
         // Apply user-specific cached theme if already saved locally; otherwise preserve current/device theme until Firestore responds
@@ -1328,6 +1347,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         setUser(null);
         setLoading(false);
         sessionStorage.removeItem("sessionStartTime");
+        localStorage.removeItem("buzz_session_start_time");
         // Always enable animations by default on the Login screen when not signed in
         document.documentElement.classList.remove("performance-mode");
         window.dispatchEvent(
@@ -1857,7 +1877,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     };
   }, [user?.uid]);
 
-  // 3. Subscribe to force security logout trigger
+  // 3. Subscribe to force security logout trigger (applies to ALL sessions, including admins)
   useEffect(() => {
     if (!user) return;
 
@@ -1867,17 +1887,38 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       (docSnap) => {
         if (docSnap.exists()) {
           const data = docSnap.data();
-          const forcedLogoutAt = data.forcedLogoutAt || 0;
+          const forcedLogoutAt = Number(data.forcedLogoutAt || 0);
           const sessionStart = parseInt(
-            sessionStorage.getItem("sessionStartTime") || "0",
+            localStorage.getItem("buzz_session_start_time") ||
+              sessionStorage.getItem("sessionStartTime") ||
+              "0",
+            10
+          );
+          const lastHandledForcedLogoutAt = parseInt(
+            localStorage.getItem("last_handled_forced_logout_at") || "0",
             10
           );
 
-          // Log out user if they are NOT an admin
-          if (forcedLogoutAt > sessionStart && !isAdmin) {
+          // Log out ALL active sessions (including admins) started prior to forcedLogoutAt
+          if (
+            shouldEnforceForcedLogout({
+              forcedLogoutAt,
+              sessionStart,
+              lastHandledForcedLogoutAt,
+              isAdmin,
+            })
+          ) {
             localStorage.setItem(
-              "adminLogoutMessage",
-              "You have been logged out securely by the administrator."
+              "last_handled_forced_logout_at",
+              String(forcedLogoutAt)
+            );
+            sessionStorage.removeItem("sessionStartTime");
+            localStorage.removeItem("buzz_session_start_time");
+            const logoutMsg =
+              "You have been logged out securely by the administrator.";
+            localStorage.setItem("adminLogoutMessage", logoutMsg);
+            window.dispatchEvent(
+              new CustomEvent("adminLogoutMessage", { detail: logoutMsg })
             );
             signOut();
           }
@@ -2018,6 +2059,8 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
   const signOut = async () => {
     sessionStorage.removeItem("adminAuth");
+    sessionStorage.removeItem("sessionStartTime");
+    localStorage.removeItem("buzz_session_start_time");
     if (user && !skipProfileWriteRef.current && profileConfirmedInDbRef.current) {
       const profileRef = doc(db, "settings", `profile_${user.uid}`);
       const isTempAdmin =
@@ -2111,7 +2154,18 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         await signInWithPopup(auth, provider);
       }
 
-      sessionStorage.setItem("explicit_google_signin_ts", String(Date.now()));
+      const nowTs = Date.now();
+      const lastHandledLogoutAt = parseInt(
+        localStorage.getItem("last_handled_forced_logout_at") || "0",
+        10
+      );
+      const nextSessionStart = Math.max(
+        nowTs,
+        (Number.isFinite(lastHandledLogoutAt) ? lastHandledLogoutAt : 0) + 1
+      );
+      sessionStorage.setItem("explicit_google_signin_ts", String(nowTs));
+      sessionStorage.setItem("sessionStartTime", String(nextSessionStart));
+      localStorage.setItem("buzz_session_start_time", String(nextSessionStart));
 
       // Immediately verify the signed-in user is not blocked before completing signInWithGoogle
       const signedInUser = auth.currentUser;

@@ -8,6 +8,7 @@ import {
   SHEET_HANDLE_SHAKE_KEYFRAMES,
   formatOutgoingPromptForFastLiveGemini,
   isTruncatedOrIncompleteAiReply,
+  shouldEnforceForcedLogout,
 } from "./adminAccountUtils";
 
 describe("Admin User Accounts Strict Role Ordering", () => {
@@ -157,7 +158,44 @@ describe("Admin User Accounts Strict Role Ordering", () => {
       false
     );
   });
+
+  it("enforces global Log Out All across both regular users and admins when forcedLogoutAt > sessionStart", () => {
+    // Non-admin logged in before forcedLogoutAt -> must log out
+    assert.equal(
+      shouldEnforceForcedLogout({
+        forcedLogoutAt: 2000,
+        sessionStart: 1000,
+        isAdmin: false,
+      }),
+      true
+    );
+    // Admin logged in before forcedLogoutAt -> must also log out
+    assert.equal(
+      shouldEnforceForcedLogout({
+        forcedLogoutAt: 2000,
+        sessionStart: 1000,
+        isAdmin: true,
+      }),
+      true
+    );
+    // Session started after forcedLogoutAt -> stays logged in
+    assert.equal(
+      shouldEnforceForcedLogout({
+        forcedLogoutAt: 2000,
+        sessionStart: 2500,
+        isAdmin: true,
+      }),
+      false
+    );
+    // Already handled forcedLogoutAt prior to fresh sign-in -> stays logged in
+    assert.equal(
+      shouldEnforceForcedLogout({
+        forcedLogoutAt: 2000,
+        sessionStart: 1500,
+        lastHandledForcedLogoutAt: 2000,
+        isAdmin: true,
+      }),
+      false
+    );
+  });
 });
-
-
-

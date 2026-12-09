@@ -241,5 +241,28 @@ export function isTruncatedOrIncompleteAiReply(rawReply: string): boolean {
   return false;
 }
 
+export interface ForcedLogoutCheckInput {
+  forcedLogoutAt: number;
+  sessionStart: number;
+  lastHandledForcedLogoutAt?: number;
+  isAdmin?: boolean;
+}
 
-
+/**
+ * Determines whether a session must be forcibly signed out by a global "Log Out All" signal.
+ * Enforces logout across ALL active sessions (both regular users and administrators)
+ * whenever `forcedLogoutAt > sessionStart` and this specific `forcedLogoutAt` timestamp
+ * has not already been handled prior to the user's current login.
+ */
+export function shouldEnforceForcedLogout(input: ForcedLogoutCheckInput): boolean {
+  const forcedLogoutAt = Number(input?.forcedLogoutAt || 0);
+  const sessionStart = Number(input?.sessionStart || 0);
+  const lastHandled = Number(input?.lastHandledForcedLogoutAt || 0);
+  if (!Number.isFinite(forcedLogoutAt) || forcedLogoutAt <= 0) {
+    return false;
+  }
+  if (Number.isFinite(lastHandled) && lastHandled >= forcedLogoutAt) {
+    return false;
+  }
+  return forcedLogoutAt > sessionStart;
+}
