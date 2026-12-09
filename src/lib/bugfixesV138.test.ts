@@ -11,9 +11,11 @@ import {
 } from "./aiActionParser";
 import {
   isBillOnUdhar,
+  getBillUdharBreakdown,
   getReceiptPaymentStatus,
   buildThermalReceiptHtml,
 } from "./receiptHelpers";
+import { resolveUdharPaymentSplit } from "./firestore/costBatchUtils";
 import { computeCenterSquareCrop } from "./imageUtils";
 
 test("Paid -> Put on Udhar -> Print shows UDHAR DUE and never PAID", () => {
@@ -66,6 +68,53 @@ test("Paid -> Put on Udhar -> Print shows UDHAR DUE and never PAID", () => {
   assert.match(settledHtml, />PAID</);
   assert.match(settledHtml, /Total Paid/i);
   assert.doesNotMatch(settledHtml, /UDHAR DUE/i);
+});
+
+test("Hold Put on Udhar partial payment split (₹150 bill -> ₹100 paid now, ₹50 on Udhar)", () => {
+  const split = resolveUdharPaymentSplit(150, 100);
+  assert.deepEqual(split, {
+    billTotal: 150,
+    paidAmount: 100,
+    udharAmount: 50,
+    isPartialUdhar: true,
+  });
+
+  const partialUdharBill = {
+    id: "BILL-150",
+    date: Date.UTC(2026, 11, 8, 12, 0),
+    total: 150,
+    isUdhar: true,
+    status: "on_hold" as const,
+    udharPaidAmount: 100,
+    udharAmount: 50,
+    customerName: "Suman Das",
+    customerPhone: "9123456789",
+    udhaarNote: "Paid 100 cash, 50 remaining",
+    items: [{ productId: "p2", name: "Egg Roll", price: 50, quantity: 3 }],
+  };
+
+  const breakdown = getBillUdharBreakdown(partialUdharBill);
+  assert.equal(breakdown.billTotal, 150);
+  assert.equal(breakdown.paidAmount, 100);
+  assert.equal(breakdown.udharAmount, 50);
+  assert.equal(breakdown.isUdhar, true);
+  assert.equal(breakdown.isPartialUdhar, true);
+
+  const paymentStatus = getReceiptPaymentStatus(partialUdharBill);
+  assert.equal(paymentStatus.isUdhar, true);
+  assert.equal(paymentStatus.isPartialUdhar, true);
+  assert.equal(paymentStatus.badgeLabel, "PARTIAL UDHAR");
+  assert.equal(paymentStatus.paidAmount, 100);
+  assert.equal(paymentStatus.udharAmount, 50);
+
+  const html = buildThermalReceiptHtml(partialUdharBill);
+  assert.match(html, />PARTIAL UDHAR</);
+  assert.match(html, /Bill Total/);
+  assert.match(html, /₹150/);
+  assert.match(html, /Paid Now/);
+  assert.match(html, /₹100/);
+  assert.match(html, /Udhar Due/);
+  assert.match(html, /₹50/);
 });
 
 test("Buzz AI parser strips fenced JSON missing type and normalizes quantity -> stock and ₹ price", () => {

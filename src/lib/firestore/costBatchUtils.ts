@@ -379,6 +379,8 @@ export interface Bill {
     customerPhone?: string;
     udhaarNote?: string;
     isUdhar?: boolean;
+    udharPaidAmount?: number;
+    udharAmount?: number;
     linkedOtherCostId?: string;
     costCategory?: 'borrow' | 'due';
 }
@@ -388,9 +390,49 @@ export interface UdhaarHoldOptions {
     customerName?: string;
     customerPhone?: string;
     udhaarNote?: string;
+    paidAmount?: number;
+    udharAmount?: number;
     linkToOtherCosts?: boolean;
     costCategory?: 'borrow' | 'due';
 }
+
+export interface UdharPaymentSplit {
+    billTotal: number;
+    paidAmount: number;
+    udharAmount: number;
+    isPartialUdhar: boolean;
+}
+
+export const resolveUdharPaymentSplit = (
+    rawTotal: number,
+    rawPaidAmount?: number | null,
+    rawUdharAmount?: number | null
+): UdharPaymentSplit => {
+    const billTotal = Math.min(10000, Math.max(0, Math.round((Number(rawTotal) || 0) * 100) / 100));
+    if (billTotal <= 0) {
+        return { billTotal: 0, paidAmount: 0, udharAmount: 0, isPartialUdhar: false };
+    }
+    let paidAmount = 0;
+    if (rawPaidAmount !== undefined && rawPaidAmount !== null && !Number.isNaN(Number(rawPaidAmount))) {
+        paidAmount = Math.min(billTotal, Math.max(0, Math.round(Number(rawPaidAmount) * 100) / 100));
+    } else if (
+        rawUdharAmount !== undefined &&
+        rawUdharAmount !== null &&
+        !Number.isNaN(Number(rawUdharAmount)) &&
+        Number(rawUdharAmount) >= 0 &&
+        Number(rawUdharAmount) <= billTotal
+    ) {
+        const clampedUdhar = Math.min(billTotal, Math.max(0, Math.round(Number(rawUdharAmount) * 100) / 100));
+        paidAmount = Math.max(0, Math.round((billTotal - clampedUdhar) * 100) / 100);
+    }
+    const udharAmount = Math.max(0, Math.round((billTotal - paidAmount) * 100) / 100);
+    return {
+        billTotal,
+        paidAmount,
+        udharAmount,
+        isPartialUdhar: paidAmount > 0 && udharAmount > 0,
+    };
+};
 
 export const getUdhaarOtherCostDocId = (billId: string): string => `udhaar_bill_${billId}`;
 
@@ -402,7 +444,8 @@ export const syncUdhaarOtherCost = async (
     existingCostId?: string
 ): Promise<string | undefined> => {
     const costId = existingCostId || getUdhaarOtherCostDocId(billId);
-    if (!options.isHold || !options.linkToOtherCosts) {
+    const split = resolveUdharPaymentSplit(total, options.paidAmount, options.udharAmount);
+    if (!options.isHold || !options.linkToOtherCosts || split.udharAmount <= 0) {
         await removeUdhaarOtherCost(billId, existingCostId);
         return undefined;
     }
@@ -419,7 +462,10 @@ export const syncUdhaarOtherCost = async (
         id: costId,
         title: fullTitle,
         name: fullTitle,
-        amount: Math.min(10000, Math.max(0, Number(total) || 0)),
+        amount: split.udharAmount,
+        billTotal: split.billTotal,
+        paidAmount: split.paidAmount,
+        udharAmount: split.udharAmount,
         category: options.costCategory === 'due' ? 'due' : 'borrow',
         date: Date.now(),
         ownerId: ownerId || 'offline_user',

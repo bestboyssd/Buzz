@@ -780,10 +780,22 @@ export function OtherCosts() {
                                 {/* Bottom Action Row for Linked Udhar Bills */}
                                 {item.linkedBillId && (
                                     <div className="mt-3 pt-2.5 border-t border-slate-200/70 dark:border-white/[0.06] flex items-center justify-between gap-2">
-                                        <div className="flex items-center gap-2 min-w-0">
+                                        <div className="flex items-center gap-2 min-w-0 flex-wrap">
                                             <span className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/20 text-[10px] font-extrabold uppercase tracking-wider whitespace-nowrap shrink-0">
                                                 Udhar #{shortBillId}
                                             </span>
+                                            {(() => {
+                                                const paidAmt = Number((item as any).paidAmount ?? linkedBill?.udharPaidAmount ?? 0) || 0;
+                                                const billTot = Number((item as any).billTotal ?? linkedBill?.total ?? 0) || 0;
+                                                if (paidAmt > 0 && billTot > paidAmt) {
+                                                    return (
+                                                        <span className="px-2 py-0.5 rounded-md bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 text-[10px] font-bold font-mono whitespace-nowrap shrink-0">
+                                                            Paid ₹{formatPrice(paidAmt)} / ₹{formatPrice(billTot)}
+                                                        </span>
+                                                    );
+                                                }
+                                                return null;
+                                            })()}
                                             {subDetail && (
                                                 <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
                                                     {subDetail}

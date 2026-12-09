@@ -123,6 +123,19 @@ export const normalizeAndDedupeBills = (rawBills: any[]): Bill[] => {
         const linkedOtherCostId = payload.linkedOtherCostId ? String(payload.linkedOtherCostId).trim() : '';
         const costCategory =
             payload.costCategory === 'due' ? 'due' : payload.costCategory === 'borrow' ? 'borrow' : undefined;
+        const isUdharFlag = Boolean(payload.isUdhar || payload.status === 'on_udhar');
+        const rawPaidAmt = Number(payload.udharPaidAmount);
+        const rawUdharAmt = Number(payload.udharAmount);
+        const udharPaidAmount =
+            isUdharFlag && Number.isFinite(rawPaidAmt) && rawPaidAmt > 0 && rawPaidAmt < computedTotal
+                ? Math.round(rawPaidAmt * 100) / 100
+                : undefined;
+        const udharAmount =
+            isUdharFlag && udharPaidAmount !== undefined
+                ? Math.max(0, Math.round((computedTotal - udharPaidAmount) * 100) / 100)
+                : isUdharFlag && Number.isFinite(rawUdharAmt) && rawUdharAmt > 0 && rawUdharAmt < computedTotal
+                ? Math.round(rawUdharAmt * 100) / 100
+                : undefined;
         const normalized: Bill = {
             ...payload,
             id: idStr,
@@ -130,13 +143,17 @@ export const normalizeAndDedupeBills = (rawBills: any[]): Bill[] => {
             total: computedTotal,
             date: dateVal,
             status: payload.status === 'on_hold' ? 'on_hold' : 'completed',
-            isUdhar: Boolean(payload.isUdhar || payload.status === 'on_udhar'),
+            isUdhar: isUdharFlag,
+            ...(udharPaidAmount !== undefined ? { udharPaidAmount } : {}),
+            ...(udharAmount !== undefined ? { udharAmount } : {}),
             ...(custName ? { customerName: custName } : {}),
             ...(custPhone ? { customerPhone: custPhone } : {}),
             ...(udhaarNote ? { udhaarNote } : {}),
             ...(linkedOtherCostId ? { linkedOtherCostId } : {}),
             ...(costCategory ? { costCategory } : {}),
         };
+        if (udharPaidAmount === undefined) delete (normalized as any).udharPaidAmount;
+        if (udharAmount === undefined) delete (normalized as any).udharAmount;
         if (!custName) delete (normalized as any).customerName;
         if (!custPhone) delete (normalized as any).customerPhone;
         if (!udhaarNote) delete (normalized as any).udhaarNote;

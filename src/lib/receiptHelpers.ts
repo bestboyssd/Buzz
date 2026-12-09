@@ -10,9 +10,64 @@ export function isBillOnUdhar(bill: Partial<Bill> | null | undefined): boolean {
   return Boolean(bill.isUdhar || (bill.status as string) === "on_udhar");
 }
 
+export interface BillUdharBreakdown {
+  billTotal: number;
+  paidAmount: number;
+  udharAmount: number;
+  isUdhar: boolean;
+  isPartialUdhar: boolean;
+}
+
+/**
+ * Resolves the exact paid vs. unpaid Udhar split for any bill.
+ * - For normal paid bills: `paidAmount = billTotal`, `udharAmount = 0`.
+ * - For 100% Udhar bills: `paidAmount = 0`, `udharAmount = billTotal`.
+ * - For partial-payment Udhar bills (e.g. ₹150 total, ₹100 paid, ₹50 Udhar):
+ *   `paidAmount = 100`, `udharAmount = 50`, `isPartialUdhar = true`.
+ */
+export function getBillUdharBreakdown(
+  bill: Partial<Bill> | null | undefined
+): BillUdharBreakdown {
+  const billTotal = Math.max(0, Math.round((Number(bill?.total) || 0) * 100) / 100);
+  const udhar = isBillOnUdhar(bill);
+  if (!udhar || billTotal <= 0) {
+    return {
+      billTotal,
+      paidAmount: billTotal,
+      udharAmount: 0,
+      isUdhar: false,
+      isPartialUdhar: false,
+    };
+  }
+
+  const rawPaid = Number((bill as any)?.udharPaidAmount);
+  const rawUdhar = Number((bill as any)?.udharAmount);
+  let paidAmount = 0;
+
+  if (Number.isFinite(rawPaid) && rawPaid > 0 && rawPaid < billTotal) {
+    paidAmount = Math.round(rawPaid * 100) / 100;
+  } else if (Number.isFinite(rawUdhar) && rawUdhar > 0 && rawUdhar < billTotal) {
+    paidAmount = Math.max(0, Math.round((billTotal - rawUdhar) * 100) / 100);
+  }
+
+  const udharAmount = Math.max(0, Math.round((billTotal - paidAmount) * 100) / 100);
+  const isPartialUdhar = paidAmount > 0 && udharAmount > 0;
+
+  return {
+    billTotal,
+    paidAmount,
+    udharAmount,
+    isUdhar: true,
+    isPartialUdhar,
+  };
+}
+
 export interface ReceiptPaymentStatus {
   isUdhar: boolean;
+  isPartialUdhar: boolean;
   isOnHold: boolean;
+  paidAmount: number;
+  udharAmount: number;
   badgeLabel: string;
   escPosStatusLabel: string;
   totalLabel: string;
@@ -23,15 +78,18 @@ export interface ReceiptPaymentStatus {
 export function getReceiptPaymentStatus(
   bill: Partial<Bill> | null | undefined
 ): ReceiptPaymentStatus {
-  const udhar = isBillOnUdhar(bill);
-  const onHold = !udhar && bill?.status === "on_hold";
+  const breakdown = getBillUdharBreakdown(bill);
+  const onHold = !breakdown.isUdhar && bill?.status === "on_hold";
 
-  if (udhar) {
+  if (breakdown.isUdhar) {
     return {
       isUdhar: true,
+      isPartialUdhar: breakdown.isPartialUdhar,
       isOnHold: false,
-      badgeLabel: "UDHAR DUE",
-      escPosStatusLabel: "UDHAR (UNPAID)",
+      paidAmount: breakdown.paidAmount,
+      udharAmount: breakdown.udharAmount,
+      badgeLabel: breakdown.isPartialUdhar ? "PARTIAL UDHAR" : "UDHAR DUE",
+      escPosStatusLabel: breakdown.isPartialUdhar ? "PARTIAL UDHAR" : "UDHAR (UNPAID)",
       totalLabel: "Udhar Due",
       escPosTotalLabel: "UDHAR DUE",
       statusClass: "status-outline",
@@ -41,7 +99,10 @@ export function getReceiptPaymentStatus(
   if (onHold) {
     return {
       isUdhar: false,
+      isPartialUdhar: false,
       isOnHold: true,
+      paidAmount: 0,
+      udharAmount: 0,
       badgeLabel: "ON HOLD",
       escPosStatusLabel: "ON HOLD",
       totalLabel: "Hold Total",
@@ -52,7 +113,10 @@ export function getReceiptPaymentStatus(
 
   return {
     isUdhar: false,
+    isPartialUdhar: false,
     isOnHold: false,
+    paidAmount: breakdown.billTotal,
+    udharAmount: 0,
     badgeLabel: "PAID",
     escPosStatusLabel: "PAID",
     totalLabel: "Total Paid",
@@ -380,9 +444,11 @@ export function buildThermalReceiptHtml(bill: Bill): string {
     ${discountAmount > 0 ? `<div class="sum-row"><span>Items Subtotal</span><span class="mono">₹${formatPrice(itemsSubtotal)}</span></div>` : ""}
     ${discountAmount > 0 ? `<div class="sum-row"><span>Discount</span><span class="mono">-₹${formatPrice(discountAmount)}</span></div>` : ""}
     <div class="sum-row"><span>Total Quantity</span><span class="mono">${totalUnits} units</span></div>
+    ${paymentStatus.isPartialUdhar ? `<div class="sum-row"><span>Bill Total</span><span class="mono">₹${formatPrice(bill.total)}</span></div>` : ""}
+    ${paymentStatus.isPartialUdhar ? `<div class="sum-row"><span>Paid Now</span><span class="mono">₹${formatPrice(paymentStatus.paidAmount)}</span></div>` : ""}
     <div class="grand-box">
       <span class="grand-label">${paymentStatus.totalLabel}</span>
-      <span class="grand-val mono">₹${formatPrice(bill.total)}</span>
+      <span class="grand-val mono">₹${formatPrice(paymentStatus.isUdhar ? paymentStatus.udharAmount : bill.total)}</span>
     </div>
   </div>
   <div class="footer">
@@ -392,3 +458,4 @@ export function buildThermalReceiptHtml(bill: Bill): string {
 </body>
 </html>`;
 }
+

@@ -10,6 +10,7 @@ import { useAuth } from '../lib/AuthContext';
 import { triggerHaptic } from '../lib/haptics';
 import { BillReceiptModal } from '../components/BillReceiptModal';
 import { SwipeToDeleteItem } from '../components/SwipeToDeleteItem';
+import { getBillUdharBreakdown } from '../lib/receiptHelpers';
 import { formatPrice, useOptimizedTransition, useHardwareAcceleration, isPerformanceModeEnabled } from '../lib/utils';
 
 const formatDateToDMY = (timestamp: number | string | Date) => {
@@ -271,21 +272,39 @@ export function AllBills() {
                                     #{bill.id?.slice(-5) || '00000'}
                                   </div>
                                   <div className="min-w-0">
-                                    <div className="flex items-center gap-2 flex-wrap">
-                                      <p className="font-medium text-slate-900 dark:text-slate-100">Bill</p>
-                                      {bill.isUdhar && (
-                                        <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-400 text-[10px] font-bold uppercase tracking-wide">On Udhar</span>
-                                      )}
-                                      {bill.status === 'on_hold' && (
-                                        <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-400 text-[10px] font-bold uppercase tracking-wide">On Hold</span>
-                                      )}
-                                      {bill.pendingOfflineSync && (
-                                        <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 text-[10px] font-bold uppercase tracking-wide border border-amber-500/25">Pending Sync</span>
-                                      )}
-                                    </div>
-                                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                                      {formatDateToDMY(bill.date)} • {new Date(bill.date).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}
-                                    </p>
+                                    {(() => {
+                                      const udharBreakdown = getBillUdharBreakdown(bill);
+                                      return (
+                                        <>
+                                          <div className="flex items-center gap-2 flex-wrap">
+                                            <p className="font-medium text-slate-900 dark:text-slate-100">
+                                              {bill.customerName && bill.customerName !== 'Walk-in Customer'
+                                                ? bill.customerName
+                                                : 'Bill'}
+                                            </p>
+                                            {bill.isUdhar && (
+                                              <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-400 text-[10px] font-bold uppercase tracking-wide">
+                                                {udharBreakdown.isPartialUdhar
+                                                  ? `Partial Udhar · ₹${formatPrice(udharBreakdown.udharAmount)} Due`
+                                                  : 'On Udhar'}
+                                              </span>
+                                            )}
+                                            {bill.status === 'on_hold' && !bill.isUdhar && (
+                                              <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-400 text-[10px] font-bold uppercase tracking-wide">On Hold</span>
+                                            )}
+                                            {bill.pendingOfflineSync && (
+                                              <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 text-[10px] font-bold uppercase tracking-wide border border-amber-500/25">Pending Sync</span>
+                                            )}
+                                          </div>
+                                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                                            {formatDateToDMY(bill.date)} • {new Date(bill.date).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}
+                                            {udharBreakdown.isPartialUdhar
+                                              ? ` • Paid ₹${formatPrice(udharBreakdown.paidAmount)} / ₹${formatPrice(udharBreakdown.billTotal)}`
+                                              : ''}
+                                          </p>
+                                        </>
+                                      );
+                                    })()}
                                   </div>
                                 </div>
                                 <span className="font-bold text-slate-900 dark:text-slate-100 font-mono text-lg shrink-0">₹{formatPrice(bill.total)}</span>

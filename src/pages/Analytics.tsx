@@ -55,6 +55,7 @@ import {
   shouldTriggerSheetUpwardDragShake,
   SHEET_HANDLE_SHAKE_KEYFRAMES,
 } from '../lib/adminAccountUtils';
+import { getBillUdharBreakdown } from '../lib/receiptHelpers';
 
 type TimeframeTab = '30days' | 'year';
 type AiFeatureTab = 'buy_next' | 'velocity' | 'patterns' | 'advisor';
@@ -371,11 +372,25 @@ export function Analytics() {
 
   const { chartData, totalAmount, totalCogs, grossProductProfit } = useMemo(() => {
     type ChartPoint = { name: string; total: number; profit: number; timestamp?: number; month?: number; year?: number };
-    const isCountableCompletedBill = (bill: any) =>
-      bill.status !== 'on_hold' &&
-      bill.status !== 'on_udhar' &&
-      bill.status !== 'cancelled' &&
-      !bill.isUdhar;
+    const getBillCollectedShare = (bill: any): { collectedAmount: number; ratio: number } => {
+      if (bill.status === 'on_hold' || bill.status === 'cancelled') {
+        if (!bill.isUdhar && bill.status !== 'on_udhar') {
+          return { collectedAmount: 0, ratio: 0 };
+        }
+      }
+      const breakdown = getBillUdharBreakdown(bill);
+      if (breakdown.isUdhar) {
+        if (breakdown.isPartialUdhar && breakdown.billTotal > 0) {
+          return {
+            collectedAmount: breakdown.paidAmount,
+            ratio: breakdown.paidAmount / breakdown.billTotal,
+          };
+        }
+        return { collectedAmount: 0, ratio: 0 };
+      }
+      const billTot = Number(bill.total) || 0;
+      return { collectedAmount: billTot, ratio: billTot > 0 ? 1 : 0 };
+    };
 
     if (activeTab === '30days') {
       const data: ChartPoint[] = [];
@@ -397,7 +412,8 @@ export function Analytics() {
       let cogsSum = 0;
       let profitSum = 0;
       bills.forEach((bill) => {
-        if (!isCountableCompletedBill(bill)) return;
+        const { collectedAmount, ratio } = getBillCollectedShare(bill);
+        if (collectedAmount <= 0 || ratio <= 0) return;
         const billTs = new Date(bill.date).getTime();
         if (Number.isNaN(billTs)) return;
         // Bills use 12:00 AM midnight cutoff because billing stops around 11:30 PM
@@ -406,12 +422,13 @@ export function Analytics() {
 
         const point = data.find((d) => d.timestamp === billDate.getTime());
         if (point) {
-          const billTotal = Number(bill.total) || 0;
-          point.total += billTotal;
+          point.total += collectedAmount;
           const { billCogs, billProfit } = computeBillCostAndProfit(bill, billTs);
-          cogsSum += billCogs;
-          profitSum += billProfit;
-          point.profit += billProfit;
+          const scaledCogs = Math.round(billCogs * ratio * 100) / 100;
+          const scaledProfit = Math.round(billProfit * ratio * 100) / 100;
+          cogsSum += scaledCogs;
+          profitSum += scaledProfit;
+          point.profit += scaledProfit;
         }
       });
 
@@ -440,7 +457,8 @@ export function Analytics() {
       let cogsSum = 0;
       let profitSum = 0;
       bills.forEach((bill) => {
-        if (!isCountableCompletedBill(bill)) return;
+        const { collectedAmount, ratio } = getBillCollectedShare(bill);
+        if (collectedAmount <= 0 || ratio <= 0) return;
         const billTs = new Date(bill.date).getTime();
         if (Number.isNaN(billTs)) return;
         const billDate = new Date(billTs);
@@ -448,12 +466,13 @@ export function Analytics() {
           (d) => d.month === billDate.getMonth() && d.year === billDate.getFullYear()
         );
         if (point) {
-          const billTotal = Number(bill.total) || 0;
-          point.total += billTotal;
+          point.total += collectedAmount;
           const { billCogs, billProfit } = computeBillCostAndProfit(bill, billTs);
-          cogsSum += billCogs;
-          profitSum += billProfit;
-          point.profit += billProfit;
+          const scaledCogs = Math.round(billCogs * ratio * 100) / 100;
+          const scaledProfit = Math.round(billProfit * ratio * 100) / 100;
+          cogsSum += scaledCogs;
+          profitSum += scaledProfit;
+          point.profit += scaledProfit;
         }
       });
 
@@ -539,10 +558,14 @@ export function Analytics() {
       const ts = new Date(b.date).getTime();
       if (Number.isNaN(ts)) return;
       if (ts >= billDayStart && ts <= billDayEnd) {
-        if (b.status === 'on_hold') {
-          heldBills.push(b);
-        } else if (b.isUdhar || (b as any).status === 'on_udhar') {
+        const breakdown = getBillUdharBreakdown(b);
+        if (breakdown.isUdhar) {
           udharBills.push(b);
+          if (breakdown.isPartialUdhar) {
+            completedBills.push(b);
+          }
+        } else if (b.status === 'on_hold') {
+          heldBills.push(b);
         } else {
           completedBills.push(b);
         }
@@ -578,9 +601,15 @@ export function Analytics() {
       if (firstBillTs === null || ts < firstBillTs) firstBillTs = ts;
       if (lastBillTs === null || ts > lastBillTs) lastBillTs = ts;
 
-      const billTotal = Number(bill.total) || 0;
-      const billDiscount = Math.max(0, Number(bill.discount) || 0);
-      grossSales += billTotal;
+      const breakdown = getBillUdharBreakdown(bill);
+      const rawBillTotal = Number(bill.total) || 0;
+      const collectedTotal = breakdown.isPartialUdhar ? breakdown.paidAmount : rawBillTotal;
+      const paidRatio =
+        breakdown.isPartialUdhar && rawBillTotal > 0
+          ? breakdown.paidAmount / rawBillTotal
+          : 1;
+      const billDiscount = Math.max(0, Number(bill.discount) || 0) * paidRatio;
+      grossSales += collectedTotal;
       totalDiscount += billDiscount;
 
       const cashierName = String(bill.userName || bill.billerName || 'Store Counter').trim() || 'Store Counter';
@@ -588,7 +617,7 @@ export function Analytics() {
         cashierMap[cashierName] = { name: cashierName, bills: 0, sales: 0, profit: 0 };
       }
       cashierMap[cashierName].bills += 1;
-      cashierMap[cashierName].sales += billTotal;
+      cashierMap[cashierName].sales += collectedTotal;
 
       let billCogs = 0;
       let billProfit = 0;
@@ -600,9 +629,9 @@ export function Analytics() {
         const sellPrice = Math.max(0, Number(item.price) || 0);
         const unitCost = resolveItemUnitCost(item, ts);
         const hasBuyPrice = unitCost > 0;
-        const itemRev = sellPrice * qty;
+        const itemRev = sellPrice * qty * paidRatio;
         // If buy price is NOT set (unitCost <= 0), itemCogs = 0 and itemProfit = 0 (not added to profit)
-        const itemCogs = hasBuyPrice ? unitCost * qty : 0;
+        const itemCogs = hasBuyPrice ? unitCost * qty * paidRatio : 0;
         const itemProfit = hasBuyPrice ? itemRev - itemCogs : 0;
         if (hasBuyPrice) hasAnyPricedItem = true;
 
@@ -627,7 +656,7 @@ export function Analytics() {
         }
         itemSoldMap[key].qty += qty;
         if (hasBuyPrice) {
-          itemSoldMap[key].pricedQty += qty;
+          itemSoldMap[key].pricedQty += qty * paidRatio;
         }
         itemSoldMap[key].revenue += itemRev;
         itemSoldMap[key].cogs += itemCogs;
@@ -674,7 +703,10 @@ export function Analytics() {
     const avgBillValue =
       completedBills.length > 0 ? Math.round(grossSales / completedBills.length) : 0;
     const heldBillsTotal = heldBills.reduce((s, b) => s + (Number(b.total) || 0), 0);
-    const udharBillsTotal = udharBills.reduce((s, b) => s + (Number(b.total) || 0), 0);
+    const udharBillsTotal = udharBills.reduce(
+      (s, b) => s + getBillUdharBreakdown(b).udharAmount,
+      0
+    );
 
     const cashiers = Object.values(cashierMap).sort((a, b) => b.sales - a.sales);
     const soldItems = Object.values(itemSoldMap).sort((a, b) => b.revenue - a.revenue);

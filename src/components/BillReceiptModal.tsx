@@ -146,6 +146,10 @@ export function BillReceiptModal({
   );
   const [customerPhone, setCustomerPhone] = useState(selectedBill.customerPhone || '');
   const [udhaarNote, setUdhaarNote] = useState(selectedBill.udhaarNote || '');
+  const [udharPaidInput, setUdharPaidInput] = useState(() => {
+    const paid = Number(selectedBill.udharPaidAmount) || 0;
+    return paid > 0 ? String(paid) : '';
+  });
   const [savingUdhaar, setSavingUdhaar] = useState(false);
   const { setCart, setEditingBill } = useCart();
   const navigate = useNavigate();
@@ -170,6 +174,8 @@ export function BillReceiptModal({
     );
     setCustomerPhone(selectedBill.customerPhone || '');
     setUdhaarNote(selectedBill.udhaarNote || '');
+    const paid = Number(selectedBill.udharPaidAmount) || 0;
+    setUdharPaidInput(paid > 0 ? String(paid) : '');
     setUdhaarError('');
   }, [selectedBill]);
 
@@ -182,6 +188,14 @@ export function BillReceiptModal({
       customerNameInputRef.current?.focus();
       return;
     }
+    const billTot = Math.max(0, Number(liveBillRef.current.total) || 0);
+    const parsedPaid = Math.max(0, Math.round((Number(udharPaidInput) || 0) * 100) / 100);
+    if (billTot > 0 && parsedPaid >= billTot) {
+      triggerHaptic('error');
+      setUdhaarError(`Paid Now must be less than the bill total (₹${formatPrice(billTot)}).`);
+      return;
+    }
+    const computedUdharAmount = Math.max(0, Math.round((billTot - parsedPaid) * 100) / 100);
     setUdhaarError('');
     setActionError('');
     setSavingUdhaar(true);
@@ -194,6 +208,8 @@ export function BillReceiptModal({
           customerName: trimmedName,
           customerPhone: customerPhone.trim(),
           udhaarNote: udhaarNote.trim(),
+          paidAmount: parsedPaid,
+          udharAmount: computedUdharAmount,
           linkToOtherCosts: true,
           costCategory: 'borrow',
         },
@@ -599,13 +615,27 @@ export function BillReceiptModal({
                           </p>
                         )}
                       </div>
-                      <div className="border-t border-dashed border-slate-300 dark:border-slate-700 pt-2 flex justify-between items-baseline">
-                        <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
-                          {livePaymentStatus.totalLabel}
-                        </span>
-                        <span className="text-sm font-extrabold text-indigo-600 dark:text-indigo-400">
-                          ₹{formatPrice(liveBill.total)}
-                        </span>
+                      <div className="border-t border-dashed border-slate-300 dark:border-slate-700 pt-2 space-y-1">
+                        {livePaymentStatus.isPartialUdhar && (
+                          <>
+                            <div className="flex justify-between items-baseline text-[10px]">
+                              <span className="font-semibold text-slate-500 dark:text-slate-400">Bill Total</span>
+                              <span className="font-bold text-slate-700 dark:text-slate-300">₹{formatPrice(liveBill.total)}</span>
+                            </div>
+                            <div className="flex justify-between items-baseline text-[10px]">
+                              <span className="font-semibold text-emerald-600 dark:text-emerald-400">Paid Now</span>
+                              <span className="font-bold text-emerald-600 dark:text-emerald-400">₹{formatPrice(livePaymentStatus.paidAmount)}</span>
+                            </div>
+                          </>
+                        )}
+                        <div className="flex justify-between items-baseline">
+                          <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
+                            {livePaymentStatus.totalLabel}
+                          </span>
+                          <span className="text-sm font-extrabold text-indigo-600 dark:text-indigo-400">
+                            ₹{formatPrice(livePaymentStatus.isUdhar ? livePaymentStatus.udharAmount : liveBill.total)}
+                          </span>
+                        </div>
                       </div>
                     </motion.div>
                   </div>
@@ -700,7 +730,9 @@ export function BillReceiptModal({
                             : 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
                         }`}
                       >
-                        {livePaymentStatus.isUdhar
+                        {livePaymentStatus.isPartialUdhar
+                          ? 'Partial Udhar'
+                          : livePaymentStatus.isUdhar
                           ? 'Udhar (Unpaid)'
                           : livePaymentStatus.isOnHold
                           ? 'On Hold'
@@ -719,8 +751,23 @@ export function BillReceiptModal({
                           : 'text-slate-900 dark:text-white'
                       }`}
                     >
-                      ₹{formatPrice(liveBill.total)}
+                      ₹{formatPrice(livePaymentStatus.isUdhar ? livePaymentStatus.udharAmount : liveBill.total)}
                     </p>
+                    {livePaymentStatus.isPartialUdhar && (
+                      <div className="mt-1.5 inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-200/60 dark:bg-slate-800/70 border border-slate-300/60 dark:border-white/[0.06] text-[10.5px] font-mono tabular-nums">
+                        <span className="text-slate-600 dark:text-slate-300 font-semibold">
+                          Bill: <strong>₹{formatPrice(liveBill.total)}</strong>
+                        </span>
+                        <span className="text-slate-400">·</span>
+                        <span className="text-emerald-600 dark:text-emerald-400 font-bold">
+                          Paid: ₹{formatPrice(livePaymentStatus.paidAmount)}
+                        </span>
+                        <span className="text-slate-400">·</span>
+                        <span className="text-amber-600 dark:text-amber-400 font-bold">
+                          Due: ₹{formatPrice(livePaymentStatus.udharAmount)}
+                        </span>
+                      </div>
+                    )}
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-1">
                       {formatDateToDMY(liveBill.date)} ·{' '}
                       {new Date(liveBill.date).toLocaleTimeString([], {
@@ -1034,12 +1081,21 @@ export function BillReceiptModal({
                   </motion.div>
                   <div>
                     <h3 className="text-base font-extrabold text-slate-900 dark:text-white leading-tight">
-                      Put on Udhar
+                      {livePaymentStatus.isUdhar ? 'Edit Udhar Details' : 'Put on Udhar'}
                     </h3>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
-                      Unpaid amount:{' '}
-                      <span className="font-mono font-bold text-amber-600 dark:text-amber-400">
+                      Bill Total:{' '}
+                      <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
                         ₹{formatPrice(Number(liveBill.total) || 0)}
+                      </span>{' '}
+                      · Udhar Due:{' '}
+                      <span className="font-mono font-bold text-amber-600 dark:text-amber-400">
+                        ₹{formatPrice(
+                          Math.max(
+                            0,
+                            (Number(liveBill.total) || 0) - (Number(udharPaidInput) || 0)
+                          )
+                        )}
                       </span>
                     </p>
                   </div>
@@ -1117,6 +1173,45 @@ export function BillReceiptModal({
 
                 <div>
                   <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                    Paid Now (₹) — Optional Partial Payment
+                  </label>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="relative">
+                      <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-xs font-mono font-extrabold text-emerald-600 dark:text-emerald-400">
+                        ₹
+                      </span>
+                      <input
+                        type="number"
+                        inputMode="decimal"
+                        min="0"
+                        step="any"
+                        value={udharPaidInput}
+                        onChange={(e) => {
+                          setUdharPaidInput(e.target.value);
+                          if (udhaarError) setUdhaarError('');
+                        }}
+                        placeholder="0 (Full Udhar)"
+                        className="w-full pl-8 pr-3 py-2.5 rounded-xl bg-emerald-500/[0.06] dark:bg-emerald-500/[0.08] border border-emerald-500/25 text-xs font-mono font-bold text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                      />
+                    </div>
+                    <div className="px-3 py-2 rounded-xl bg-amber-500/[0.08] border border-amber-500/25 flex flex-col justify-center">
+                      <span className="text-[9.5px] font-extrabold uppercase tracking-wider text-amber-700/80 dark:text-amber-300/80">
+                        Remaining On Udhar
+                      </span>
+                      <span className="text-xs font-mono font-extrabold text-amber-600 dark:text-amber-400 tabular-nums">
+                        ₹{formatPrice(
+                          Math.max(
+                            0,
+                            (Number(liveBill.total) || 0) - (Number(udharPaidInput) || 0)
+                          )
+                        )}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
                     Udhar Note (Optional)
                   </label>
                   <div className="relative">
@@ -1160,7 +1255,12 @@ export function BillReceiptModal({
                 >
                   {savingUdhaar
                     ? 'Saving...'
-                    : `Confirm Udhar · ₹${formatPrice(Number(liveBill.total) || 0)}`}
+                    : `Confirm Udhar · ₹${formatPrice(
+                        Math.max(
+                          0,
+                          (Number(liveBill.total) || 0) - (Number(udharPaidInput) || 0)
+                        )
+                      )}`}
                 </motion.button>
               </div>
             </motion.div>
@@ -1217,9 +1317,24 @@ export function BillReceiptModal({
           ))}
         </div>
 
+        {livePaymentStatus.isPartialUdhar && (
+          <div className="border-t border-dashed border-black pt-1.5 mb-2 text-xs space-y-0.5">
+            <div className="flex justify-between font-bold">
+              <span>Bill Total:</span>
+              <span className="font-mono">₹{formatPrice(Number(liveBill.total) || 0)}</span>
+            </div>
+            <div className="flex justify-between font-bold">
+              <span>Paid Now:</span>
+              <span className="font-mono">₹{formatPrice(livePaymentStatus.paidAmount)}</span>
+            </div>
+          </div>
+        )}
+
         <div className="flex justify-between items-center font-black border-2 border-black rounded px-2.5 py-2 text-sm">
           <span>{livePaymentStatus.escPosTotalLabel}</span>
-          <span className="font-mono text-base">₹{formatPrice(Number(liveBill.total) || 0)}</span>
+          <span className="font-mono text-base">
+            ₹{formatPrice(livePaymentStatus.isUdhar ? livePaymentStatus.udharAmount : Number(liveBill.total) || 0)}
+          </span>
         </div>
 
         <div className="text-center text-[11px] font-bold mt-4 pb-4">

@@ -8,7 +8,7 @@ import { useAuth } from '../lib/AuthContext';
 import { useGlobalProducts } from '../lib/ProductsContext';
 import { triggerHaptic } from '../lib/haptics';
 import { formatPrice, MAX_BILL_AMOUNT, useOptimizedTransition, useHardwareAcceleration, isPerformanceModeEnabled } from '../lib/utils';
-import { BadgeCheck, ShoppingCart, Minus, Plus, Trash2, ArrowLeft, PauseCircle, User, Phone, FileText, X } from 'lucide-react';
+import { BadgeCheck, ShoppingCart, Minus, Plus, Trash2, ArrowLeft, PauseCircle, User, Phone, FileText, X, Wallet } from 'lucide-react';
 import { ProfileMenu } from '../components/ProfileMenu';
 import { ProductImagePlaceholder } from '../components/ProductImagePlaceholder';
 import { getImageUrl } from '../lib/imageUtils';
@@ -38,37 +38,107 @@ export function Checkout() {
     itemsCount: number;
     isEdit: boolean;
     isHold?: boolean;
+    paidAmount?: number;
+    udharAmount?: number;
     customerName?: string;
     linkedToOtherCosts?: boolean;
   } | null>(null);
 
-  // Udhar Modal State
+  // Udhar Modal State ('full' on tap, 'partial' on hold)
   const [showHoldModal, setShowHoldModal] = useState(false);
+  const [udharModalMode, setUdharModalMode] = useState<'full' | 'partial'>('full');
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
   const [udhaarNote, setUdhaarNote] = useState("");
+  const [partialPaidInput, setPartialPaidInput] = useState("");
+  const [partialUdharInput, setPartialUdharInput] = useState("");
   const [udhaarError, setUdhaarError] = useState("");
   const customerNameInputRef = useRef<HTMLInputElement>(null);
+  const partialPaidInputRef = useRef<HTMLInputElement>(null);
 
-  const openHoldModal = () => {
+  const openHoldModal = (mode: 'full' | 'partial' = 'full') => {
     if (cart.length === 0 || isSubmitting) return;
     if (totalAmount <= 0) {
       triggerHaptic('error');
       setErrorMessage("Cannot put a ₹0 bill on Udhar. Please verify item prices and quantities.");
       return;
     }
-    triggerHaptic('selection');
+    triggerHaptic(mode === 'partial' ? 'heavy' : 'selection');
     const existingName = editingBill?.customerName?.trim() || "";
     setCustomerName(existingName === "Walk-in Customer" ? "" : existingName);
     setCustomerPhone(editingBill?.customerPhone || "");
     setUdhaarNote(editingBill?.udhaarNote || "");
+    const existingPaid = Number(editingBill?.udharPaidAmount || 0);
+    if (mode === 'partial') {
+      if (existingPaid > 0 && existingPaid < totalAmount) {
+        const rem = Math.max(0, Math.round((totalAmount - existingPaid) * 100) / 100);
+        setPartialPaidInput(String(existingPaid));
+        setPartialUdharInput(String(rem));
+      } else {
+        setPartialPaidInput("");
+        setPartialUdharInput(String(Math.round(totalAmount * 100) / 100));
+      }
+    } else {
+      setPartialPaidInput("");
+      setPartialUdharInput("");
+    }
+    setUdharModalMode(mode);
     setUdhaarError("");
     setShowHoldModal(true);
   };
 
+  const handlePartialPaidChange = (raw: string) => {
+    const cleaned = raw.replace(/[^0-9.]/g, '');
+    const parts = cleaned.split('.');
+    const normalized = parts.length > 2 ? `${parts[0]}.${parts.slice(1).join('')}` : cleaned;
+    setPartialPaidInput(normalized);
+    if (udhaarError) setUdhaarError("");
+    if (normalized === '' || normalized === '.') {
+      setPartialUdharInput(String(Math.round(totalAmount * 100) / 100));
+      return;
+    }
+    const parsedPaid = parseFloat(normalized);
+    if (!Number.isNaN(parsedPaid)) {
+      const clampedPaid = Math.min(totalAmount, Math.max(0, Math.round(parsedPaid * 100) / 100));
+      const remUdhar = Math.max(0, Math.round((totalAmount - clampedPaid) * 100) / 100);
+      setPartialUdharInput(String(remUdhar));
+    }
+  };
+
+  const handlePartialUdharChange = (raw: string) => {
+    const cleaned = raw.replace(/[^0-9.]/g, '');
+    const parts = cleaned.split('.');
+    const normalized = parts.length > 2 ? `${parts[0]}.${parts.slice(1).join('')}` : cleaned;
+    setPartialUdharInput(normalized);
+    if (udhaarError) setUdhaarError("");
+    if (normalized === '' || normalized === '.') {
+      setPartialPaidInput(String(Math.round(totalAmount * 100) / 100));
+      return;
+    }
+    const parsedUdhar = parseFloat(normalized);
+    if (!Number.isNaN(parsedUdhar)) {
+      const clampedUdhar = Math.min(totalAmount, Math.max(0, Math.round(parsedUdhar * 100) / 100));
+      const remPaid = Math.max(0, Math.round((totalAmount - clampedUdhar) * 100) / 100);
+      setPartialPaidInput(String(remPaid));
+    }
+  };
+
+  const parsedPartialPaid = useMemo(() => {
+    const v = parseFloat(partialPaidInput);
+    if (Number.isNaN(v) || v <= 0) return 0;
+    return Math.min(totalAmount, Math.max(0, Math.round(v * 100) / 100));
+  }, [partialPaidInput, totalAmount]);
+
+  const parsedPartialUdhar = useMemo(() => {
+    return Math.max(0, Math.round((totalAmount - parsedPartialPaid) * 100) / 100);
+  }, [totalAmount, parsedPartialPaid]);
+
   const holdTimerRef = useRef<number | null>(null);
   const holdTriggeredRef = useRef<boolean>(false);
   const pointerStartRef = useRef<{ x: number; y: number } | null>(null);
+  const udharHoldTimerRef = useRef<number | null>(null);
+  const udharHoldTriggeredRef = useRef<boolean>(false);
+  const udharPointerStartRef = useRef<{ x: number; y: number } | null>(null);
   const redirectTimerRef = useRef<number | null>(null);
   const checkoutCompletedRef = useRef<boolean>(false);
 
@@ -93,6 +163,41 @@ export function Checkout() {
     }
   };
 
+  const clearUdharHoldTimer = () => {
+    if (udharHoldTimerRef.current !== null) {
+      window.clearTimeout(udharHoldTimerRef.current);
+      udharHoldTimerRef.current = null;
+    }
+  };
+
+  const startUdharButtonHold = (e: React.PointerEvent) => {
+    if (isSubmitting || cart.length === 0) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    clearUdharHoldTimer();
+    udharHoldTriggeredRef.current = false;
+    udharPointerStartRef.current = { x: e.clientX, y: e.clientY };
+
+    udharHoldTimerRef.current = window.setTimeout(() => {
+      udharHoldTimerRef.current = null;
+      udharHoldTriggeredRef.current = true;
+      openHoldModal('partial');
+    }, 420);
+  };
+
+  const moveUdharButtonHold = (e: React.PointerEvent) => {
+    if (!udharPointerStartRef.current || udharHoldTimerRef.current === null) return;
+    const dx = e.clientX - udharPointerStartRef.current.x;
+    const dy = e.clientY - udharPointerStartRef.current.y;
+    if (Math.hypot(dx, dy) > 10) {
+      clearUdharHoldTimer();
+    }
+  };
+
+  const endUdharButtonHold = () => {
+    clearUdharHoldTimer();
+    udharPointerStartRef.current = null;
+  };
+
   useEffect(() => {
     let errTimer: number | undefined;
     const handleMaxBillLimit = (e: Event) => {
@@ -107,6 +212,7 @@ export function Checkout() {
     window.addEventListener('maxBillLimitReached', handleMaxBillLimit);
     return () => {
       clearHoldTimer();
+      clearUdharHoldTimer();
       if (redirectTimerRef.current !== null) {
         window.clearTimeout(redirectTimerRef.current);
         redirectTimerRef.current = null;
@@ -319,10 +425,14 @@ export function Checkout() {
         );
 
         if (user) {
+          const paidNowVal = Number(holdOptions?.paidAmount || 0);
+          const udharRemVal = Math.max(0, Math.round((snapshotTotal - paidNowVal) * 100) / 100);
           logActivity(
             'checkout',
             isHoldOrder
-              ? `Updated Hold / Udhaar bill #${editingBill.id} for ${holdOptions?.customerName?.trim()} (₹${formatPrice(snapshotTotal)}).`
+              ? paidNowVal > 0
+                ? `Updated Partial Udhar bill #${editingBill.id} for ${holdOptions?.customerName?.trim()} (Paid: ₹${formatPrice(paidNowVal)} · Udhar: ₹${formatPrice(udharRemVal)} / Total: ₹${formatPrice(snapshotTotal)}).`
+                : `Updated Hold / Udhaar bill #${editingBill.id} for ${holdOptions?.customerName?.trim()} (₹${formatPrice(snapshotTotal)}).`
               : `Edited transaction bill #${editingBill.id} (New Total: ₹${formatPrice(snapshotTotal)}) with ${snapshotUnits} items.`,
             user.uid,
             user.displayName || 'User',
@@ -342,10 +452,14 @@ export function Checkout() {
         );
 
         if (user) {
+          const paidNowVal = Number(holdOptions?.paidAmount || 0);
+          const udharRemVal = Math.max(0, Math.round((snapshotTotal - paidNowVal) * 100) / 100);
           logActivity(
             'checkout',
             isHoldOrder
-              ? `Placed bill on hold / Udhaar for ${holdOptions?.customerName?.trim()} (Total: ₹${formatPrice(snapshotTotal)}).`
+              ? paidNowVal > 0
+                ? `Placed partial Udhar bill for ${holdOptions?.customerName?.trim()} (Paid: ₹${formatPrice(paidNowVal)} · Udhar Due: ₹${formatPrice(udharRemVal)} / Total: ₹${formatPrice(snapshotTotal)}).`
+                : `Placed bill on hold / Udhaar for ${holdOptions?.customerName?.trim()} (Total: ₹${formatPrice(snapshotTotal)}).`
               : `Created transaction bill (Total: ₹${formatPrice(snapshotTotal)}) with ${snapshotUnits} items.`,
             user.uid,
             user.displayName || 'User',
@@ -354,6 +468,10 @@ export function Checkout() {
         }
       }
 
+      const paidNowSummary = isHoldOrder ? Math.max(0, Number(holdOptions?.paidAmount || 0)) : snapshotTotal;
+      const udharDueSummary = isHoldOrder
+        ? Math.max(0, Math.round((snapshotTotal - paidNowSummary) * 100) / 100)
+        : 0;
       triggerHaptic('success');
       setCompletedSummary({
         total: snapshotTotal,
@@ -361,6 +479,8 @@ export function Checkout() {
         itemsCount: snapshotItemsCount,
         isEdit: snapshotIsEdit,
         isHold: isHoldOrder,
+        paidAmount: paidNowSummary,
+        udharAmount: udharDueSummary,
         customerName: holdOptions?.customerName?.trim() || undefined,
         linkedToOtherCosts: Boolean(isHoldOrder && holdOptions?.linkToOtherCosts),
       });
@@ -869,9 +989,26 @@ export function Checkout() {
                     <motion.button
                       type="button"
                       whileTap={{ scale: 0.97 }}
-                      onClick={openHoldModal}
+                      onContextMenu={(e) => e.preventDefault()}
+                      onPointerDown={startUdharButtonHold}
+                      onPointerMove={moveUdharButtonHold}
+                      onPointerUp={endUdharButtonHold}
+                      onPointerCancel={endUdharButtonHold}
+                      onPointerLeave={endUdharButtonHold}
+                      onClick={() => {
+                        if (udharHoldTriggeredRef.current) {
+                          udharHoldTriggeredRef.current = false;
+                          return;
+                        }
+                        openHoldModal(
+                          editingBill?.isUdhar && Number(editingBill?.udharPaidAmount) > 0
+                            ? 'partial'
+                            : 'full'
+                        );
+                      }}
                       disabled={isSubmitting}
-                      className="sm:col-span-5 h-12 sm:h-13 px-3.5 bg-amber-500/12 hover:bg-amber-500/20 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 border border-amber-500/30 font-bold rounded-2xl flex justify-center items-center gap-2 transition-colors text-xs sm:text-sm disabled:opacity-50 cursor-pointer"
+                      title="Tap for full Udhar · Hold for partial payment + Udhar"
+                      className="sm:col-span-5 h-12 sm:h-13 px-3.5 bg-amber-500/12 hover:bg-amber-500/20 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 border border-amber-500/30 font-bold rounded-2xl flex justify-center items-center gap-2 transition-colors text-xs sm:text-sm disabled:opacity-50 cursor-pointer select-none"
                     >
                       <User size={16} className="shrink-0" />
                       <span className="truncate">
@@ -964,7 +1101,9 @@ export function Checkout() {
 
                 <h2 className="text-lg font-extrabold tracking-tight text-slate-900 dark:text-white">
                   {completedSummary?.isHold
-                    ? 'Placed on Udhar'
+                    ? (completedSummary.paidAmount || 0) > 0
+                      ? 'Partial Udhar Saved'
+                      : 'Placed on Udhar'
                     : completedSummary?.isEdit
                     ? 'Bill Updated'
                     : 'Payment Recorded'}
@@ -984,20 +1123,37 @@ export function Checkout() {
                 </p>
 
                 {completedSummary && (
-                  <div className="mt-4 w-full py-2.5 px-4 rounded-2xl bg-slate-50 dark:bg-slate-900/90 border border-slate-200/70 dark:border-white/[0.06] flex items-center justify-between">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-                      {completedSummary.isHold ? 'Udhar / Unpaid' : 'Collected'}
-                    </span>
-                    <span
-                      className={`text-lg font-extrabold font-mono tabular-nums ${
-                        completedSummary.isHold
-                          ? 'text-amber-600 dark:text-amber-400'
-                          : 'text-emerald-600 dark:text-emerald-400'
-                      }`}
-                    >
-                      ₹{formatPrice(completedSummary.total)}
-                    </span>
-                  </div>
+                  completedSummary.isHold && (completedSummary.paidAmount || 0) > 0 ? (
+                    <div className="mt-4 w-full py-2.5 px-3.5 rounded-2xl bg-slate-50 dark:bg-slate-900/90 border border-slate-200/70 dark:border-white/[0.06] space-y-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-bold text-slate-500 dark:text-slate-400">Paid Now</span>
+                        <span className="font-mono tabular-nums font-extrabold text-emerald-600 dark:text-emerald-400">
+                          ₹{formatPrice(completedSummary.paidAmount || 0)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-xs pt-1 border-t border-slate-200/70 dark:border-white/[0.06]">
+                        <span className="font-bold text-amber-600 dark:text-amber-400">Udhar Due</span>
+                        <span className="text-base font-extrabold font-mono tabular-nums text-amber-600 dark:text-amber-400">
+                          ₹{formatPrice(completedSummary.udharAmount || 0)}
+                        </span>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="mt-4 w-full py-2.5 px-4 rounded-2xl bg-slate-50 dark:bg-slate-900/90 border border-slate-200/70 dark:border-white/[0.06] flex items-center justify-between">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                        {completedSummary.isHold ? 'Udhar / Unpaid' : 'Collected'}
+                      </span>
+                      <span
+                        className={`text-lg font-extrabold font-mono tabular-nums ${
+                          completedSummary.isHold
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-emerald-600 dark:text-emerald-400'
+                        }`}
+                      >
+                        ₹{formatPrice(completedSummary.total)}
+                      </span>
+                    </div>
+                  )
                 )}
 
                 {/* Smooth Auto-Close Progress Bar */}
@@ -1018,7 +1174,7 @@ export function Checkout() {
           )}
           {showHoldModal && (
             <motion.div
-              key="udhaar-hold-modal"
+              key={`udhaar-hold-modal-${udharModalMode}`}
               initial={{ opacity: 0 }}
               animate={{ opacity: 1, transition: { duration: 0.22, ease: [0.22, 1, 0.36, 1] } }}
               exit={{ opacity: 0, transition: { duration: 0.16, ease: [0.4, 0, 1, 1] } }}
@@ -1048,19 +1204,35 @@ export function Checkout() {
                       initial={{ scale: 0.8, rotate: -10 }}
                       animate={{ scale: 1, rotate: 0 }}
                       transition={{ type: 'spring', stiffness: 500, damping: 24 }}
-                      className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center"
+                      className={`w-10 h-10 rounded-xl flex items-center justify-center ${
+                        udharModalMode === 'partial'
+                          ? 'bg-emerald-500/12 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25'
+                          : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                      }`}
                     >
-                      <User size={19} />
+                      {udharModalMode === 'partial' ? <Wallet size={19} /> : <User size={19} />}
                     </motion.div>
                     <div>
                       <h3 className="text-base font-extrabold text-slate-900 dark:text-white leading-tight">
-                        Put on Udhar
+                        {udharModalMode === 'partial' ? 'Partial Payment & Udhar' : 'Put on Udhar'}
                       </h3>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
-                        Unpaid amount:{' '}
-                        <span className="font-mono font-bold text-amber-600 dark:text-amber-400">
-                          ₹{formatPrice(totalAmount)}
-                        </span>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium mt-0.5">
+                        {udharModalMode === 'partial' ? (
+                          <>
+                            Split bill of{' '}
+                            <span className="font-mono font-bold text-slate-800 dark:text-slate-200">
+                              ₹{formatPrice(totalAmount)}
+                            </span>{' '}
+                            into cash now &amp; Udhar
+                          </>
+                        ) : (
+                          <>
+                            Unpaid amount:{' '}
+                            <span className="font-mono font-bold text-amber-600 dark:text-amber-400">
+                              ₹{formatPrice(totalAmount)}
+                            </span>
+                          </>
+                        )}
                       </p>
                     </div>
                   </div>
@@ -1075,6 +1247,98 @@ export function Checkout() {
                     <X size={16} />
                   </motion.button>
                 </div>
+
+                {udharModalMode === 'partial' && (
+                  <div className="mb-4 rounded-2xl bg-slate-50/90 dark:bg-[#10131c] border border-slate-200/80 dark:border-white/[0.08] overflow-hidden">
+                    {/* Top Ledger Header: Bill Total + Live Split Bar */}
+                    <div className="px-4 pt-3.5 pb-3 border-b border-slate-200/70 dark:border-white/[0.06] space-y-2.5">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                          Bill Total
+                        </span>
+                        <span className="text-lg font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
+                          ₹{formatPrice(totalAmount)}
+                        </span>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="h-2 w-full rounded-full bg-slate-200/90 dark:bg-slate-800/90 overflow-hidden flex p-0.5 gap-0.5">
+                          <motion.div
+                            initial={false}
+                            animate={{
+                              width: `${
+                                totalAmount > 0
+                                  ? Math.min(100, Math.max(0, Math.round((parsedPartialPaid / totalAmount) * 100)))
+                                  : 0
+                              }%`,
+                            }}
+                            transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                            className="h-full rounded-full bg-emerald-500 dark:bg-emerald-400"
+                          />
+                          <div className="flex-1 h-full rounded-full bg-amber-500/85 dark:bg-amber-400/90" />
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] font-mono tabular-nums">
+                          <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                            Paid ₹{formatPrice(parsedPartialPaid)} (
+                            {totalAmount > 0 ? Math.round((parsedPartialPaid / totalAmount) * 100) : 0}%)
+                          </span>
+                          <span className="text-amber-600 dark:text-amber-400 font-semibold">
+                            Udhar ₹{formatPrice(parsedPartialUdhar)} (
+                            {totalAmount > 0 ? Math.round((parsedPartialUdhar / totalAmount) * 100) : 100}%)
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Interactive Dual Split Input Cards (Single Source of Truth — No Duplicate Readouts) */}
+                    <div className="p-3.5 grid grid-cols-2 gap-3">
+                      <label className="group flex flex-col justify-between p-3 rounded-xl bg-white dark:bg-[#171b26] border border-emerald-500/30 dark:border-emerald-500/25 focus-within:border-emerald-500 focus-within:ring-2 focus-within:ring-emerald-500/25 transition-[border-color,box-shadow] cursor-text">
+                        <div className="flex items-center justify-between gap-1.5 mb-1.5">
+                          <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
+                            Paid Now
+                          </span>
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400 shrink-0" />
+                        </div>
+                        <div className="flex items-baseline gap-1">
+                          <span className="text-sm font-mono font-extrabold text-emerald-600 dark:text-emerald-400 select-none">
+                            ₹
+                          </span>
+                          <input
+                            ref={partialPaidInputRef}
+                            type="text"
+                            inputMode="decimal"
+                            value={partialPaidInput}
+                            onChange={(e) => handlePartialPaidChange(e.target.value)}
+                            placeholder="0"
+                            className="w-full min-w-0 bg-transparent text-base font-mono tabular-nums font-extrabold text-slate-900 dark:text-white placeholder:text-slate-400/70 dark:placeholder:text-slate-600 focus:outline-none"
+                          />
+                        </div>
+                      </label>
+
+                      <label className="group flex flex-col justify-between p-3 rounded-xl bg-white dark:bg-[#171b26] border border-amber-500/30 dark:border-amber-500/25 focus-within:border-amber-500 focus-within:ring-2 focus-within:ring-amber-500/25 transition-[border-color,box-shadow] cursor-text">
+                        <div className="flex items-center justify-between gap-1.5 mb-1.5">
+                          <span className="text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                            On Udhar
+                          </span>
+                          <span className="w-1.5 h-1.5 rounded-full bg-amber-500 dark:bg-amber-400 shrink-0" />
+                        </div>
+                        <div className="flex items-baseline gap-1">
+                          <span className="text-sm font-mono font-extrabold text-amber-600 dark:text-amber-400 select-none">
+                            ₹
+                          </span>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={partialUdharInput}
+                            onChange={(e) => handlePartialUdharChange(e.target.value)}
+                            placeholder="0"
+                            className="w-full min-w-0 bg-transparent text-base font-mono tabular-nums font-extrabold text-slate-900 dark:text-white placeholder:text-slate-400/70 dark:placeholder:text-slate-600 focus:outline-none"
+                          />
+                        </div>
+                      </label>
+                    </div>
+                  </div>
+                )}
 
                 <div className="space-y-3">
                   <div>
@@ -1177,18 +1441,37 @@ export function Checkout() {
                         customerNameInputRef.current?.focus();
                         return;
                       }
+                      if (udharModalMode === 'partial') {
+                        const rawPaidVal = parseFloat(partialPaidInput);
+                        if (Number.isNaN(rawPaidVal) || rawPaidVal <= 0) {
+                          triggerHaptic('error');
+                          setUdhaarError("Enter the amount paid now (e.g. ₹100) to split this bill with Udhar.");
+                          partialPaidInputRef.current?.focus();
+                          return;
+                        }
+                        if (rawPaidVal >= totalAmount || parsedPartialUdhar <= 0) {
+                          triggerHaptic('error');
+                          setUdhaarError(`Paid amount must be less than ₹${formatPrice(totalAmount)} so the remaining balance goes on Udhar.`);
+                          partialPaidInputRef.current?.focus();
+                          return;
+                        }
+                      }
                       handleCheckout({
                         isHold: true,
                         customerName: trimmedName,
                         customerPhone: customerPhone.trim(),
                         udhaarNote: udhaarNote.trim(),
+                        paidAmount: udharModalMode === 'partial' ? parsedPartialPaid : 0,
+                        udharAmount: udharModalMode === 'partial' ? parsedPartialUdhar : totalAmount,
                         linkToOtherCosts: true,
                         costCategory: 'borrow',
                       });
                     }}
-                    className="flex-[1.5] py-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-extrabold shadow-md shadow-amber-500/20 transition-colors cursor-pointer"
+                    className="flex-[1.6] py-3 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-extrabold shadow-md shadow-amber-500/20 transition-colors cursor-pointer font-mono tabular-nums"
                   >
-                    Confirm Udhar · ₹{formatPrice(totalAmount)}
+                    {udharModalMode === 'partial' && parsedPartialPaid > 0
+                      ? `Save ₹${formatPrice(parsedPartialPaid)} Paid · ₹${formatPrice(parsedPartialUdhar)} Udhar`
+                      : `Confirm Udhar · ₹${formatPrice(totalAmount)}`}
                   </motion.button>
                 </div>
               </motion.div>

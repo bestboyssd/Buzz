@@ -318,11 +318,16 @@ export async function sendEscPosToConnectedPrinter(bill: Bill): Promise<boolean>
     }
 
     const totalLabel = paymentStatus.escPosTotalLabel;
+    const finalDisplayTotal = paymentStatus.isUdhar ? paymentStatus.udharAmount : bill.total;
+    if (paymentStatus.isPartialUdhar) {
+      lines.push(`Bill Total:   Rs.${formatPrice(bill.total)}\n`);
+      lines.push(`Paid Now:     Rs.${formatPrice(paymentStatus.paidAmount)}\n`);
+    }
 
     lines.push(
       '================================\n',
       '\x1B\x45\x01',
-      `${totalLabel}: Rs.${formatPrice(bill.total)}\n`,
+      `${totalLabel}: Rs.${formatPrice(finalDisplayTotal)}\n`,
       '\x1B\x45\x00',
       '================================\n',
       '\x1B\x61\x01',

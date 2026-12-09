@@ -39,6 +39,7 @@ import {
     getOfflinePendingBills,
     saveOfflinePendingBills,
     removeOfflinePendingBill,
+    resolveUdharPaymentSplit,
 } from './costBatchUtils';
 
 export const addBill = async (bill: Omit<Bill, 'id'>) => {
@@ -63,6 +64,8 @@ export const addBill = async (bill: Omit<Bill, 'id'>) => {
             ...(fullBill.customerName ? { customerName: fullBill.customerName } : {}),
             ...(fullBill.customerPhone ? { customerPhone: fullBill.customerPhone } : {}),
             ...(fullBill.udhaarNote ? { udhaarNote: fullBill.udhaarNote } : {}),
+            ...(fullBill.udharPaidAmount !== undefined ? { udharPaidAmount: fullBill.udharPaidAmount } : {}),
+            ...(fullBill.udharAmount !== undefined ? { udharAmount: fullBill.udharAmount } : {}),
             ...(fullBill.linkedOtherCostId ? { linkedOtherCostId: fullBill.linkedOtherCostId } : {}),
             ...(fullBill.costCategory ? { costCategory: fullBill.costCategory } : {}),
         }),
@@ -82,21 +85,35 @@ export const checkoutNewBill = async (
     const now = Date.now();
 
     const isHold = Boolean(holdOptions?.isHold);
+    const clampedBillTotal = Math.min(10000, Math.max(0, Number(totalAmount) || 0));
+    const udharSplit = isHold
+        ? resolveUdharPaymentSplit(clampedBillTotal, holdOptions?.paidAmount, holdOptions?.udharAmount)
+        : { billTotal: clampedBillTotal, paidAmount: clampedBillTotal, udharAmount: 0, isPartialUdhar: false };
     const custName = holdOptions?.customerName?.trim() || '';
     const custPhone = holdOptions?.customerPhone?.trim() || '';
     const udhaarNote = holdOptions?.udhaarNote?.trim() || '';
     const linkedCostId =
-        isHold && holdOptions?.linkToOtherCosts ? getUdhaarOtherCostDocId(newBillRef.id) : undefined;
+        isHold && holdOptions?.linkToOtherCosts && udharSplit.udharAmount > 0
+            ? getUdhaarOtherCostDocId(newBillRef.id)
+            : undefined;
     const costCategory =
-        isHold && holdOptions?.linkToOtherCosts ? holdOptions?.costCategory || 'borrow' : undefined;
+        isHold && holdOptions?.linkToOtherCosts && udharSplit.udharAmount > 0
+            ? holdOptions?.costCategory || 'borrow'
+            : undefined;
 
     const billData: Bill = {
         id: newBillRef.id,
         items: billItems,
-        total: Math.min(10000, Math.max(0, Number(totalAmount) || 0)),
+        total: clampedBillTotal,
         date: now,
         status: 'completed' as const,
-        isUdhar: isHold,
+        isUdhar: isHold && udharSplit.udharAmount > 0,
+        ...(isHold && udharSplit.udharAmount > 0
+            ? {
+                  udharPaidAmount: udharSplit.paidAmount,
+                  udharAmount: udharSplit.udharAmount,
+              }
+            : {}),
         userId: cashier?.uid || '',
         userName: cashier?.displayName || 'Staff',
         userEmail: cashier?.email || '',
@@ -112,7 +129,13 @@ export const checkoutNewBill = async (
         total: billData.total,
         date: billData.date,
         status: 'completed',
-        isUdhar: isHold,
+        isUdhar: billData.isUdhar,
+        ...(isHold && udharSplit.udharAmount > 0
+            ? {
+                  udharPaidAmount: udharSplit.paidAmount,
+                  udharAmount: udharSplit.udharAmount,
+              }
+            : {}),
         userId: billData.userId,
         userName: billData.userName,
         userEmail: billData.userEmail,
@@ -893,6 +916,8 @@ export const settleHoldBill = async (bill: Bill): Promise<Bill> => {
         ...bill,
         status: 'completed',
         isUdhar: false,
+        udharPaidAmount: undefined,
+        udharAmount: undefined,
         customerName: undefined,
         customerPhone: undefined,
         udhaarNote: undefined,
@@ -912,6 +937,8 @@ export const settleHoldBill = async (bill: Bill): Promise<Bill> => {
                 {
                     status: 'completed',
                     isUdhar: false,
+                    udharPaidAmount: 0,
+                    udharAmount: 0,
                     customerName: '',
                     customerPhone: '',
                     udhaarNote: '',
@@ -941,14 +968,15 @@ export const saveBillUdhaarDetails = async (
     const custName = (options.customerName || '').trim();
     const custPhone = (options.customerPhone || '').trim();
     const udhaarNote = (options.udhaarNote || '').trim();
-    const isUdhar = Boolean(options.isHold);
+    const split = resolveUdharPaymentSplit(bill.total, options.paidAmount, options.udharAmount);
+    const isUdhar = Boolean(options.isHold && split.udharAmount > 0);
 
     let linkedCostId: string | undefined = undefined;
     if (isUdhar && options.linkToOtherCosts) {
         linkedCostId = await syncUdhaarOtherCost(
             billId,
             bill.total,
-            options,
+            { ...options, paidAmount: split.paidAmount, udharAmount: split.udharAmount },
             ownerId,
             bill.linkedOtherCostId
         );
@@ -960,6 +988,8 @@ export const saveBillUdhaarDetails = async (
         ...bill,
         status: 'completed',
         isUdhar,
+        udharPaidAmount: isUdhar ? split.paidAmount : undefined,
+        udharAmount: isUdhar ? split.udharAmount : undefined,
         customerName: custName || undefined,
         customerPhone: custPhone || undefined,
         udhaarNote: udhaarNote || undefined,
@@ -970,6 +1000,8 @@ export const saveBillUdhaarDetails = async (
     const firestorePayload = {
         status: 'completed',
         isUdhar,
+        udharPaidAmount: isUdhar ? split.paidAmount : 0,
+        udharAmount: isUdhar ? split.udharAmount : 0,
         customerName: custName,
         customerPhone: custPhone,
         udhaarNote: udhaarNote,
@@ -1148,7 +1180,15 @@ export const updateBill = async (
 
     const finalBillDate = preservedDate > 0 ? preservedDate : now;
 
-    const isHold = holdOptions !== undefined ? Boolean(holdOptions.isHold) : preservedIsUdhar;
+    const rawIsHold = holdOptions !== undefined ? Boolean(holdOptions.isHold) : preservedIsUdhar;
+    const editSplit = rawIsHold
+        ? resolveUdharPaymentSplit(
+              clampedTotal,
+              holdOptions !== undefined ? holdOptions.paidAmount : existingPending?.udharPaidAmount,
+              holdOptions !== undefined ? holdOptions.udharAmount : undefined
+          )
+        : { billTotal: clampedTotal, paidAmount: clampedTotal, udharAmount: 0, isPartialUdhar: false };
+    const isHold = rawIsHold && editSplit.udharAmount > 0;
     const custName =
         holdOptions !== undefined ? (holdOptions.customerName || '').trim() : preservedCustomerName;
     const custPhone =
@@ -1160,7 +1200,12 @@ export const updateBill = async (
         holdOptions === undefined && preservedLinkedOtherCostId ? preservedLinkedOtherCostId : undefined;
     if (holdOptions !== undefined) {
         if (isHold && holdOptions.linkToOtherCosts) {
-            linkedCostId = await syncUdhaarOtherCost(billId, clampedTotal, holdOptions, ownerId);
+            linkedCostId = await syncUdhaarOtherCost(
+                billId,
+                clampedTotal,
+                { ...holdOptions, paidAmount: editSplit.paidAmount, udharAmount: editSplit.udharAmount },
+                ownerId
+            );
         } else {
             await removeUdhaarOtherCost(billId);
         }
@@ -1173,6 +1218,8 @@ export const updateBill = async (
                 customerName: custName,
                 customerPhone: custPhone,
                 udhaarNote,
+                paidAmount: editSplit.paidAmount,
+                udharAmount: editSplit.udharAmount,
                 linkToOtherCosts: true,
                 costCategory: preservedCostCategory || 'borrow',
             },
@@ -1197,6 +1244,12 @@ export const updateBill = async (
         date: finalBillDate,
         status: 'completed',
         isUdhar: isHold,
+        ...(isHold
+            ? {
+                  udharPaidAmount: editSplit.paidAmount,
+                  udharAmount: editSplit.udharAmount,
+              }
+            : {}),
         pendingOfflineSync: isPendingOffline,
         ...(preservedUserId ? { userId: preservedUserId } : {}),
         ...(preservedUserName ? { userName: preservedUserName } : {}),
@@ -1221,6 +1274,8 @@ export const updateBill = async (
                     total: clampedTotal,
                     status: 'completed',
                     isUdhar: isHold,
+                    udharPaidAmount: isHold ? editSplit.paidAmount : 0,
+                    udharAmount: isHold ? editSplit.udharAmount : 0,
                     date: finalBillDate,
                     updatedAt: now,
                     ...(preservedUserId ? { userId: preservedUserId } : {}),

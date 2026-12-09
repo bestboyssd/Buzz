@@ -226,6 +226,12 @@ export const syncOfflinePendingBills = async (): Promise<void> => {
                             date: Number(pendingBill.date) || Date.now(),
                             status: pendingBill.status || 'completed',
                             isUdhar: Boolean(pendingBill.isUdhar),
+                            ...(pendingBill.udharPaidAmount !== undefined
+                                ? { udharPaidAmount: Number(pendingBill.udharPaidAmount) || 0 }
+                                : {}),
+                            ...(pendingBill.udharAmount !== undefined
+                                ? { udharAmount: Number(pendingBill.udharAmount) || 0 }
+                                : {}),
                             ...(pendingBill.userId ? { userId: pendingBill.userId } : {}),
                             ...(pendingBill.userName ? { userName: pendingBill.userName } : {}),
                             ...(pendingBill.userEmail ? { userEmail: pendingBill.userEmail } : {}),
