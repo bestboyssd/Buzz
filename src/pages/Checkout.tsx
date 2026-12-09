@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { useNavigate } from 'react-router-dom';
 import { useCart } from '../lib/CartContext';
-import { checkoutNewBill, logActivity, updateBill, revertBillFromHold, Product, getEffectiveProductCost, consumeProductCostBatchesForSale, UdhaarHoldOptions } from '../lib/firestoreHooks';
+import { checkoutNewBill, logActivity, updateBill, revertBillFromHold, Product, getEffectiveProductCost, consumeProductCostBatchesForSale, UdhaarHoldOptions, computePartialUdharInputPair } from '../lib/firestoreHooks';
 import { useAuth } from '../lib/AuthContext';
 import { useGlobalProducts } from '../lib/ProductsContext';
 import { triggerHaptic } from '../lib/haptics';
@@ -88,45 +88,27 @@ export function Checkout() {
   };
 
   const handlePartialPaidChange = (raw: string) => {
-    const cleaned = raw.replace(/[^0-9.]/g, '');
-    const parts = cleaned.split('.');
-    const normalized = parts.length > 2 ? `${parts[0]}.${parts.slice(1).join('')}` : cleaned;
-    setPartialPaidInput(normalized);
+    const res = computePartialUdharInputPair(totalAmount, 'paid', raw, false);
+    if (res.wasClamped) {
+      triggerHaptic('warning');
+    }
+    setPartialPaidInput(res.paidInput);
+    setPartialUdharInput(res.udharInput);
     if (udhaarError) setUdhaarError("");
-    if (normalized === '' || normalized === '.') {
-      setPartialUdharInput(String(Math.round(totalAmount * 100) / 100));
-      return;
-    }
-    const parsedPaid = parseFloat(normalized);
-    if (!Number.isNaN(parsedPaid)) {
-      const clampedPaid = Math.min(totalAmount, Math.max(0, Math.round(parsedPaid * 100) / 100));
-      const remUdhar = Math.max(0, Math.round((totalAmount - clampedPaid) * 100) / 100);
-      setPartialUdharInput(String(remUdhar));
-    }
   };
 
   const handlePartialUdharChange = (raw: string) => {
-    const cleaned = raw.replace(/[^0-9.]/g, '');
-    const parts = cleaned.split('.');
-    const normalized = parts.length > 2 ? `${parts[0]}.${parts.slice(1).join('')}` : cleaned;
-    setPartialUdharInput(normalized);
+    const res = computePartialUdharInputPair(totalAmount, 'udhar', raw, false);
+    if (res.wasClamped) {
+      triggerHaptic('warning');
+    }
+    setPartialPaidInput(res.paidInput);
+    setPartialUdharInput(res.udharInput);
     if (udhaarError) setUdhaarError("");
-    if (normalized === '' || normalized === '.') {
-      setPartialPaidInput(String(Math.round(totalAmount * 100) / 100));
-      return;
-    }
-    const parsedUdhar = parseFloat(normalized);
-    if (!Number.isNaN(parsedUdhar)) {
-      const clampedUdhar = Math.min(totalAmount, Math.max(0, Math.round(parsedUdhar * 100) / 100));
-      const remPaid = Math.max(0, Math.round((totalAmount - clampedUdhar) * 100) / 100);
-      setPartialPaidInput(String(remPaid));
-    }
   };
 
   const parsedPartialPaid = useMemo(() => {
-    const v = parseFloat(partialPaidInput);
-    if (Number.isNaN(v) || v <= 0) return 0;
-    return Math.min(totalAmount, Math.max(0, Math.round(v * 100) / 100));
+    return computePartialUdharInputPair(totalAmount, 'paid', partialPaidInput, false).paidAmount;
   }, [partialPaidInput, totalAmount]);
 
   const parsedPartialUdhar = useMemo(() => {
@@ -1447,14 +1429,13 @@ export function Checkout() {
                         return;
                       }
                       if (udharModalMode === 'partial') {
-                        const rawPaidVal = parseFloat(partialPaidInput);
-                        if (Number.isNaN(rawPaidVal) || rawPaidVal <= 0) {
+                        if (parsedPartialPaid <= 0) {
                           triggerHaptic('error');
-                          setUdhaarError("Enter the amount paid now (e.g. ₹100) to split this bill with Udhar.");
+                          setUdhaarError("Enter the amount paid now to split this bill with Udhar.");
                           partialPaidInputRef.current?.focus();
                           return;
                         }
-                        if (rawPaidVal >= totalAmount || parsedPartialUdhar <= 0) {
+                        if (parsedPartialPaid >= totalAmount || parsedPartialUdhar <= 0) {
                           triggerHaptic('error');
                           setUdhaarError(`Paid amount must be less than ₹${formatPrice(totalAmount)} so the remaining balance goes on Udhar.`);
                           partialPaidInputRef.current?.focus();
@@ -1474,7 +1455,7 @@ export function Checkout() {
                     }}
                     className="flex-[1.6] py-3 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-extrabold shadow-md shadow-amber-500/20 transition-colors cursor-pointer font-mono tabular-nums"
                   >
-                    {udharModalMode === 'partial' && parsedPartialPaid > 0
+                    {udharModalMode === 'partial' && parsedPartialPaid > 0 && parsedPartialUdhar > 0
                       ? `Save ₹${formatPrice(parsedPartialPaid)} Paid · ₹${formatPrice(parsedPartialUdhar)} Udhar`
                       : `Confirm Udhar · ₹${formatPrice(totalAmount)}`}
                   </motion.button>

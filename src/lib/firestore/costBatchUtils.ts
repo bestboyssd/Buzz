@@ -434,6 +434,119 @@ export const resolveUdharPaymentSplit = (
     };
 };
 
+export interface PartialUdharInputPairResult {
+    paidInput: string;
+    udharInput: string;
+    paidAmount: number;
+    udharAmount: number;
+    wasClamped: boolean;
+}
+
+/**
+ * Normalizes and clamps user input for Partial Payment & Udhar so that:
+ * 1. The user can NEVER enter a value >= billTotal in either "Paid Now" or "On Udhar"
+ *    (preventing "999999999" paid and "0" Udhar, or "0" paid and "100%" Udhar when typing into On Udhar).
+ * 2. Specifically, when billTotal > 1 (or integer), the maximum allowed partial value in either field
+ *    is `billTotal - 1` (if integer) or `billTotal - 0.01` (if fractional), ensuring at least ₹1 (or ₹0.01)
+ *    always remains on the other side of the split.
+ * 3. Both `paidInput` and `udharInput` strings stay strictly synchronized (`paidAmount + udharAmount === billTotal`).
+ */
+export const computePartialUdharInputPair = (
+    rawTotal: number,
+    changedField: 'paid' | 'udhar',
+    rawInput: string,
+    allowZeroPaid: boolean = false
+): PartialUdharInputPairResult => {
+    const billTotal = Math.min(10000, Math.max(0, Math.round((Number(rawTotal) || 0) * 100) / 100));
+    const cleaned = String(rawInput ?? '').replace(/[^0-9.]/g, '');
+    const dotParts = cleaned.split('.');
+    const normalized =
+        dotParts.length > 1
+            ? `${dotParts[0]}.${dotParts.slice(1).join('').slice(0, 2)}`
+            : cleaned;
+
+    if (billTotal <= 0) {
+        return {
+            paidInput: '',
+            udharInput: '0',
+            paidAmount: 0,
+            udharAmount: 0,
+            wasClamped: false,
+        };
+    }
+
+    // Maximum partial amount allowed on either side so at least ₹1 (for bills > ₹1 without decimals)
+    // or ₹0.01 (for bills <= ₹1 or decimal inputs) stays on the opposite side.
+    const hasDecimalInInput = normalized.includes('.');
+    const isWholeBill = Math.abs(billTotal - Math.round(billTotal)) < 1e-6;
+    const minStep = billTotal > 1 && isWholeBill && !hasDecimalInInput ? 1 : 0.01;
+    const maxPartialVal = Math.max(0, Math.round((billTotal - minStep) * 100) / 100);
+
+    if (normalized === '' || normalized === '.') {
+        if (changedField === 'paid') {
+            return {
+                paidInput: normalized,
+                udharInput: String(billTotal),
+                paidAmount: 0,
+                udharAmount: billTotal,
+                wasClamped: false,
+            };
+        }
+        // When clearing "On Udhar", keep at least minStep on Udhar if !allowZeroPaid
+        const defaultUdhar = allowZeroPaid ? 0 : Math.min(billTotal, minStep);
+        const remPaid = Math.max(0, Math.round((billTotal - defaultUdhar) * 100) / 100);
+        return {
+            paidInput: remPaid > 0 ? String(remPaid) : '',
+            udharInput: normalized,
+            paidAmount: remPaid,
+            udharAmount: defaultUdhar,
+            wasClamped: false,
+        };
+    }
+
+    const parsed = parseFloat(normalized);
+    if (Number.isNaN(parsed)) {
+        return {
+            paidInput: '',
+            udharInput: String(billTotal),
+            paidAmount: 0,
+            udharAmount: billTotal,
+            wasClamped: false,
+        };
+    }
+
+    const roundedVal = Math.max(0, Math.round(parsed * 100) / 100);
+
+    if (changedField === 'paid') {
+        const wasClamped = roundedVal > maxPartialVal;
+        const clampedPaid = Math.min(maxPartialVal, roundedVal);
+        const remUdhar = Math.max(0, Math.round((billTotal - clampedPaid) * 100) / 100);
+        return {
+            paidInput: wasClamped ? String(clampedPaid) : normalized,
+            udharInput: String(remUdhar),
+            paidAmount: clampedPaid,
+            udharAmount: remUdhar,
+            wasClamped,
+        };
+    } else {
+        const maxUdharVal = allowZeroPaid ? billTotal : maxPartialVal;
+        const minUdharVal = minStep;
+        const wasClamped = roundedVal > maxUdharVal || (roundedVal <= 0 && billTotal > 0);
+        const clampedUdhar = Math.min(
+            maxUdharVal,
+            Math.max(roundedVal <= 0 ? minUdharVal : 0, roundedVal)
+        );
+        const remPaid = Math.max(0, Math.round((billTotal - clampedUdhar) * 100) / 100);
+        return {
+            paidInput: String(remPaid),
+            udharInput: wasClamped ? String(clampedUdhar) : normalized,
+            paidAmount: remPaid,
+            udharAmount: clampedUdhar,
+            wasClamped,
+        };
+    }
+};
+
 export const getUdhaarOtherCostDocId = (billId: string): string => `udhaar_bill_${billId}`;
 
 export const syncUdhaarOtherCost = async (

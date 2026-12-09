@@ -26,6 +26,7 @@ import {
   putBillOnHold,
   saveBillUdhaarDetails,
   settleHoldBill,
+  computePartialUdharInputPair,
 } from '../lib/firestoreHooks';
 import { useAuth } from '../lib/AuthContext';
 import { triggerHaptic } from '../lib/haptics';
@@ -1204,13 +1205,16 @@ export function BillReceiptModal({
                           ₹
                         </span>
                         <input
-                          type="number"
+                          type="text"
                           inputMode="decimal"
-                          min="0"
-                          step="any"
                           value={udharPaidInput}
                           onChange={(e) => {
-                            setUdharPaidInput(e.target.value);
+                            const billTot = Math.max(0, Number(liveBill.total) || 0);
+                            const res = computePartialUdharInputPair(billTot, 'paid', e.target.value, true);
+                            if (res.wasClamped) {
+                              triggerHaptic('warning');
+                            }
+                            setUdharPaidInput(res.paidInput);
                             if (udhaarError) setUdhaarError('');
                           }}
                           placeholder="0 (Full Udhar)"

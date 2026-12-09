@@ -15,7 +15,10 @@ import {
   getReceiptPaymentStatus,
   buildThermalReceiptHtml,
 } from "./receiptHelpers";
-import { resolveUdharPaymentSplit } from "./firestore/costBatchUtils";
+import {
+  resolveUdharPaymentSplit,
+  computePartialUdharInputPair,
+} from "./firestore/costBatchUtils";
 import { computeCenterSquareCrop } from "./imageUtils";
 
 test("Paid -> Put on Udhar -> Print shows UDHAR DUE and never PAID", () => {
@@ -115,6 +118,30 @@ test("Hold Put on Udhar partial payment split (₹150 bill -> ₹100 paid now, �
   assert.match(html, /₹100/);
   assert.match(html, /Udhar Due/);
   assert.match(html, /₹50/);
+
+  // Entering 999999999 into Paid Now on a ₹5 bill clamps paidInput to "4" and udharInput to "1" (never 999999999 / 0)
+  const clampedFiveBill = computePartialUdharInputPair(5, "paid", "999999999", false);
+  assert.equal(clampedFiveBill.paidInput, "4");
+  assert.equal(clampedFiveBill.udharInput, "1");
+  assert.equal(clampedFiveBill.paidAmount, 4);
+  assert.equal(clampedFiveBill.udharAmount, 1);
+  assert.equal(clampedFiveBill.wasClamped, true);
+
+  // Entering 100 into Paid Now on a ₹150 bill sets paidInput="100", udharInput="50", wasClamped=false
+  const valid150Split = computePartialUdharInputPair(150, "paid", "100", false);
+  assert.equal(valid150Split.paidInput, "100");
+  assert.equal(valid150Split.udharInput, "50");
+  assert.equal(valid150Split.paidAmount, 100);
+  assert.equal(valid150Split.udharAmount, 50);
+  assert.equal(valid150Split.wasClamped, false);
+
+  // Entering 999 into On Udhar on a ₹150 bill clamps udharInput to "149" and paidInput to "1"
+  const clampedUdhar150 = computePartialUdharInputPair(150, "udhar", "999", false);
+  assert.equal(clampedUdhar150.udharInput, "149");
+  assert.equal(clampedUdhar150.paidInput, "1");
+  assert.equal(clampedUdhar150.paidAmount, 1);
+  assert.equal(clampedUdhar150.udharAmount, 149);
+  assert.equal(clampedUdhar150.wasClamped, true);
 });
 
 test("Buzz AI parser strips fenced JSON missing type and normalizes quantity -> stock and ₹ price", () => {
