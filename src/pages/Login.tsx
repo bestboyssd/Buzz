@@ -100,60 +100,32 @@ export function Login() {
       
       {/* Decorative Background Elements specific to Login */}
       <div className="absolute inset-0 pointer-events-none overflow-hidden -z-10">
-          <motion.div 
-             initial={{ opacity: 0, scale: 0.8 }}
-             animate={{ opacity: 0.5, scale: 1 }}
-             transition={{ duration: 1.5, ease: "easeOut" }}
-             className="absolute top-[-10%] right-[-10%] w-[50vw] h-[50vw] rounded-full bg-[radial-gradient(circle_at_center,theme(colors.indigo.400)_0%,transparent_70%)] dark:bg-[radial-gradient(circle_at_center,theme(colors.indigo.900/60)_0%,transparent_70%)] blur-3xl opacity-50" 
-          />
+          <div className="absolute top-[-10%] right-[-10%] w-[50vw] h-[50vw] rounded-full bg-[radial-gradient(circle_at_center,theme(colors.indigo.400)_0%,transparent_70%)] dark:bg-[radial-gradient(circle_at_center,theme(colors.indigo.900/60)_0%,transparent_70%)] blur-3xl opacity-50" />
       </div>
 
-      <motion.div 
-        initial={{ opacity: 0, y: 30 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.6, ease: [0.16, 1, 0.3, 1] }}
-        className="w-full max-w-sm"
-      >
+      <div className="w-full max-w-sm">
         <div className="text-center mb-10">
-            <motion.div 
-               initial={{ scale: 0, rotate: -90 }} 
-               animate={{ scale: 1, rotate: 0 }} 
-               transition={{ type: "spring", damping: 15, stiffness: 200, delay: 0.1 }}
-               className="w-24 h-24 rounded-[2rem] flex items-center justify-center mx-auto mb-6 shadow-2xl shadow-indigo-600/40 relative overflow-hidden border border-white/10"
-            >
+            <div className="w-24 h-24 rounded-[2rem] flex items-center justify-center mx-auto mb-6 shadow-2xl shadow-indigo-600/40 relative overflow-hidden border border-white/10">
                 <img
                   src="/pwa-192x192.png"
                   alt="SmartPOS Logo"
+                  loading="eager"
+                  decoding="sync"
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"
                 />
-            </motion.div>
+            </div>
             
-            <motion.h1 
-               initial={{ opacity: 0, y: 10 }}
-               animate={{ opacity: 1, y: 0 }}
-               transition={{ delay: 0.2 }}
-               className="text-3xl font-black tracking-tight text-slate-900 dark:text-slate-100"
-            >
+            <h1 className="text-3xl font-black tracking-tight text-slate-900 dark:text-slate-100">
                SmartRooti <br/> <span className="text-indigo-600 dark:text-indigo-400">Management</span>
-            </motion.h1>
+            </h1>
             
-            <motion.p 
-               initial={{ opacity: 0 }}
-               animate={{ opacity: 1 }}
-               transition={{ delay: 0.3 }}
-               className="text-slate-500 mt-3 font-medium text-lg leading-relaxed"
-            >
+            <p className="text-slate-500 mt-3 font-medium text-lg leading-relaxed">
                Welcome back. <br className="hidden sm:block"/> Please sign in to access your dashboard.
-            </motion.p>
+            </p>
         </div>
 
-        <motion.div 
-             initial={{ opacity: 0, y: 20 }}
-             animate={{ opacity: 1, y: 0 }}
-             transition={{ delay: 0.4 }}
-             className="relative z-10"
-        >
+        <div className="relative z-10">
             <AnimatePresence mode="wait">
               {error && (
                 <motion.div 
@@ -199,8 +171,8 @@ export function Login() {
             <p className="mt-8 text-center text-xs font-medium text-slate-400 dark:text-slate-500 max-w-[250px] mx-auto">
                 By continuing, you agree to our Terms of Service and Privacy Policy.
             </p>
-        </motion.div>
-      </motion.div>
+        </div>
+      </div>
     </div>
   );
 }

@@ -1563,6 +1563,7 @@ function AppContent() {
   const { loading: billsLoading } = useGlobalBills();
   const [maxSplashReached, setMaxSplashReached] = useState(false);
   const [imagesPreloaded, setImagesPreloaded] = useState(false);
+  const hasHiddenNativeSplashRef = useRef(false);
   const [overdueUnsetBuyCostProducts, setOverdueUnsetBuyCostProducts] = useState<Product[]>([]);
   const [buyCostReminderDismissedToday, setBuyCostReminderDismissedToday] = useState(false);
 
@@ -1815,23 +1816,66 @@ function AppContent() {
     };
   }, []);
 
-  // Mark images ready one frame after products & bills finish loading so any salesCount sync completes behind the native splash
+  // Mark initial view painted two animation frames after Auth + data settle (and preload Login logo when logged out)
+  // so the WebView frame buffer is 100% committed behind the native splash screen before dismissal.
   useEffect(() => {
-    if (!productsLoading && !billsLoading) {
-      const raf = requestAnimationFrame(() => setImagesPreloaded(true));
-      return () => cancelAnimationFrame(raf);
+    if (loading) return;
+    if (user && (productsLoading || billsLoading)) return;
+
+    let cancelled = false;
+    let raf1 = 0;
+    let raf2 = 0;
+
+    const commitReadyAfterDoubleRaf = () => {
+      if (cancelled) return;
+      raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(() => {
+          if (!cancelled) {
+            setImagesPreloaded(true);
+          }
+        });
+      });
+    };
+
+    if (!user && typeof Image !== "undefined") {
+      const loginLogo = new Image();
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        commitReadyAfterDoubleRaf();
+      };
+      loginLogo.onload = done;
+      loginLogo.onerror = done;
+      loginLogo.src = "/pwa-192x192.png";
+      if (loginLogo.complete) {
+        done();
+      } else {
+        setTimeout(done, 120);
+      }
+    } else {
+      commitReadyAfterDoubleRaf();
     }
-  }, [productsLoading, billsLoading]);
+
+    return () => {
+      cancelled = true;
+      if (raf1) cancelAnimationFrame(raf1);
+      if (raf2) cancelAnimationFrame(raf2);
+    };
+  }, [loading, user, productsLoading, billsLoading]);
 
   const allAssetsReady =
     !loading &&
-    (!user || (!productsLoading && !billsLoading && imagesPreloaded));
+    imagesPreloaded &&
+    (!user || (!productsLoading && !billsLoading));
 
-  // Hide the real native Capacitor Android splash screen ONLY once products, bills, and canonical sorting are fully loaded (or safety timeout reached)
+  // Hide the real native Capacitor Android splash screen strictly ONCE when the initial view is painted (or safety timeout reached)
   useEffect(() => {
     if (!allAssetsReady && !maxSplashReached) return;
+    if (hasHiddenNativeSplashRef.current) return;
+    hasHiddenNativeSplashRef.current = true;
     if (Capacitor.isNativePlatform()) {
-      SplashScreen.hide({ fadeOutDuration: 180 }).catch(() => {});
+      SplashScreen.hide({ fadeOutDuration: 0 }).catch(() => {});
     }
   }, [allAssetsReady, maxSplashReached]);
 

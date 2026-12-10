@@ -66,8 +66,68 @@ if (fs.existsSync(capacitorWebViewPath)) {
   }
 }
 
+const splashScreenPluginPath = path.join(
+  root,
+  'node_modules/@capacitor/splash-screen/android/src/main/java/com/capacitorjs/plugins/splashscreen/SplashScreen.java'
+);
+if (fs.existsSync(splashScreenPluginPath)) {
+  let content = fs.readFileSync(splashScreenPluginPath, 'utf8');
+  // 1. Initialize isVisible = true BEFORE registering setKeepOnScreenCondition so Android 12+ KeepOnScreenCondition
+  // never sees isVisible == false on the first onPreDraw pass and never re-inflates a second synthetic SplashScreenView.
+  if (!content.includes('// [BuzzPatch] Atomic Android 12+ splash keep-on-screen gate')) {
+    content = content.replace(
+      `        activity.runOnUiThread(() -> {
+            androidx.core.splashscreen.SplashScreen windowSplashScreen = androidx.core.splashscreen.SplashScreen.installSplashScreen(
+                activity
+            );
+            windowSplashScreen.setKeepOnScreenCondition(() -> isVisible || isHiding);`,
+      `        activity.runOnUiThread(() -> {
+            // [BuzzPatch] Atomic Android 12+ splash keep-on-screen gate
+            isVisible = true;
+            isHiding = false;
+            androidx.core.splashscreen.SplashScreen windowSplashScreen = androidx.core.splashscreen.SplashScreen.installSplashScreen(
+                activity
+            );
+            windowSplashScreen.setKeepOnScreenCondition(() -> isVisible);`
+    );
+    content = content.replace(
+      `            if (config.getLaunchFadeOutDuration() > 0) {`,
+      `            if (false && config.getLaunchFadeOutDuration() > 0) {`
+    );
+    content = content.replace(
+      `                    // Start Timer On First Run
+                    if (!isVisible && !isHiding) {
+                        isVisible = true;`,
+      `                    // Start Timer On First Run
+                    if (isVisible && !isHiding) {
+                        isHiding = true;`
+    );
+    content = content.replace(
+      `                            if (settings.isAutoHide()) {
+                                isVisible = false;
+                                onPreDrawListener = null;
+                                content.getViewTreeObserver().removeOnPreDrawListener(this);
+                            }`,
+      `                            isHiding = false;
+                            if (settings.isAutoHide()) {
+                                isVisible = false;
+                                onPreDrawListener = null;
+                                content.getViewTreeObserver().removeOnPreDrawListener(this);
+                            }`
+    );
+    content = content.replace(
+      `        if ((Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && config.isFullScreen()) || config.isImmersive()) {
+            // Exit fullscreen mode
+            Window window = ((Activity) context).getWindow();
+            WindowCompat.setDecorFitsSystemWindows(window, true);
+        }`,
+      `        // [BuzzPatch] Preserve edge-to-edge WindowCompat.setDecorFitsSystemWindows(window, false)`
+    );
+    fs.writeFileSync(splashScreenPluginPath, content, 'utf8');
+  }
+}
+
 const localPropertiesPath = path.join(root, 'android/local.properties');
 if (fs.existsSync( path.join(root, 'android') )) {
   fs.writeFileSync(localPropertiesPath, 'sdk.dir=C\\:\\\\AndroidSdk\n', 'utf8');
 }
-
