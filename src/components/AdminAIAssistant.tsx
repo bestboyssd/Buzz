@@ -779,12 +779,8 @@ export function AdminAIAssistant({
   const queueTimeoutRef = useRef<number | null>(null);
 
   const isAiBusy = useMemo(
-    () =>
-      loading ||
-      isTranscribing ||
-      isPreparingAttachments ||
-      messages.some((m) => Boolean(m.isStreaming)),
-    [loading, isTranscribing, isPreparingAttachments, messages]
+    () => loading || messages.some((m) => Boolean(m.isStreaming)),
+    [loading, messages]
   );
 
   // Pre-warm the Buzz AI edge connection immediately when the Admin panel loads,
@@ -2509,6 +2505,8 @@ export function AdminAIAssistant({
       : quotedTextRef.current.trim();
     if (!rawPrompt && attachmentsToSend.length === 0 && !activeQuote) return;
 
+    if (isPreparingAttachments && !fromQueuedItem) return;
+
     // If Buzz AI is currently generating/streaming a reply and the user submits a new message,
     // queue it so it automatically dispatches as soon as the current answer finishes!
     if ((loading || isAiBusy) && !fromQueuedItem) {
@@ -2981,7 +2979,7 @@ export function AdminAIAssistant({
 
   // Automatically process the next queued message as soon as Buzz AI finishes its current turn
   useEffect(() => {
-    if (isAiBusy || loading) {
+    if (isAiBusy || loading || isPreparingAttachments || isTranscribing) {
       if (queueTimeoutRef.current !== null) {
         window.clearTimeout(queueTimeoutRef.current);
         queueTimeoutRef.current = null;
@@ -3003,7 +3001,7 @@ export function AdminAIAssistant({
       isDequeuingRef.current = false;
       handleSendMessage(nextItem.rawPrompt, nextItem);
     }, 100);
-  }, [isAiBusy, loading, queuedMessages]);
+  }, [isAiBusy, loading, isPreparingAttachments, isTranscribing, queuedMessages]);
 
   // Clean up any pending queue timers when assistant unmounts
   useEffect(() => {
@@ -6201,7 +6199,10 @@ export function AdminAIAssistant({
                       }
                       transition={{ type: "spring", stiffness: 520, damping: 28 }}
                       type="submit"
-                      disabled={!input.trim() && pendingAttachments.length === 0 && !quotedText.trim()}
+                      disabled={
+                        isPreparingAttachments ||
+                        (!input.trim() && pendingAttachments.length === 0 && !quotedText.trim())
+                      }
                       title="Send message"
                       aria-label="Send message"
                       className="w-9 h-9 rounded-xl bg-gradient-to-tr from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 disabled:opacity-30 text-white flex items-center justify-center shadow-md shadow-indigo-600/25 transition-colors shrink-0 cursor-pointer disabled:cursor-not-allowed"

@@ -722,84 +722,126 @@ export function BillReceiptModal({
 
                 {/* Crisp Paper Receipt Preview Card */}
                 <div className="rounded-2xl bg-slate-50/90 dark:bg-slate-900/80 border border-slate-200/80 dark:border-white/[0.07] p-3.5 mb-2.5 flex flex-col min-h-0 shrink">
-                  <div className="text-center pb-2.5 mb-2.5 border-b border-dashed border-slate-200 dark:border-slate-800 shrink-0">
-                    <div className="flex items-center justify-center gap-1.5 mb-0.5">
+                  <div className="pb-3 mb-2.5 border-b border-dashed border-slate-200 dark:border-slate-800 shrink-0">
+                    {/* Row 1: Single Status Badge + Timestamp */}
+                    <div className="flex items-center justify-between gap-2">
                       <span
-                        className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider ${
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold tracking-tight ${
                           livePaymentStatus.isUdhar
-                            ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/25'
+                            ? 'bg-amber-500/12 text-amber-600 dark:text-amber-400 border border-amber-500/20'
                             : livePaymentStatus.isOnHold
-                            ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 border border-indigo-500/25'
-                            : 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
+                            ? 'bg-indigo-500/12 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20'
+                            : 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
                         }`}
                       >
-                        {livePaymentStatus.isPartialUdhar
-                          ? 'Partial Udhar'
-                          : livePaymentStatus.isUdhar
-                          ? 'Udhar (Unpaid)'
-                          : livePaymentStatus.isOnHold
-                          ? 'On Hold'
-                          : 'Total Paid'}
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                            livePaymentStatus.isUdhar
+                              ? 'bg-amber-500 dark:bg-amber-400'
+                              : livePaymentStatus.isOnHold
+                              ? 'bg-indigo-500 dark:bg-indigo-400'
+                              : 'bg-emerald-500 dark:bg-emerald-400'
+                          }`}
+                        />
+                        <span>
+                          {livePaymentStatus.isPartialUdhar
+                            ? 'Partial Udhar'
+                            : livePaymentStatus.isUdhar
+                            ? 'Udhar due'
+                            : livePaymentStatus.isOnHold
+                            ? 'On hold'
+                            : 'Total paid'}
+                        </span>
                       </span>
-                      {liveBill.linkedOtherCostId && (
-                        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-500/12 text-indigo-600 dark:text-indigo-400">
-                          Linked to Other Costs
-                        </span>
-                      )}
+
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums shrink-0">
+                        {formatDateToDMY(liveBill.date)} ·{' '}
+                        {new Date(liveBill.date).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </span>
                     </div>
-                    <p
-                      className={`text-2xl sm:text-3xl font-extrabold font-mono tabular-nums tracking-tight mt-0.5 ${
-                        livePaymentStatus.isUdhar
-                          ? 'text-amber-600 dark:text-amber-400'
-                          : 'text-slate-900 dark:text-white'
-                      }`}
-                    >
-                      ₹{formatPrice(livePaymentStatus.isUdhar ? livePaymentStatus.udharAmount : liveBill.total)}
-                    </p>
+
+                    {/* Row 2: Hero Amount & Label */}
+                    <div className="mt-3 flex items-baseline justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                          {livePaymentStatus.isPartialUdhar
+                            ? 'Udhar balance due'
+                            : livePaymentStatus.isUdhar
+                            ? 'Unpaid Udhar total'
+                            : 'Total amount paid'}
+                        </p>
+                        {liveBill.linkedOtherCostId && (
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                            Synced to Other Costs ledger
+                          </p>
+                        )}
+                      </div>
+                      <p
+                        className={`text-2xl sm:text-[26px] leading-none font-extrabold font-mono tabular-nums tracking-tight shrink-0 ${
+                          livePaymentStatus.isUdhar
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-slate-900 dark:text-white'
+                        }`}
+                      >
+                        ₹{formatPrice(livePaymentStatus.isUdhar ? livePaymentStatus.udharAmount : liveBill.total)}
+                      </p>
+                    </div>
+
+                    {/* Row 3: Structured 3-Column Financial Split (Partial Udhar only) */}
                     {livePaymentStatus.isPartialUdhar && (
-                      <div className="mt-1.5 inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-200/60 dark:bg-slate-800/70 border border-slate-300/60 dark:border-white/[0.06] text-[10.5px] font-mono tabular-nums">
-                        <span className="text-slate-600 dark:text-slate-300 font-semibold">
-                          Bill: <strong>₹{formatPrice(liveBill.total)}</strong>
-                        </span>
-                        <span className="text-slate-400">·</span>
-                        <span className="text-emerald-600 dark:text-emerald-400 font-bold">
-                          Paid: ₹{formatPrice(livePaymentStatus.paidAmount)}
-                        </span>
-                        <span className="text-slate-400">·</span>
-                        <span className="text-amber-600 dark:text-amber-400 font-bold">
-                          Due: ₹{formatPrice(livePaymentStatus.udharAmount)}
-                        </span>
+                      <div className="mt-3 grid grid-cols-3 divide-x divide-slate-200/80 dark:divide-white/[0.06] rounded-xl bg-white/80 dark:bg-slate-950/60 border border-slate-200/80 dark:border-white/[0.06] py-2">
+                        <div className="px-2.5">
+                          <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                            Bill total
+                          </p>
+                          <p className="text-xs font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+                            ₹{formatPrice(liveBill.total)}
+                          </p>
+                        </div>
+                        <div className="px-2.5">
+                          <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                            Paid now
+                          </p>
+                          <p className="text-xs font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400 mt-0.5">
+                            ₹{formatPrice(livePaymentStatus.paidAmount)}
+                          </p>
+                        </div>
+                        <div className="px-2.5">
+                          <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                            Udhar due
+                          </p>
+                          <p className="text-xs font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400 mt-0.5">
+                            ₹{formatPrice(livePaymentStatus.udharAmount)}
+                          </p>
+                        </div>
                       </div>
                     )}
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-1">
-                      {formatDateToDMY(liveBill.date)} ·{' '}
-                      {new Date(liveBill.date).toLocaleTimeString([], {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
-                    </p>
 
+                    {/* Row 4: Customer Details */}
                     {livePaymentStatus.isUdhar &&
                       (liveBill.customerName || liveBill.customerPhone || liveBill.udhaarNote) && (
-                        <div className="mt-2 pt-2 border-t border-slate-200/70 dark:border-slate-800/80 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs">
+                        <div className="mt-2.5 pt-2.5 border-t border-slate-200/70 dark:border-white/[0.06] flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs">
                           {liveBill.customerName && (
-                            <span className="inline-flex items-center gap-1 font-bold text-slate-800 dark:text-slate-200">
-                              <User size={12} className="text-amber-500" />
-                              {liveBill.customerName}
+                            <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-200">
+                              <User size={13} className="text-slate-400 dark:text-slate-500 shrink-0" />
+                              <span>{liveBill.customerName}</span>
                             </span>
                           )}
                           {liveBill.customerPhone && (
                             <a
                               href={`tel:${liveBill.customerPhone}`}
-                              className="inline-flex items-center gap-1 font-mono font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
+                              className="inline-flex items-center gap-1 font-mono tabular-nums font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
                             >
                               <Phone size={12} />
-                              {liveBill.customerPhone}
+                              <span>{liveBill.customerPhone}</span>
                             </a>
                           )}
                           {liveBill.udhaarNote && (
-                            <span className="w-full text-[11px] text-slate-500 dark:text-slate-400 italic">
-                              "{liveBill.udhaarNote}"
+                            <span className="w-full text-[11px] text-slate-500 dark:text-slate-400">
+                              Note: {liveBill.udhaarNote}
                             </span>
                           )}
                         </div>
