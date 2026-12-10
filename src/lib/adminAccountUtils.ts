@@ -244,34 +244,66 @@ export function formatOutgoingPromptForFastLiveGemini(rawPrompt: string): string
 
 /**
  * Detects if a streamed AI reply was cut off prematurely mid-sentence or stopped after a 1-2 word
- * laugh/fragment (e.g. "Ha ha", "Haha,", or "... like a pro! 🚀\n\nPretty").
+ * laugh/fragment (e.g. "Ha ha", "Haha,", "... Pretty", or "আপনার একদম সঠিক প্রশ্ন! আমার আগের উত্তরে ভুলে ₹").
  */
 export function isTruncatedOrIncompleteAiReply(rawReply: string): boolean {
   const text = String(rawReply || "").trim();
   if (!text) return true;
+
+  // Unclosed code fence or unclosed bold span indicates a mid-token stream cutoff
+  if ((text.match(/```/g) || []).length % 2 !== 0) return true;
+  if ((text.match(/\*\*/g) || []).length % 2 !== 0) return true;
+
   const core = text.replace(/[*_~`]+$/g, "").trim();
   if (!core) return true;
+
   if (/^(?:ha\s*ha+|haha+|hehe+|lol+|hmm+|oh+|ah+|well|so|pretty|sure|okay|ok)[,.\s]*$/i.test(core)) {
     return true;
   }
+
+  // Dangling punctuation, open brackets, operators, or bare currency symbols with no digits after them (e.g. "ভুলে ₹")
   if (/[,;(\[{-]$/.test(core)) {
     return true;
   }
+  if (/(?:[₹$€£]|\b(?:rs|inr)\.?)\s*$/i.test(core)) {
+    return true;
+  }
+  if (/(?:[+×÷=<>]|->|➔|→)\s*$/.test(core)) {
+    return true;
+  }
+
+  const lastLineRaw = text.split(/\n+/).pop()?.trim() || text;
   const lastLine = core.split(/\n+/).pop()?.trim() || core;
-  if (
-    lastLine.length > 0 &&
-    !/[.!?।॥”"')\]}:*]$/.test(lastLine) &&
-    !/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]$/u.test(lastLine)
-  ) {
+  if (!lastLine) return true;
+
+  const hasTerminalEnding =
+    /[.!?।॥…:”"'’)\]}*`]$/.test(lastLineRaw) ||
+    /[.!?।॥…:”"'’)\]}]$/.test(lastLine) ||
+    /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]$/u.test(lastLineRaw);
+
+  if (!hasTerminalEnding) {
     if (
       lastLine.length < 24 ||
       /\b(?:and|or|but|with|to|for|of|in|on|at|by|from|that|which|who|is|are|was|were|be|been|have|has|had|will|would|can|could|should|a|an|the|my|your|our|their|its|very|pretty|really|so|too|quite|just|also|like|as|because|if|when|while)$/i.test(
+        lastLine
+      ) ||
+      /(?:এবং|বা|কিন্তু|জন্য|থেকে|সাথে|করে|হয়েছে\s+কিন্তু|ভুলে|বলে|হিসেবে|মধ্যে|অথবা|और|या|लेकिन|के|में|से|को|का|की)\s*$/u.test(
         lastLine
       )
     ) {
       return true;
     }
+
+    // A multi-word prose sentence (not a bullet/numbered list item or Key: Value row)
+    // in English, Bengali, or Hindi must end with terminal punctuation (. ! ? । ॥ etc.)
+    const isListOrKeyValueLine =
+      /^(?:[-•*▪▸]|\d+[.)])\s+/.test(lastLineRaw) ||
+      /^[^:\n]{1,32}:\s+\S+/.test(lastLineRaw);
+    if (!isListOrKeyValueLine && /\s/.test(lastLine)) {
+      return true;
+    }
   }
+
   return false;
 }
 

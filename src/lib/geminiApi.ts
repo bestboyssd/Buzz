@@ -2044,6 +2044,7 @@ export async function askGeminiAssistantStream(
   const hasAnyMedia = hasAttachments || hasHistoryMedia;
   const tierTimeoutMs = hasAnyMedia ? 26000 : 18000;
   let lastFallbackError = "";
+  let hedgedChatPayload: AssistantResponse | null = null;
 
   const refreshStreamTimeout = (ms: number = tierTimeoutMs) => {
     if (timeoutId !== null) {
@@ -2109,7 +2110,7 @@ export async function askGeminiAssistantStream(
                 replyStr || rawReplyStr,
                 compactedContext
               );
-      if ((replyStr && !isTruncatedOrIncompleteAiReply(replyStr)) || validatedHttpAction) {
+              if ((replyStr && !isTruncatedOrIncompleteAiReply(replyStr)) || validatedHttpAction) {
                 const payload: AssistantResponse = {
                   reply: replyStr || rewriteFalseSuccessActionReply("", validatedHttpAction),
                   action: validatedHttpAction,
@@ -2121,8 +2122,12 @@ export async function askGeminiAssistantStream(
                   try {
                     controller.abort();
                   } catch {}
+                  return payload;
                 }
-                return payload;
+                // Stream already started after 1.5s; stash this full response as an instant 0ms backup
+                // in case the active SSE stream drops or truncates mid-sentence, and defer to streamPromise.
+                hedgedChatPayload = payload;
+                throw new Error("Stream already active");
               }
             } else if (data?.error) {
               lastFallbackError = String(data.error);
@@ -2240,6 +2245,7 @@ export async function askGeminiAssistantStream(
       let accumulatedRaw = "";
       let finalPayload: AssistantResponse | null = null;
       let receivedDoneEvent = false;
+      let streamInterruptedAfterPartial = false;
       let buffer = "";
 
       const processSseLine = (rawLine: string): AssistantResponse | null => {
@@ -2250,6 +2256,11 @@ export async function askGeminiAssistantStream(
         try {
           const parsed = JSON.parse(payloadStr);
           if (parsed.error) {
+            if (accumulatedRaw.trim() || lastStreamedChunk.trim()) {
+              receivedDoneEvent = false;
+              streamInterruptedAfterPartial = true;
+              return null;
+            }
             throw new Error(parsed.error);
           }
           if (parsed.chunk) {
@@ -2279,7 +2290,7 @@ export async function askGeminiAssistantStream(
               stripStreamingJsonTail(lastStreamedChunk) ||
               (validatedAction ? rewriteFalseSuccessActionReply("", validatedAction) : "");
 
-            // If the stream cut off prematurely on a fragment (e.g. "Ha ha", "Haha,", or "... Pretty"),
+            // If the stream cut off prematurely on a fragment (e.g. "Ha ha", "Haha,", "... Pretty", or "... ভুলে ₹"),
             // do NOT mark receivedDoneEvent = true; let the live /api/gemini/chat completion recovery run below!
             if (!validatedAction && isTruncatedOrIncompleteAiReply(resolvedReply)) {
               receivedDoneEvent = false;
@@ -2300,6 +2311,7 @@ export async function askGeminiAssistantStream(
               rawText: accumulatedRaw,
             };
             if (String(finalPayload.reply || "").trim() || validatedAction) {
+              if (finalPayload.reply) emitChunk(finalPayload.reply);
               safeComplete(finalPayload);
               try {
                 reader.cancel().catch(() => {});
@@ -2315,45 +2327,70 @@ export async function askGeminiAssistantStream(
         return null;
       };
 
-      while (true) {
-        if (userAborted || completed || externalSignal?.aborted) {
-          try {
-            reader.cancel().catch(() => {});
-          } catch {}
-          throw new Error("Aborted");
-        }
-        const { done, value } = await reader.read();
-        if (done || completed || userAborted) {
-          if (done && buffer.trim() && !completed && !userAborted) {
-            for (const remLine of buffer.split("\n")) {
-              const res = processSseLine(remLine);
-              if (res) return res;
-            }
-            buffer = "";
+      try {
+        while (true) {
+          if (userAborted || completed || externalSignal?.aborted) {
+            try {
+              reader.cancel().catch(() => {});
+            } catch {}
+            throw new Error("Aborted");
           }
-          break;
+          const { done, value } = await reader.read();
+          if (done || completed || userAborted || streamInterruptedAfterPartial) {
+            if (done && buffer.trim() && !completed && !userAborted) {
+              for (const remLine of buffer.split("\n")) {
+                const res = processSseLine(remLine);
+                if (res) return res;
+              }
+              buffer = "";
+            }
+            break;
+          }
+
+          refreshStreamTimeout(14000);
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() || "";
+
+          for (const line of lines) {
+            const res = processSseLine(line);
+            if (res) return res;
+            if (streamInterruptedAfterPartial) break;
+          }
+          if (streamInterruptedAfterPartial) break;
         }
-
-        refreshStreamTimeout(14000);
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split("\n");
-        buffer = lines.pop() || "";
-
-        for (const line of lines) {
-          const res = processSseLine(line);
-          if (res) return res;
+      } catch (readErr: any) {
+        if (userAborted || completed || externalSignal?.aborted || readErr?.message === "Aborted") {
+          throw readErr;
+        }
+        // If a mid-stream network/socket read error occurs after partial tokens arrived,
+        // do NOT throw past the recovery block—fall through to recover via /api/gemini/chat!
+        if (accumulatedRaw.trim() || lastStreamedChunk.trim()) {
+          receivedDoneEvent = false;
+        } else {
+          throw readErr;
         }
       }
 
       if (receivedDoneEvent && finalPayload && String(finalPayload.reply || "").trim()) {
+        if (finalPayload.reply) emitChunk(finalPayload.reply);
         safeComplete(finalPayload);
         return finalPayload;
       }
 
       // If the SSE connection dropped before sending `{ done: true }` OR stopped on a truncated fragment
-      // (like "Ha ha" or "Pretty"), fetch a complete live reply from /api/gemini/chat so a half-streamed
-      // sentence is never left cut off.
+      // (like "Ha ha", "Pretty", or "... ভুলে ₹"), recover a complete live reply from hedgedChatPayload
+      // or /api/gemini/chat so a half-streamed sentence is never left cut off.
       if (!receivedDoneEvent && !userAborted && !completed && !externalSignal?.aborted) {
+        if (
+          hedgedChatPayload &&
+          String(hedgedChatPayload.reply || "").trim() &&
+          !isTruncatedOrIncompleteAiReply(hedgedChatPayload.reply)
+        ) {
+          emitChunk(hedgedChatPayload.reply);
+          safeComplete(hedgedChatPayload);
+          return hedgedChatPayload;
+        }
         try {
           const fallbackRes = await fetch(`${baseUrl}/api/gemini/chat`, {
             method: "POST",
@@ -2368,7 +2405,7 @@ export async function askGeminiAssistantStream(
           if (fallbackRes.ok) {
             const fallbackData = await fallbackRes.json().catch(() => ({}));
             const rawReplyStr = String(fallbackData?.reply || "").trim();
-            if (rawReplyStr && rawReplyStr.length >= accumulatedRaw.trim().length) {
+            if (rawReplyStr) {
               const parsedFallbackHttp = extractAndStripAiActions(rawReplyStr);
               const cleanHttp = parsedFallbackHttp.cleanText;
               const validatedHttpAction = validateClientAction(
@@ -2377,18 +2414,25 @@ export async function askGeminiAssistantStream(
                 cleanHttp || rawReplyStr,
                 compactedContext
               );
-              const completedPayload: AssistantResponse = {
-                reply: cleanHttp || rewriteFalseSuccessActionReply("", validatedHttpAction),
-                action: validatedHttpAction,
-                thought:
-                  fallbackData.thought ||
-                  parsedFallbackHttp.thought ||
-                  generateDynamicThought(prompt, cleanHttp, storeContext),
-              };
-              if (completedPayload.reply) {
-                emitChunk(completedPayload.reply);
-                safeComplete(completedPayload);
-                return completedPayload;
+              if (
+                validatedHttpAction ||
+                (cleanHttp &&
+                  (!isTruncatedOrIncompleteAiReply(cleanHttp) ||
+                    cleanHttp.length >= stripStreamingJsonTail(accumulatedRaw).trim().length))
+              ) {
+                const completedPayload: AssistantResponse = {
+                  reply: cleanHttp || rewriteFalseSuccessActionReply("", validatedHttpAction),
+                  action: validatedHttpAction,
+                  thought:
+                    fallbackData.thought ||
+                    parsedFallbackHttp.thought ||
+                    generateDynamicThought(prompt, cleanHttp, storeContext),
+                };
+                if (completedPayload.reply) {
+                  emitChunk(completedPayload.reply);
+                  safeComplete(completedPayload);
+                  return completedPayload;
+                }
               }
             }
           }
@@ -2494,6 +2538,7 @@ export async function askGeminiAssistantStream(
             m &&
             !m.startsWith("Status ") &&
             m !== "Aborted" &&
+            m !== "Stream already active" &&
             m !== "Empty stream response" &&
             m !== "Skipped SSE on native video bridge" &&
             m !== "No server URL configured on native platform"
@@ -2505,6 +2550,15 @@ export async function askGeminiAssistantStream(
   }
 
   if (!userAborted && !completed && !externalSignal?.aborted) {
+    if (
+      hedgedChatPayload &&
+      String(hedgedChatPayload.reply || "").trim() &&
+      !isTruncatedOrIncompleteAiReply(hedgedChatPayload.reply)
+    ) {
+      emitChunk(hedgedChatPayload.reply);
+      safeComplete(hedgedChatPayload);
+      return;
+    }
     if (lastStreamedChunk) {
       safeComplete({
         reply: lastStreamedChunk,

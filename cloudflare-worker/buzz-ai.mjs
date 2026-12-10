@@ -2781,6 +2781,10 @@ function formatFastWorkerPrompt(rawPrompt) {
 function isTruncatedWorkerReply(rawReply) {
   const text = String(rawReply || "").trim();
   if (!text) return true;
+
+  if ((text.match(/```/g) || []).length % 2 !== 0) return true;
+  if ((text.match(/\*\*/g) || []).length % 2 !== 0) return true;
+
   const core = text.replace(/[*_~`]+$/g, "").trim();
   if (!core) return true;
   if (/^(?:ha\s*ha+|haha+|hehe+|lol+|hmm+|oh+|ah+|well|so|pretty|sure|okay|ok)[,.\s]*$/i.test(core)) {
@@ -2789,21 +2793,43 @@ function isTruncatedWorkerReply(rawReply) {
   if (/[,;(\[{-]$/.test(core)) {
     return true;
   }
+  if (/(?:[₹$€£]|\b(?:rs|inr)\.?)\s*$/i.test(core)) {
+    return true;
+  }
+  if (/(?:[+×÷=<>]|->|➔|→)\s*$/.test(core)) {
+    return true;
+  }
+
+  const lastLineRaw = text.split(/\n+/).pop()?.trim() || text;
   const lastLine = core.split(/\n+/).pop()?.trim() || core;
-  if (
-    lastLine.length > 0 &&
-    !/[.!?।॥”"')\]}:*]$/.test(lastLine) &&
-    !/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]$/u.test(lastLine)
-  ) {
+  if (!lastLine) return true;
+
+  const hasTerminalEnding =
+    /[.!?।॥…:”"'’)\]}*`]$/.test(lastLineRaw) ||
+    /[.!?।॥…:”"'’)\]}]$/.test(lastLine) ||
+    /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]$/u.test(lastLineRaw);
+
+  if (!hasTerminalEnding) {
     if (
       lastLine.length < 24 ||
       /\b(?:and|or|but|with|to|for|of|in|on|at|by|from|that|which|who|is|are|was|were|be|been|have|has|had|will|would|can|could|should|a|an|the|my|your|our|their|its|very|pretty|really|so|too|quite|just|also|like|as|because|if|when|while)$/i.test(
+        lastLine
+      ) ||
+      /(?:এবং|বা|কিন্তু|জন্য|থেকে|সাথে|করে|হয়েছে\s+কিন্তু|ভুলে|বলে|হিসেবে|মধ্যে|অথবা|और|या|लेकिन|के|में|से|को|का|की)\s*$/u.test(
         lastLine
       )
     ) {
       return true;
     }
+
+    const isListOrKeyValueLine =
+      /^(?:[-•*▪▸]|\d+[.)])\s+/.test(lastLineRaw) ||
+      /^[^:\n]{1,32}:\s+\S+/.test(lastLineRaw);
+    if (!isListOrKeyValueLine && /\s/.test(lastLine)) {
+      return true;
+    }
   }
+
   return false;
 }
 
@@ -3108,8 +3134,10 @@ function parseAssistantOutput(rawText) {
 }
 
 function extractGeminiCandidateParts(data) {
-  const parts = data?.candidates?.[0]?.content?.parts;
-  if (!Array.isArray(parts)) return { text: "", thought: "" };
+  const candidate = data?.candidates?.[0];
+  const finishReason = String(candidate?.finishReason || "").toUpperCase();
+  const parts = candidate?.content?.parts;
+  if (!Array.isArray(parts)) return { text: "", thought: "", finishReason };
   let text = "";
   let thought = "";
   for (const part of parts) {
@@ -3120,7 +3148,7 @@ function extractGeminiCandidateParts(data) {
       text += part.text;
     }
   }
-  return { text, thought };
+  return { text, thought, finishReason };
 }
 
 async function runGeminiGenerateContent(env, payload) {
@@ -3173,6 +3201,7 @@ async function runGeminiGenerateContent(env, payload) {
           resolve({
             rawText: extracted.text,
             modelThought: extracted.thought.trim(),
+            finishReason: extracted.finishReason,
             model: CLOUDFLARE_GEMINI_MODEL,
           });
         } catch (err) {
@@ -3308,6 +3337,8 @@ async function handleChatStream(request, env) {
       try {
         let fullRaw = "";
         let streamedThought = fallbackThought;
+        let lastFinishReason = "";
+        let streamReadFailed = false;
 
         const consumeSseDataLine = (rawLine) => {
           const line = rawLine.trim();
@@ -3316,7 +3347,8 @@ async function handleChatStream(request, env) {
           if (!payloadStr || payloadStr === "[DONE]") return;
           try {
             const parsed = JSON.parse(payloadStr);
-            const { text, thought } = extractGeminiCandidateParts(parsed);
+            const { text, thought, finishReason } = extractGeminiCandidateParts(parsed);
+            if (finishReason) lastFinishReason = finishReason;
             if (thought) streamedThought += thought;
             if (text) {
               fullRaw += text;
@@ -3329,37 +3361,48 @@ async function handleChatStream(request, env) {
           const reader = upstreamStream.getReader();
           let buffer = "";
 
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            buffer += decoder.decode(value, { stream: true });
-            const lines = buffer.split("\n");
-            buffer = lines.pop() || "";
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              buffer += decoder.decode(value, { stream: true });
+              const lines = buffer.split("\n");
+              buffer = lines.pop() || "";
 
-            for (const rawLine of lines) {
-              consumeSseDataLine(rawLine);
+              for (const rawLine of lines) {
+                consumeSseDataLine(rawLine);
+              }
             }
-          }
 
-          if (buffer.trim()) {
-            for (const remLine of buffer.split("\n")) {
-              consumeSseDataLine(remLine);
+            if (buffer.trim()) {
+              for (const remLine of buffer.split("\n")) {
+                consumeSseDataLine(remLine);
+              }
             }
+          } catch {
+            // Upstream HTTP/2 stream dropped mid-generation; fall through to recovery below
+            streamReadFailed = true;
           }
         } else if (fallbackRawText) {
           fullRaw = fallbackRawText;
+          lastFinishReason = "STOP";
           sendEvent({ chunk: fallbackRawText });
         }
 
         let { reply, action, thought } = parseAssistantOutput(fullRaw);
+        const didStreamStopCleanly = !upstreamStream || (!streamReadFailed && lastFinishReason === "STOP");
 
-        // If the stream cut off prematurely on a fragment (e.g. "Ha ha", "Haha,", or "... Pretty"),
-        // automatically fetch a complete live response from runGeminiGenerateContent before emitting done: true.
-        if (!action && isTruncatedWorkerReply(reply)) {
+        // If the upstream stream dropped before finishReason: "STOP" or cut off mid-sentence
+        // (e.g. "আপনার একদম সঠিক প্রশ্ন! আমার আগের উত্তরে ভুলে ₹"), automatically fetch a complete
+        // live response from runGeminiGenerateContent before emitting done: true.
+        if (!action && (!didStreamStopCleanly || isTruncatedWorkerReply(reply))) {
           try {
             const recovery = await runGeminiGenerateContent(env, payload);
             const parsedRec = parseAssistantOutput(recovery.rawText);
-            if (parsedRec.reply && !isTruncatedWorkerReply(parsedRec.reply)) {
+            if (
+              parsedRec.reply &&
+              (!isTruncatedWorkerReply(parsedRec.reply) || parsedRec.reply.length > (reply || "").length)
+            ) {
               reply = parsedRec.reply;
               action = parsedRec.action;
               thought = parsedRec.thought || recovery.modelThought || thought;
@@ -3411,8 +3454,24 @@ async function handleChatJson(request, env) {
   );
 
   try {
-    const { rawText, modelThought, model } = await runGeminiGenerateContent(env, payload);
-    const { reply, action, thought } = parseAssistantOutput(rawText);
+    let { rawText, modelThought, model } = await runGeminiGenerateContent(env, payload);
+    let { reply, action, thought } = parseAssistantOutput(rawText);
+    if (!action && isTruncatedWorkerReply(reply)) {
+      try {
+        const retryRes = await runGeminiGenerateContent(env, payload);
+        const retryParsed = parseAssistantOutput(retryRes.rawText);
+        if (
+          retryParsed.reply &&
+          (!isTruncatedWorkerReply(retryParsed.reply) || retryParsed.reply.length > (reply || "").length)
+        ) {
+          rawText = retryRes.rawText;
+          modelThought = retryRes.modelThought || modelThought;
+          reply = retryParsed.reply;
+          action = retryParsed.action;
+          thought = retryParsed.thought || thought;
+        }
+      } catch {}
+    }
     return jsonResponse({
       reply: reply || rawText.trim(),
       action,

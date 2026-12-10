@@ -170,6 +170,26 @@ describe("Admin User Accounts Strict Role Ordering", () => {
       ),
       true
     );
+    // Exact screenshot case: mid-sentence cutoff after Bengali connector + dangling currency sign ₹
+    assert.equal(
+      isTruncatedOrIncompleteAiReply("আপনার একদম সঠিক প্রশ্ন! আমার আগের উত্তরে ভুলে ₹"),
+      true
+    );
+    assert.equal(
+      isTruncatedOrIncompleteAiReply("আপনার একদম সঠিক প্রশ্ন! আমার আগের উত্তরে ভুলে"),
+      true
+    );
+    assert.equal(
+      isTruncatedOrIncompleteAiReply("আজকের মোট খরচ হয়েছে **₹20"),
+      true
+    );
+    // Complete Bengali and English responses should NOT be flagged as truncated
+    assert.equal(
+      isTruncatedOrIncompleteAiReply(
+        "হ্যাঁ, আজ ১টি মাত্র খরচের রেকর্ড রয়েছে:\n- বিবরণ: PRADIP DA NAGENDRANAGAR\n- পরিমাণ: ₹২০ (ক্যাটেগরি: due)\n\nআজ মোট খরচ হয়েছে ₹২০। অন্য কোনো খরচের হিসাব বা তথ্য দেখতে চান কি?"
+      ),
+      false
+    );
     assert.equal(
       isTruncatedOrIncompleteAiReply(
         "Ghop ghop! Ready and rolling for action at SmartRooti today. How can I help you keep things running smoothly?"

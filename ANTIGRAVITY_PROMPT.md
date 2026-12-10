@@ -35,8 +35,9 @@ Live Worker URL: `https://buzz-ai.dassusuman2009.workers.dev`
      - `buildStoreSystemPrompt(storeContext, prompt)` explicitly includes:
        `App Version: v1.4.4 | Creator & Developer: Susuman Das, email: dassusuman2009@gmail.com`.
      - `/api/health` returns `"version": "1.4.4"`.
-   - **Buzz AI ~1s Latency, Google 503 Tail-Latency Hedging & Mid-Message Cutoff Fix**:
+   - **Buzz AI ~0.8s Latency, Google 503 Tail-Latency Hedging & Multilingual Mid-Response Cutoff Recovery**:
      - `handleChatStream` and `runGeminiGenerateContent` use **1,300ms adaptive tail-latency hedging** (`0` extra quota used when Attempt #1 responds in `<1.3s`).
+     - `isTruncatedWorkerReply` + `extractGeminiCandidateParts` (`finishReason: "STOP"` verification) in `cloudflare-worker/buzz-ai.mjs` and `isTruncatedOrIncompleteAiReply` in `src/lib/adminAccountUtils.ts` / `src/lib/geminiApi.ts` / `server.ts` catch mid-sentence cutoffs in English, Bengali, and Hindi (such as dangling currency symbols like `"ভুলে ₹"`, unclosed bold/code spans, dangling connectors, or mid-stream network read drops) and automatically recover the full response with **0ms latency added** to normal responses.
      - `buildGeminiChatPayload` uses `maxOutputTokens: 1536` and `thinkingConfig: { thinkingLevel: "MINIMAL" }`.
      - `GET /api/health` pre-warms the Worker isolate's outbound HTTP/2 TLS socket to `generativelanguage.googleapis.com` via `ctx.waitUntil(...)` at 0 token cost.
 

@@ -29,6 +29,7 @@ import {
   normalizeAudioMimeType,
   sanitizeTranscriptText,
 } from "./src/lib/aiActionParser.ts";
+import { isTruncatedOrIncompleteAiReply } from "./src/lib/adminAccountUtils.ts";
 import { initializeApp, getApps, getApp } from "firebase/app";
 import {
   getFirestore,
@@ -4711,7 +4712,11 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
             return;
           }
 
-          if (fullOutput.trim()) {
+          const cleanCandidate = extractAndStripAiActions(fullOutput).cleanText;
+          if (
+            fullOutput.trim() &&
+            (fullOutput.includes("```action") || !isTruncatedOrIncompleteAiReply(cleanCandidate || fullOutput))
+          ) {
             streamSucceeded = true;
             activeModel = model;
             markModelSuccess(model);
@@ -4731,7 +4736,11 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
             errMsg.includes("RESOURCE_EXHAUSTED") ||
             errMsg.includes("quota");
           markModelFailure(model, isQuotaOrNotFound);
-          if (fullOutput.trim().length < 15) {
+          const cleanPartial = extractAndStripAiActions(fullOutput).cleanText;
+          if (
+            fullOutput.trim().length < 15 ||
+            (!fullOutput.includes("```action") && isTruncatedOrIncompleteAiReply(cleanPartial || fullOutput))
+          ) {
             fullOutput = "";
           } else {
             streamSucceeded = true;

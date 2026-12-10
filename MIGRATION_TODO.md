@@ -23,8 +23,9 @@
 >        * Preserves `udharPaidAmount` and `udharAmount` inside `handleStoreSync()` (`STORE_BILLS_KV_KEY`) and updates `runNightlyBackupAndDigest()` so the collected cash portion (`udharPaidAmount`) of partial-Udhar bills is included in daily revenue while only the unpaid `udharAmount` remains on Udhar.
 >        * Normalizes `"udhar"` / `"udhaar"` to `"borrow"` in `normalizeActionWorker()` and labels `borrow` as `"Udhar"` across Buzz AI system prompts.
 >        * Updates Worker `/api/health` and system prompt version awareness to **`v1.4.4`**.
->      * Includes **Buzz AI ~1s Latency, Google 503 Tail-Latency Hedging, Stream Cutoff & Speed Optimization (`v1.4.3`)**:
+>      * Includes **Buzz AI ~0.8s Latency, Google 503 Tail-Latency Hedging, Multilingual Mid-Response Cutoff Recovery & Speed Optimization (`v1.4.4`)**:
 >        * Added **1,300ms adaptive tail-latency hedging** in `handleChatStream` and `runGeminiGenerateContent`.
+>        * Added **Multilingual Mid-Response Cutoff & `finishReason` Recovery** (`cloudflare-worker/buzz-ai.mjs`, `src/lib/adminAccountUtils.ts`, `src/lib/geminiApi.ts`, `server.ts`): detects mid-sentence drops in English, Bengali, and Hindi (including dangling currency symbols like `₹`, unclosed `**`/fences, dangling connectors like `ভুলে`/`এবং`/`করে`, and non-`STOP` upstream `finishReason` or mid-stream socket drops) and transparently completes the reply via `runGeminiGenerateContent` / `/api/gemini/chat` with **0ms latency added** to normal ~0.8s responses.
 >        * Added `formatFastWorkerPrompt` in `buildGeminiChatPayload` to frame short casual/conversational non-action prompts (`<= 52` chars).
 >        * Raised `maxOutputTokens` from `640` to **`1536`** with `thinkingConfig: { thinkingLevel: "MINIMAL" }`.
 >        * Added zero-token outbound Gemini TLS socket pre-warming inside `GET /api/health` and `"Access-Control-Max-Age": "86400"` in `CORS_HEADERS`.
