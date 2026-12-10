@@ -1752,7 +1752,7 @@ async function handleLatestRelease(request, env) {
 
   const ghHeaders = {
     Accept: "application/vnd.github+json",
-    "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.4",
+    "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.5",
   };
 
   let payload = null;
@@ -1801,7 +1801,7 @@ async function handleLatestRelease(request, env) {
           const releasePageRes = await fetch(htmlUrl, {
             headers: {
               Accept: "text/html",
-              "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.4",
+              "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.5",
             },
           });
           if (releasePageRes.ok) {
@@ -2643,7 +2643,7 @@ function buildStoreSystemPrompt(ctx = {}, rawPrompt = "") {
       pLower
     );
 
-  const appVersion = String(ctx.appVersion || "1.4.4").replace(/^v/i, "");
+  const appVersion = String(ctx.appVersion || "1.4.5").replace(/^v/i, "");
   const sections = [
     `You are "Buzz AI", smart store assistant for "SmartRooti" inside Buzz POS (App Version: v${appVersion} | Creator & Developer: Susuman Das, email: dassusuman2009@gmail.com).`,
     userLine,
@@ -4270,7 +4270,7 @@ export default {
         status: "ok",
         ok: true,
         service: "buzz-ai-cloudflare-worker",
-        version: "1.4.4",
+        version: "1.4.5",
         provider: "google-gemini-api",
         model: CLOUDFLARE_GEMINI_MODEL,
         geminiConfigured: Boolean(apiKey),

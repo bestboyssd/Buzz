@@ -1,18 +1,18 @@
-# Antigravity Deployment & APK Build Prompt (`Buzz v1.4.4`)
+# Antigravity Deployment & APK Build Prompt (`Buzz v1.4.5`)
 
-> **🚀 ACTION REQUIRED BY ANTIGRAVITY (`v1.4.4`)** — Deploy the updated `cloudflare-worker/buzz-ai.mjs` (`v1.4.4`) to Cloudflare Workers (`https://buzz-ai.dassusuman2009.workers.dev`, Account `004b1e645593363772bd49517a72bd63`) so the 24/7 Edge Server runs `v1.4.4` with Partial Udhar (`udharPaidAmount` / `udharAmount`) support in `handleStoreSync` and the 12:00 AM IST Daily Store Digest, maps `"udhar"`/`"udhaar"` to `"borrow"` (`"Udhar"` ledger), preserves `maxOutputTokens: 1536` + `thinkingConfig: { thinkingLevel: "MINIMAL" }` + 1,300ms tail-latency hedging, and build/publish `Buzz-v1.4.4.apk` to GitHub Releases (`v1.4.4`).
+> **🚀 ACTION REQUIRED BY ANTIGRAVITY (`v1.4.5`)** — Deploy the updated `cloudflare-worker/buzz-ai.mjs` (`v1.4.5`) to Cloudflare Workers (`https://buzz-ai.dassusuman2009.workers.dev`, Account `004b1e645593363772bd49517a72bd63`) with video attachment processing (`extractImageInlineParts`, keyframe support, poster recovery, and uniform/black canvas checks), Partial Udhar (`udharPaidAmount` / `udharAmount`) support, multilingual cutoff recovery, and build/publish `Buzz-v1.4.5.apk` to GitHub Releases (`v1.4.5`).
 
 Copy and paste the entire prompt inside the block below directly to Antigravity after pulling/uploading this source code:
 
 ---
 
 ```text
-You are deploying Buzz POS v1.4.4 (Cloudflare 24/7 Edge Server + Android APK + GitHub Release).
-Because AI Studio cannot directly deploy to the remote Cloudflare Worker account, you MUST deploy `cloudflare-worker/buzz-ai.mjs` to Cloudflare AND build/publish `Buzz-v1.4.4.apk`.
+You are deploying Buzz POS v1.4.5 (Cloudflare 24/7 Edge Server + Android APK + GitHub Release).
+Because AI Studio cannot directly deploy to the remote Cloudflare Worker account, you MUST deploy `cloudflare-worker/buzz-ai.mjs` to Cloudflare AND build/publish `Buzz-v1.4.5.apk`.
 Follow EVERY step below in exact order and do NOT skip verification checks.
 
 =====================================================================
-STEP 1 — DEPLOY CLOUDFLARE WORKER (`buzz-ai` v1.4.4)
+STEP 1 — DEPLOY CLOUDFLARE WORKER (`buzz-ai` v1.4.5)
 =====================================================================
 Working directory: `cloudflare-worker/`
 Cloudflare Account ID: `004b1e645593363772bd49517a72bd63`
@@ -27,14 +27,16 @@ Live Worker URL: `https://buzz-ai.dassusuman2009.workers.dev`
      - `"30 18 * * *"` (12:00 AM IST midnight shift close: nightly Firestore backup + Daily Store Digest notification)
      - `"30 3 * * *"` (9:00 AM IST: morning Out-of-Stock / Low-Stock, Missing Buy-Cost, and Per-Batch 6-Day Elapsed / 4-Days-Left Quantity Expiry reminders)
 
-2. Verify what changed in `cloudflare-worker/buzz-ai.mjs` for `v1.4.4`:
-   - **Partial Payment & Udhar Split Ledger + Udhar Category Alignment (`v1.4.4`)**:
+2. Verify what changed in `cloudflare-worker/buzz-ai.mjs` for `v1.4.5`:
+   - **Video Attachment & Media Processing (`v1.4.5`)**:
+     - `extractImageInlineParts()` supports video inline parts, chronological keyframe snapshots, poster URL preview recovery, and size guards, while pairing text labels with inline media parts.
+   - **Partial Payment & Udhar Split Ledger + Udhar Category Alignment**:
      - `handleStoreSync()` preserves `udharPaidAmount` and `udharAmount` on synced bills in `STORE_BILLS_KV_KEY`.
      - `runNightlyBackupAndDigest()` includes the paid cash portion (`udharPaidAmount`) of partial-Udhar bills in daily revenue while excluding only the unpaid `udharAmount`.
      - `normalizeActionWorker()` maps `"udhar"` and `"udhaar"` to `"borrow"` for `ADD_EXPENSE` actions, and `buildStoreSystemPrompt` labels `borrow` as `"Udhar"`.
      - `buildStoreSystemPrompt(storeContext, prompt)` explicitly includes:
-       `App Version: v1.4.4 | Creator & Developer: Susuman Das, email: dassusuman2009@gmail.com`.
-     - `/api/health` returns `"version": "1.4.4"`.
+       `App Version: v1.4.5 | Creator & Developer: Susuman Das, email: dassusuman2009@gmail.com`.
+     - `/api/health` returns `"version": "1.4.5"`.
    - **Buzz AI ~0.8s Latency, Google 503 Tail-Latency Hedging & Multilingual Mid-Response Cutoff Recovery**:
      - `handleChatStream` and `runGeminiGenerateContent` use **1,300ms adaptive tail-latency hedging** (`0` extra quota used when Attempt #1 responds in `<1.3s`).
      - `isTruncatedWorkerReply` + `extractGeminiCandidateParts` (`finishReason: "STOP"` verification) in `cloudflare-worker/buzz-ai.mjs` and `isTruncatedOrIncompleteAiReply` in `src/lib/adminAccountUtils.ts` / `src/lib/geminiApi.ts` / `server.ts` catch mid-sentence cutoffs in English, Bengali, and Hindi (such as dangling currency symbols like `"ভুলে ₹"`, unclosed bold/code spans, dangling connectors, or mid-stream network read drops) and automatically recover the full response with **0ms latency added** to normal responses.
@@ -68,7 +70,7 @@ Live Worker URL: `https://buzz-ai.dassusuman2009.workers.dev`
       curl -s https://buzz-ai.dassusuman2009.workers.dev/api/health
       ```
       MUST return:
-      - `"version": "1.4.4"`
+      - `"version": "1.4.5"`
       - `"model": "gemini-3.5-flash-lite"`
       - `"models": { "chat": "gemini-3.5-flash-lite", "vision": "gemini-3.5-flash-lite", "asr": "gemini-3.5-flash-lite", "tts": "gemini-3.8-flash-lite-tts" }`
       - `"geminiConfigured": true`
@@ -79,9 +81,9 @@ Live Worker URL: `https://buzz-ai.dassusuman2009.workers.dev`
       ```bash
       curl -s -N -X POST https://buzz-ai.dassusuman2009.workers.dev/api/gemini/chat-stream \
         -H "Content-Type: text/plain;charset=UTF-8" \
-        -d '{"prompt":"Who is your creator and what app version is this?","storeContext":{"appVersion":"1.4.4"}}'
+        -d '{"prompt":"Who is your creator and what app version is this?","storeContext":{"appVersion":"1.4.5"}}'
       ```
-      MUST stream a complete, untruncated response naming **Susuman Das** (`dassusuman2009@gmail.com`) and **v1.4.4** ending with `{"done":true,...}` in ~1 second.
+      MUST stream a complete, untruncated response naming **Susuman Das** (`dassusuman2009@gmail.com`) and **v1.4.5** ending with `{"done":true,...}` in ~1 second.
 
 =====================================================================
 STEP 2 — BUILD WEB BUNDLE & SYNC CAPACITOR ANDROID PROJECT
@@ -94,7 +96,7 @@ From the repository root:
    npx tsx --test --test-force-exit src/lib/*.test.ts
    npm run build
    ```
-   Confirm `package.json`, `metadata.json`, `index.html`, `android/app/build.gradle`, and `cloudflare-worker/buzz-ai.mjs` are all at version `1.4.4` (`versionCode 144`, `versionName "1.4.4"`).
+   Confirm `package.json`, `metadata.json`, `index.html`, `android/app/build.gradle`, and `cloudflare-worker/buzz-ai.mjs` are all at version `1.4.5` (`versionCode 145`, `versionName "1.4.5"`).
 
 2. Confirm `android/app/google-services.json` is present and untruncated (`project_id: "buzz-8521"`, required for native Android Google Sign-In).
 
@@ -105,7 +107,7 @@ From the repository root:
    ```
 
 =====================================================================
-STEP 3 — BUILD & TEST ANDROID APK (`Buzz-v1.4.4.apk`)
+STEP 3 — BUILD & TEST ANDROID APK (`Buzz-v1.4.5.apk`)
 =====================================================================
 ```bash
 cd android
@@ -114,20 +116,20 @@ cd android
 ```
 (Or `./gradlew assembleRelease` if your signing keystore is configured.)
 
-Copy/rename the output APK to `Buzz-v1.4.4.apk` (do NOT name it generic `Buzz.apk`).
+Copy/rename the output APK to `Buzz-v1.4.5.apk` (do NOT name it generic `Buzz.apk`).
 
 =====================================================================
-STEP 4 — PUBLISH TO GITHUB & GITHUB RELEASES (`v1.4.4`)
+STEP 4 — PUBLISH TO GITHUB & GITHUB RELEASES (`v1.4.5`)
 =====================================================================
 1. Commit and push all source changes to `main`:
    ```bash
    git status
    git add .
-   git commit -m "Buzz v1.4.4: long-press Partial Payment & Udhar split system, Force Logout All including triggering admin, Other Costs Udhar rename + sticky date headers + white border fix, and 100+ scenario bug fixes"
+   git commit -m "Buzz v1.4.5: enhanced video attachment processing, black canvas guard, AI queue protection, and restored SQLite-first startup"
    git push origin main
    ```
 
-2. Create or update GitHub Release tag `v1.4.4` on `bestboyssd/Buzz` with ONLY the single asset `Buzz-v1.4.4.apk`.
+2. Create or update GitHub Release tag `v1.4.5` on `bestboyssd/Buzz` with ONLY the single asset `Buzz-v1.4.5.apk`.
 
 3. Verify the release is visible via Cloudflare edge cache:
    ```bash

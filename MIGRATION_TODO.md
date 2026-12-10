@@ -1,4 +1,4 @@
-# Handover & Architecture Guide — Buzz POS (`v1.4.4`)
+# Handover & Architecture Guide — Buzz POS (`v1.4.5`)
 
 > [!WARNING]
 > ### 🛑 CRITICAL AGENT RULES — READ FIRST
@@ -12,13 +12,16 @@
 >      1. Pull latest changes from the GitHub repo (`git pull origin main`).
 >      2. Build web assets (`npm run build`) and sync Capacitor (`npx cap sync android`).
 >      3. Build the Android APK (`cd android && ./gradlew assembleDebug` or release build).
->      4. Upload/publish the APK to GitHub Releases under tag `vX.Y.Z` (matching the version in `package.json` / `metadata.json`, e.g., `v1.4.4`) with only the `Buzz-vX.Y.Z.apk` asset (do not upload generic `Buzz.apk`).
+>      4. Upload/publish the APK to GitHub Releases under tag `vX.Y.Z` (matching the version in `package.json` / `metadata.json`, e.g., `v1.4.5`) with only the `Buzz-vX.Y.Z.apk` asset (do not upload generic `Buzz.apk`).
 >    * When the user says **`update`**:
 >      1. If any local files or app fixes were made, stage all changes (`git add .`).
 >      2. Commit with a clear message (`git commit -m "..."`).
 >      3. Push the updates to the GitHub repository (`git push origin main`).
-> 7. **🚀 MANDATORY ANTIGRAVITY CLOUDFLARE SERVER & APK DEPLOYMENT DIRECTIVE (`v1.4.4`)** — *See `/ANTIGRAVITY_PROMPT.md` for the ready-to-paste Antigravity deployment checklist*:
->    * [x] **Redeploy `cloudflare-worker/buzz-ai.mjs` (`v1.4.4`) to Cloudflare (`https://buzz-ai.dassusuman2009.workers.dev`, Account `004b1e645593363772bd49517a72bd63`)**:
+> 7. **🚀 MANDATORY ANTIGRAVITY CLOUDFLARE SERVER & APK DEPLOYMENT DIRECTIVE (`v1.4.5`)** — *See `/ANTIGRAVITY_PROMPT.md` for the ready-to-paste Antigravity deployment checklist*:
+>    * [x] **Redeploy `cloudflare-worker/buzz-ai.mjs` (`v1.4.5`) to Cloudflare (`https://buzz-ai.dassusuman2009.workers.dev`, Account `004b1e645593363772bd49517a72bd63`)**:
+>      * Includes **Video Attachment Processing & AI Queue Dispatch Fixes (`v1.4.5`)**:
+>        * Supports video inline parts & keyframe snapshots (`extractImageInlineParts`), recent attachment history forwarding, uniform/black canvas detection in `mediaAndSpeechUtils.ts` & `AdminAIAssistant.tsx`, and prevents auto-dispatching queued AI messages while generating or preparing attachments.
+>        * Updates Worker `/api/health` and system prompt version awareness to **`v1.4.5`**.
 >      * Includes **Partial Payment & Udhar Split Ledger, Udhar Category Alignment & 12:00 AM IST Digest Accuracy (`v1.4.4`)**:
 >        * Preserves `udharPaidAmount` and `udharAmount` inside `handleStoreSync()` (`STORE_BILLS_KV_KEY`) and updates `runNightlyBackupAndDigest()` so the collected cash portion (`udharPaidAmount`) of partial-Udhar bills is included in daily revenue while only the unpaid `udharAmount` remains on Udhar.
 >        * Normalizes `"udhar"` / `"udhaar"` to `"borrow"` in `normalizeActionWorker()` and labels `borrow` as `"Udhar"` across Buzz AI system prompts.
@@ -32,9 +35,9 @@
 >        * Compacted `buildStoreSystemPrompt` by ~75% using intent-scoped sections and explicit **Creator & Developer Awareness (`Susuman Das, email: dassusuman2009@gmail.com`)** and **App Version Awareness (`v1.4.4`)**.
 >      * Includes **Frozen Item Low-Stock Threshold (`<= 50` for Frozen items only)**, **Per-Account Cross-Device Event Acknowledgment (`POST /api/events/ack`)**, **Cross-Device Edge AI Chat History Sync (`GET/POST /api/chat/history`)**, and `collectBatchExpiryEvents()`.
 >      * Continues using **ONLY `gemini-3.5-flash-lite`** for `/api/gemini/chat`, `/api/gemini/chat-stream`, `/api/gemini/transcribe`, and `/api/gemini/analyze-media`, and **`gemini-3.8-flash-lite-tts`** (`"Kore"` voice) for `/api/gemini/tts`.
->    * [x] **Build Native Android APK (`Buzz-v1.4.4.apk`) & Publish to GitHub Release `v1.4.4`**:
+>    * [x] **Build Native Android APK (`Buzz-v1.4.5.apk`) & Publish to GitHub Release `v1.4.5`**:
 >      * Includes **Long-Press `Put on Udhar` Partial Payment & Udhar Split Modal** (`src/pages/Checkout.tsx`, `src/lib/firestore/costBatchUtils.ts`, `src/lib/firestore/billCheckoutOps.ts`, `src/lib/receiptHelpers.ts`, `src/lib/printerManager.ts`, `src/components/BillReceiptModal.tsx` — holding `Put on Udhar` for `480ms` opens the dedicated Partial Payment & Udhar modal with live `Paid Now` & `On Udhar` bidirectional inputs clamped to `[0, billTotal]`, 3-part flex-col layout with a pinned `grid-cols-2` symmetrical equal-height `h-11` footer (`Cancel` + `Save · ₹X Udhar`) that never clips when the Android soft keyboard opens, records only the unpaid `udharAmount` in Other Costs under `Udhar`, and renders the exact split across receipts, Bluetooth thermal prints, All Bills, History, Analytics, and Z-Report), **History & All Bills `Pending Sync` + `Partial Udhar` Alignment** (`src/pages/History.tsx`, `src/pages/AllBills.tsx` — keeps `PENDING SYNC` directly beside `#billId`, places `Partial Udhar (₹X Due)` / `On Udhar` on its own line under `#billId`, and removes the truncated `· Paid...` suffix from the timestamp row), **Analytics 30-Day Gross Sales Z-Report Date Anchor & 6 X-Axis Ticks** (`src/pages/Analytics.tsx`, `src/lib/adminAccountUtils.ts` — `resolve30DayChartAnchorDate` ends at Yesterday when 0 bills exist today and Today when `>= 1` bill exists today, with 6 bottom date ticks `[1, 6, 11, 17, 22, 29]` and right-aligned `textAnchor="end"` on index 29 so the last date never clips off-screen), **Zero-Swap Catalog Sorting & Restored SQLite-First Native SplashScreen (`v1.4.4` Splashscreen Fix)** (`capacitor.config.ts`, `scripts/patch-capacitor-android.mjs`, `android/app/src/main/res/values/styles.xml`, `android/app/src/main/res/values-night/styles.xml`, `src/lib/ProductsContext.tsx`, `src/pages/Home.tsx`, `src/lib/BillsContext.tsx`, `src/lib/capacitor.ts`, `src/App.tsx` — keeps deterministic `sortCatalogProducts` + `syncCatalogSalesCountsFromBills` while restoring the original `v1.4.4` (`fceb423`) Capacitor splash screen settings/styles/unpatched `SplashScreen.java` (`launchFadeOutDuration: 180`, `splashFullScreen: true`, `splashImmersive: true`, `600ms` safety cap in `App.tsx`, `300ms` hide in `capacitor.ts`) and immediate SQLite hydration `setLoading(false)` in `ProductsContext` and `BillsContext` with background Firestore sync so the app never hangs on startup), **Unslopped Data Management Modal** (`src/pages/Admin.tsx` — removed `Connected Database` and `Direct Cloud Recovery`, keeping a redesigned `Complete snapshot (JSON)` backup & restore card), **Force Logout All (Including Triggering Admin)** (`src/pages/Admin.tsx`, `src/lib/AuthContext.tsx` — `handleForceLogoutAll` logs out every signed-in account across all phones/tabs, including the admin who triggered it), **Other Costs `Borrow` -> `Udhar` Rename, Sticky Date Section Headers & White Border Flash Fix** (`src/pages/OtherCosts.tsx`, `src/index.css`), and **100+ Failure-Scenario Audit & 8 Edge-Case Bug Fixes**.
->      * Run `npx tsx --test --test-force-exit src/lib/*.test.ts`, `npm run build`, `npx cap sync android`, `node scripts/patch-capacitor-android.mjs`, `cd android && ./gradlew assembleDebug` (or `assembleRelease`), and upload `Buzz-v1.4.4.apk` to GitHub Release `v1.4.4`.
+>      * Run `npx tsx --test --test-force-exit src/lib/*.test.ts`, `npm run build`, `npx cap sync android`, `node scripts/patch-capacitor-android.mjs`, `cd android && ./gradlew assembleDebug` (or `assembleRelease`), and upload `Buzz-v1.4.5.apk` to GitHub Release `v1.4.5`.
 > 8. **✅ NOTIFICATION SYSTEM AUDIT & FIXES COMPLETED (`v1.4.1`)**:
 >    * [x] **Native Android Background Single-Owner Lock & Hidden WebView Guard (`BuzzNotificationWorker.java`, `MainActivity.java`, `cloudflareEvents.ts`, `utils.ts`, `main.tsx`)**:
 >      * Fixed a bug where `MainActivity.onPause()` calling `resumeTimers()` kept the WebView WebSocket alive while backgrounded (`document.visibilityState !== "visible"`), causing `handleIncomingCloudflareEvent` and `showLocalNotification` to advance `last_cf_cursor` and mark alerts handled in `BuzzNativeAlertPrefs` before returning early on `Capacitor.isNativePlatform()`, silently swallowing background Android notifications.
@@ -69,15 +72,15 @@
 ---
 
 ## 📱 1. Application Overview & Tech Stack
-* **App Name**: Buzz (`Buzz - v1.4.4`)
+* **App Name**: Buzz (`Buzz - v1.4.5`)
 * **Android Package / Namespace**: `com.smartrooti.billing`
-* **Version**: `1.4.4` (`versionCode 144`, `versionName "1.4.4"`) synchronized across:
-  * `package.json` (`"version": "1.4.4"`)
-  * `metadata.json` (`"name": "Buzz - v1.4.4"`)
-  * `index.html` (`<title>Buzz - v1.4.4</title>`)
-  * `android/app/build.gradle` (`versionCode 144`, `versionName "1.4.4"`)
-  * `cloudflare-worker/buzz-ai.mjs` (`version: "1.4.4"`)
-  * `src/lib/versionCheck.ts` (`getInitialBundledVersion()` resolves the highest semver between `package.json` and `metadata.json`, returning `"1.4.4"`)
+* **Version**: `1.4.5` (`versionCode 145`, `versionName "1.4.5"`) synchronized across:
+  * `package.json` (`"version": "1.4.5"`)
+  * `metadata.json` (`"name": "Buzz - v1.4.5"`)
+  * `index.html` (`<title>Buzz - v1.4.5</title>`)
+  * `android/app/build.gradle` (`versionCode 145`, `versionName "1.4.5"`)
+  * `cloudflare-worker/buzz-ai.mjs` (`version: "1.4.5"`)
+  * `src/lib/versionCheck.ts` (`getInitialBundledVersion()` resolves the highest semver between `package.json` and `metadata.json`, returning `"1.4.5"`)
   * `src/pages/Settings.tsx` (`getAppVersion()` resolves via `versionCheck.ts` / `package.json`)
 * **Core Tech Stack**:
   * **Frontend**: React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + `motion/react` + `lucide-react` + `recharts`.
