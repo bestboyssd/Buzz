@@ -1563,7 +1563,6 @@ function AppContent() {
   const { loading: billsLoading } = useGlobalBills();
   const [maxSplashReached, setMaxSplashReached] = useState(false);
   const [imagesPreloaded, setImagesPreloaded] = useState(false);
-  const hasHiddenNativeSplashRef = useRef(false);
   const [overdueUnsetBuyCostProducts, setOverdueUnsetBuyCostProducts] = useState<Product[]>([]);
   const [buyCostReminderDismissedToday, setBuyCostReminderDismissedToday] = useState(false);
 
@@ -1804,78 +1803,30 @@ function AppContent() {
     downloadState.isDownloading,
   ]);
 
-  // Safety max timeout so slow networks or offline startup never hold the native Android splash screen indefinitely:
-  // - When online, allow up to 2,200ms for Firestore products + bills + salesCount sort to finish behind the native Android splash screen.
-  // - When offline, load from SQLite/localStorage and dismiss after 450ms.
+  // Safety max timeout so offline startup never holds the native splash screen indefinitely
   useEffect(() => {
-    const onlineOnMount = typeof navigator === "undefined" ? true : navigator.onLine;
-    const timeoutMs = onlineOnMount ? 2200 : 450;
-    const maxTimer = setTimeout(() => setMaxSplashReached(true), timeoutMs);
+    const maxTimer = setTimeout(() => setMaxSplashReached(true), 600);
     return () => {
       clearTimeout(maxTimer);
     };
   }, []);
 
-  // Mark initial view painted two animation frames after Auth + data settle (and preload Login logo when logged out)
-  // so the WebView frame buffer is 100% committed behind the native splash screen before dismissal.
+  // Mark images ready immediately so startup never stalls on synchronous bitmap decoding
   useEffect(() => {
-    if (loading) return;
-    if (user && (productsLoading || billsLoading)) return;
-
-    let cancelled = false;
-    let raf1 = 0;
-    let raf2 = 0;
-
-    const commitReadyAfterDoubleRaf = () => {
-      if (cancelled) return;
-      raf1 = requestAnimationFrame(() => {
-        raf2 = requestAnimationFrame(() => {
-          if (!cancelled) {
-            setImagesPreloaded(true);
-          }
-        });
-      });
-    };
-
-    if (!user && typeof Image !== "undefined") {
-      const loginLogo = new Image();
-      let settled = false;
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        commitReadyAfterDoubleRaf();
-      };
-      loginLogo.onload = done;
-      loginLogo.onerror = done;
-      loginLogo.src = "/pwa-192x192.png";
-      if (loginLogo.complete) {
-        done();
-      } else {
-        setTimeout(done, 120);
-      }
-    } else {
-      commitReadyAfterDoubleRaf();
+    if (!productsLoading) {
+      setImagesPreloaded(true);
     }
-
-    return () => {
-      cancelled = true;
-      if (raf1) cancelAnimationFrame(raf1);
-      if (raf2) cancelAnimationFrame(raf2);
-    };
-  }, [loading, user, productsLoading, billsLoading]);
+  }, [productsLoading]);
 
   const allAssetsReady =
     !loading &&
-    imagesPreloaded &&
-    (!user || (!productsLoading && !billsLoading));
+    (!user || (!productsLoading && !billsLoading && imagesPreloaded));
 
-  // Hide the real native Capacitor Android splash screen strictly ONCE when the initial view is painted (or safety timeout reached)
+  // Hide the real native Capacitor splash screen ONLY once products, bills, and images are fully loaded (or safety timeout reached)
   useEffect(() => {
     if (!allAssetsReady && !maxSplashReached) return;
-    if (hasHiddenNativeSplashRef.current) return;
-    hasHiddenNativeSplashRef.current = true;
     if (Capacitor.isNativePlatform()) {
-      SplashScreen.hide({ fadeOutDuration: 0 }).catch(() => {});
+      SplashScreen.hide({ fadeOutDuration: 180 }).catch(() => {});
     }
   }, [allAssetsReady, maxSplashReached]);
 

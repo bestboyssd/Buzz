@@ -702,9 +702,7 @@ export function ProductsProvider({ children }: { children: React.ReactNode }) {
             });
             return normalizeAndDedupeProducts([...hydrated, ...clean]);
           });
-          if (typeof navigator !== "undefined" && !navigator.onLine) {
-            setLoading(false);
-          }
+          setLoading(false);
         }
       })
       .catch((e) => {

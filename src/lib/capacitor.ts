@@ -64,7 +64,14 @@ export const initializeNativeApp = async () => {
       localStorage.getItem('theme') === 'dark';
     await updateStatusBarTheme(isDark);
 
-    // 2. Native SplashScreen is hidden by App.tsx once products, bills, and catalog sorting are ready.
+    // 2. Smooth SplashScreen hide after initial React frame renders
+    setTimeout(async () => {
+      try {
+        await SplashScreen.hide({ fadeOutDuration: 250 });
+      } catch (splashErr) {
+        console.debug('SplashScreen.hide bypassed:', splashErr);
+      }
+    }, 300);
 
     // 3. Native Android Keyboard lifecycle management
     let lastKeyboardHideTime = 0;
