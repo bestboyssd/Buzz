@@ -1028,7 +1028,7 @@ export function BillReceiptModal({
       {/* Standalone Put on Udhar Modal (Identical to Checkout / Cart Udhar Modal) */}
       <AnimatePresence>
         {editingUdhaar && (
-          <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 no-print">
+          <div className="fixed inset-0 z-[120] flex items-center justify-center p-2.5 sm:p-4 no-print">
             <motion.div
               initial={perfMode ? false : { opacity: 0 }}
               animate={{ opacity: 1 }}
@@ -1070,15 +1070,16 @@ export function BillReceiptModal({
                     }
               }
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-md bg-white dark:bg-[#151822] border border-slate-200/90 dark:border-white/[0.08] p-5 sm:p-6 rounded-[2rem] shadow-2xl relative z-10 max-h-[90vh] overflow-y-auto transform-gpu"
+              className="w-full max-w-md bg-white dark:bg-[#151822] border border-slate-200/90 dark:border-white/[0.08] rounded-[2rem] shadow-2xl relative z-10 flex flex-col max-h-[calc(100dvh-1.25rem)] overflow-hidden transform-gpu"
             >
-              <div className="flex items-center justify-between pb-3.5 mb-4 border-b border-slate-100 dark:border-white/[0.06]">
+              {/* Fixed Modal Header */}
+              <div className="shrink-0 flex items-center justify-between px-5 pt-4 pb-3 border-b border-slate-100 dark:border-white/[0.06]">
                 <div className="flex items-center gap-2.5">
                   <motion.div
                     initial={{ scale: 0.8, rotate: -10 }}
                     animate={{ scale: 1, rotate: 0 }}
                     transition={{ type: 'spring', stiffness: 500, damping: 24 }}
-                    className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center"
+                    className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0"
                   >
                     <User size={19} />
                   </motion.div>
@@ -1112,13 +1113,14 @@ export function BillReceiptModal({
                     setUdhaarError('');
                     setEditingUdhaar(false);
                   }}
-                  className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                  className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer shrink-0"
                 >
                   <X size={16} />
                 </motion.button>
               </div>
 
-              <div className="space-y-3">
+              {/* Scrollable Form Body */}
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 py-3.5 space-y-2.5">
                 <div>
                   <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
                     Customer Name (Required)
@@ -1241,7 +1243,8 @@ export function BillReceiptModal({
                 </div>
               </div>
 
-              <div className="flex items-center gap-2.5 mt-5">
+              {/* Pinned Symmetrical Action Footer */}
+              <div className="shrink-0 px-5 py-3.5 border-t border-slate-100 dark:border-white/[0.06] bg-white dark:bg-[#151822] grid grid-cols-2 gap-2.5">
                 <motion.button
                   type="button"
                   whileHover={{ scale: 1.015 }}
@@ -1251,7 +1254,7 @@ export function BillReceiptModal({
                     setUdhaarError('');
                     setEditingUdhaar(false);
                   }}
-                  className="flex-1 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-bold transition-colors cursor-pointer"
+                  className="h-11 w-full px-3 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-bold transition-colors cursor-pointer flex items-center justify-center whitespace-nowrap"
                 >
                   Cancel
                 </motion.button>
@@ -1262,16 +1265,25 @@ export function BillReceiptModal({
                   transition={{ type: 'spring', stiffness: 500, damping: 26 }}
                   disabled={savingUdhaar}
                   onClick={handleSaveUdhaar}
-                  className="flex-[1.5] py-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-extrabold shadow-md shadow-amber-500/20 transition-colors cursor-pointer disabled:opacity-60"
+                  className="h-11 w-full px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-extrabold shadow-md shadow-amber-500/20 transition-colors cursor-pointer disabled:opacity-60 font-mono tabular-nums flex items-center justify-center whitespace-nowrap overflow-hidden"
                 >
-                  {savingUdhaar
-                    ? 'Saving...'
-                    : `Confirm Udhar · ₹${formatPrice(
-                        Math.max(
-                          0,
-                          (Number(liveBill.total) || 0) - (Number(udharPaidInput) || 0)
-                        )
-                      )}`}
+                  <span className="truncate">
+                    {savingUdhaar
+                      ? 'Saving...'
+                      : (Number(udharPaidInput) || 0) > 0
+                        ? `Save · ₹${formatPrice(
+                            Math.max(
+                              0,
+                              (Number(liveBill.total) || 0) - (Number(udharPaidInput) || 0)
+                            )
+                          )} Udhar`
+                        : `Confirm · ₹${formatPrice(
+                            Math.max(
+                              0,
+                              (Number(liveBill.total) || 0) - (Number(udharPaidInput) || 0)
+                            )
+                          )}`}
+                  </span>
                 </motion.button>
               </div>
             </motion.div>

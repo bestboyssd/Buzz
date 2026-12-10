@@ -321,7 +321,9 @@ export function BillsProvider({ children }: { children: React.ReactNode }) {
             if ((cachedBills && cachedBills.length > 0) || pendingOffline.length > 0) {
                 const clean = normalizeAndDedupeBills([...pendingOffline, ...(cachedBills || [])]);
                 setBills((prev) => (prev.length === 0 ? clean : normalizeAndDedupeBills([...pendingOffline, ...prev])));
-                setLoading(false);
+                if (typeof navigator !== "undefined" && !navigator.onLine) {
+                    setLoading(false);
+                }
             }
         }).catch((err) => {
             console.warn("Failed hydrating bills from SQLite:", err);

@@ -259,31 +259,27 @@ export function History() {
                             const udharBreakdown = getBillUdharBreakdown(bill);
                             return (
                               <>
-                                <div className="flex items-center gap-2 flex-wrap">
+                                <div className="flex items-center gap-2">
                                   <p className="font-bold text-slate-900 dark:text-slate-100 text-sm font-mono tabular-nums truncate">
                                     #{bill.id?.slice(-5) || '00000'}
                                   </p>
-                                  {bill.isUdhar && (
-                                    <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400 shrink-0">
-                                      · {udharBreakdown.isPartialUdhar ? `Partial Udhar (₹${formatPrice(udharBreakdown.udharAmount)} Due)` : 'On Udhar'}
-                                    </span>
-                                  )}
-                                  {bill.status === 'on_hold' && (
-                                    <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400 shrink-0">
-                                      · On Hold
-                                    </span>
-                                  )}
                                   {bill.pendingOfflineSync && (
                                     <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 text-[10px] font-bold uppercase tracking-wide border border-amber-500/25 shrink-0">
                                       Pending Sync
                                     </span>
                                   )}
                                 </div>
+                                {(bill.isUdhar || bill.status === 'on_hold') && (
+                                  <p className="text-[11px] font-bold text-amber-600 dark:text-amber-400 mt-0.5 truncate">
+                                    {bill.isUdhar
+                                      ? udharBreakdown.isPartialUdhar
+                                        ? `Partial Udhar (₹${formatPrice(udharBreakdown.udharAmount)} Due)`
+                                        : 'On Udhar'
+                                      : 'On Hold'}
+                                  </p>
+                                )}
                                 <p className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5 truncate">
                                   {formatDateToDMY(bill.date)} · {new Date(bill.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                                  {udharBreakdown.isPartialUdhar
-                                    ? ` · Paid ₹${formatPrice(udharBreakdown.paidAmount)} / ₹${formatPrice(udharBreakdown.billTotal)}`
-                                    : ''}
                                 </p>
                               </>
                             );

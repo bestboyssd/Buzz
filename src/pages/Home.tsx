@@ -30,7 +30,7 @@ export function Home() {
   const [search, setSearch] = useState("");
   const [selectedCategory, setSelectedCategory] = useState<string>("all");
   const [maxBillNotice, setMaxBillNotice] = useState<string>("");
-  const { products, loading: productsLoading } = useGlobalProducts(search);
+  const { products, loading: productsLoading, syncCatalogSalesCountsFromBills } = useGlobalProducts(search);
   const { bills } = useGlobalBills();
   const { cart, addToCart, removeFromCart, totalAmount, editingBill, reservedByOthers } = useCart();
   const navigate = useNavigate();
@@ -142,7 +142,30 @@ export function Home() {
     [cart]
   );
 
-  // Compute product sales to determine popularity
+  // Sync live bill sales counts into ProductsContext so product.soldCount stays authoritative
+  // across localStorage, SQLite, and Firestore without ever causing a secondary startup re-sort jump.
+
+  useEffect(() => {
+    if (!Array.isArray(bills) || bills.length === 0) return;
+    const salesById: Record<string, number> = {};
+    const salesByName: Record<string, number> = {};
+    bills.forEach((bill) => {
+      if ((bill as any)?.status === "cancelled") return;
+      (bill.items || []).forEach((item) => {
+        const qty = Math.max(0, Number(item?.quantity) || 0);
+        if (qty <= 0) return;
+        if (item?.productId) {
+          salesById[item.productId] = (salesById[item.productId] || 0) + qty;
+        }
+        const lowerName = String(item?.name || "").toLowerCase().trim();
+        if (lowerName) {
+          salesByName[lowerName] = (salesByName[lowerName] || 0) + qty;
+        }
+      });
+    });
+    syncCatalogSalesCountsFromBills(salesById, salesByName);
+  }, [bills, syncCatalogSalesCountsFromBills]);
+
   const sortedProducts = useMemo(() => {
     const baseProducts = [...(products || [])];
 
@@ -165,16 +188,6 @@ export function Home() {
       }
     }
 
-    const salesCount: Record<string, number> = {};
-    bills.forEach((bill) => {
-      (bill.items || []).forEach((item) => {
-        if (item?.productId) {
-          salesCount[item.productId] =
-            (salesCount[item.productId] || 0) + (Number(item.quantity) || 0);
-        }
-      });
-    });
-
     const matchesCategory = (p: Product, selected: string) => {
       if (selected === "all") return true;
       const effectiveCat = normalizeProductCategory(p.category, p.name);
@@ -183,15 +196,9 @@ export function Home() {
       return normProd === normSel;
     };
 
-    const prods = baseProducts.filter((p) =>
-      matchesCategory(p, selectedCategory)
-    );
-
-    if (!search && bills.length > 0) {
-      prods.sort((a, b) => (salesCount[b.id!] || 0) - (salesCount[a.id!] || 0));
-    }
-    return prods;
-  }, [products, bills, search, selectedCategory, editingBill, cart]);
+    // Products are already sorted deterministically in ProductsContext (sortCatalogProducts)
+    return baseProducts.filter((p) => matchesCategory(p, selectedCategory));
+  }, [products, selectedCategory, editingBill, cart]);
 
   const pageTransition = useOptimizedTransition({
     duration: 0.22,

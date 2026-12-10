@@ -1803,26 +1803,31 @@ function AppContent() {
     downloadState.isDownloading,
   ]);
 
-  // Safety max timeout so offline startup never holds the native splash screen indefinitely
+  // Safety max timeout so slow networks or offline startup never hold the native Android splash screen indefinitely:
+  // - When online, allow up to 2,200ms for Firestore products + bills + salesCount sort to finish behind the native Android splash screen.
+  // - When offline, load from SQLite/localStorage and dismiss after 450ms.
   useEffect(() => {
-    const maxTimer = setTimeout(() => setMaxSplashReached(true), 600);
+    const onlineOnMount = typeof navigator === "undefined" ? true : navigator.onLine;
+    const timeoutMs = onlineOnMount ? 2200 : 450;
+    const maxTimer = setTimeout(() => setMaxSplashReached(true), timeoutMs);
     return () => {
       clearTimeout(maxTimer);
     };
   }, []);
 
-  // Mark images ready immediately so startup never stalls on synchronous bitmap decoding
+  // Mark images ready one frame after products & bills finish loading so any salesCount sync completes behind the native splash
   useEffect(() => {
-    if (!productsLoading) {
-      setImagesPreloaded(true);
+    if (!productsLoading && !billsLoading) {
+      const raf = requestAnimationFrame(() => setImagesPreloaded(true));
+      return () => cancelAnimationFrame(raf);
     }
-  }, [productsLoading]);
+  }, [productsLoading, billsLoading]);
 
   const allAssetsReady =
     !loading &&
     (!user || (!productsLoading && !billsLoading && imagesPreloaded));
 
-  // Hide the real native Capacitor splash screen ONLY once products, bills, and images are fully loaded (or safety timeout reached)
+  // Hide the real native Capacitor Android splash screen ONLY once products, bills, and canonical sorting are fully loaded (or safety timeout reached)
   useEffect(() => {
     if (!allAssetsReady && !maxSplashReached) return;
     if (Capacitor.isNativePlatform()) {

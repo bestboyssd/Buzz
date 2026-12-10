@@ -8242,213 +8242,141 @@ export function Admin() {
             <motion.div
               key="admin-backup-modal"
               initial={{ opacity: 0 }}
-              animate={{ opacity: 1, transition: { duration: 0.22, ease: [0.22, 1, 0.36, 1] } }}
-              exit={{ opacity: 0, transition: { duration: 0.16, ease: [0.4, 0, 1, 1] } }}
+              animate={{ opacity: 1, transition: { duration: 0.18, ease: [0.22, 1, 0.36, 1] } }}
+              exit={{ opacity: 0, transition: { duration: 0.14, ease: [0.4, 0, 1, 1] } }}
               onClick={() => !isProcessing && setShowBackupModal(false)}
-              className="fixed inset-0 z-[100] flex items-center justify-center p-3.5 sm:p-6 bg-slate-950/75 backdrop-blur-md"
+              className="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-6 bg-slate-950/75 backdrop-blur-md"
             >
               <motion.div
-                initial={{ opacity: 0, y: 18, scale: 0.92 }}
+                initial={{ opacity: 0, y: 12, scale: 0.96 }}
                 animate={{
                   opacity: 1,
                   y: 0,
                   scale: 1,
-                  transition: { type: "spring", stiffness: 480, damping: 32, mass: 0.68 },
+                  transition: { duration: 0.2, ease: [0.22, 1, 0.36, 1] },
                 }}
                 exit={{
                   opacity: 0,
-                  y: 12,
-                  scale: 0.94,
-                  transition: { duration: 0.16, ease: [0.32, 0.72, 0, 1] },
+                  y: 8,
+                  scale: 0.97,
+                  transition: { duration: 0.14, ease: [0.32, 0.72, 0, 1] },
                 }}
                 onClick={(e) => e.stopPropagation()}
-                className="w-full max-w-md bg-white dark:bg-[#0c1222] border border-slate-200/80 dark:border-slate-800/90 rounded-[28px] shadow-2xl flex flex-col max-h-[90dvh] overflow-hidden transform-gpu"
+                className="w-full max-w-md bg-white dark:bg-[#0c1222] border border-slate-200/80 dark:border-white/[0.08] rounded-3xl shadow-2xl flex flex-col overflow-hidden transform-gpu"
               >
                 {/* Header */}
-                <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-3 shrink-0 bg-white/95 dark:bg-[#0c1222]/95 backdrop-blur-xl">
+                <div className="px-5 py-4 border-b border-slate-200/70 dark:border-white/[0.06] flex items-center justify-between gap-3 shrink-0">
                   <div className="flex items-center gap-3 min-w-0">
-                    <motion.div
-                      initial={{ scale: 0.8, rotate: -10 }}
-                      animate={{ scale: 1, rotate: 0 }}
-                      transition={{ type: "spring", stiffness: 500, damping: 22 }}
-                      className="w-10 h-10 bg-indigo-500/10 dark:bg-indigo-500/15 border border-indigo-500/25 rounded-2xl flex items-center justify-center text-indigo-600 dark:text-indigo-400 shrink-0"
-                    >
-                      <Database size={18} />
-                    </motion.div>
+                    <div className="w-10 h-10 bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-white/[0.07] rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-300 shrink-0">
+                      <Database size={18} strokeWidth={1.75} />
+                    </div>
                     <div className="min-w-0">
-                      <h3 className="text-base font-extrabold text-slate-900 dark:text-white tracking-tight leading-tight">
-                        Data Management
+                      <h3 className="text-base font-semibold text-slate-900 dark:text-white tracking-tight leading-tight">
+                        Data management
                       </h3>
                       <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
-                        Cloud sync, portable snapshots &amp; recovery
+                        Portable JSON backup and full store restore
                       </p>
                     </div>
                   </div>
-                  <motion.button
+                  <button
                     type="button"
-                    whileHover={{ scale: 1.06, rotate: 90 }}
-                    whileTap={{ scale: 0.9 }}
-                    transition={{ type: "spring", stiffness: 500, damping: 24 }}
                     onClick={() => {
                       triggerHaptic("light");
                       setShowBackupModal(false);
                     }}
-                    className="w-8 h-8 flex items-center justify-center rounded-xl bg-slate-100 dark:bg-slate-800/90 text-slate-500 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700 hover:text-slate-900 dark:hover:text-white border border-transparent dark:border-slate-700/60 transition-colors shrink-0 cursor-pointer"
+                    className="w-8 h-8 flex items-center justify-center rounded-lg bg-slate-100 dark:bg-slate-800/80 text-slate-500 dark:text-slate-400 hover:bg-slate-200/80 dark:hover:bg-slate-700/80 hover:text-slate-900 dark:hover:text-white border border-slate-200/70 dark:border-white/[0.06] transition-colors shrink-0 cursor-pointer"
                   >
-                    <X size={15} />
-                  </motion.button>
+                    <X size={15} strokeWidth={1.75} />
+                  </button>
                 </div>
 
-                {/* Scrollable Body */}
-                <div className="p-4 sm:p-5 overflow-y-auto space-y-3.5 custom-scrollbar flex-1 bg-slate-50/50 dark:bg-[#090d19]">
-                  {/* Current Connection Status Card */}
-                  <div className="p-4 rounded-2xl bg-white dark:bg-slate-900/85 border border-slate-200/80 dark:border-slate-800/90 space-y-2.5 shadow-2xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
-                        <span className="font-bold uppercase text-[10.5px] tracking-wider text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                          Connected Database
+                {/* Body */}
+                <div className="p-5 space-y-4">
+                  {/* Snapshot Manifest Ledger */}
+                  <div className="rounded-xl bg-slate-50/80 dark:bg-slate-900/70 border border-slate-200/80 dark:border-white/[0.07] overflow-hidden">
+                    <div className="px-4 py-3 border-b border-slate-200/70 dark:border-white/[0.06] flex items-center justify-between gap-3">
+                      <span className="text-xs font-medium text-slate-700 dark:text-slate-200">
+                        Complete snapshot (JSON)
+                      </span>
+                      <span className="text-xs font-mono tabular-nums text-slate-400 dark:text-slate-500">
+                        All collections included
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-3 divide-x divide-slate-200/70 dark:divide-white/[0.06]">
+                      <div className="px-3.5 py-3 min-w-0">
+                        <span className="text-xs text-slate-500 dark:text-slate-400 block truncate">
+                          Products
+                        </span>
+                        <span className="text-lg font-semibold font-mono tabular-nums text-slate-900 dark:text-white mt-0.5 block">
+                          {globalProducts.length}
                         </span>
                       </div>
-                      <span className="font-mono text-[10.5px] font-medium text-slate-500 dark:text-slate-400 truncate max-w-[160px]">
-                        {appletConfig.projectId}
-                      </span>
+                      <div className="px-3.5 py-3 min-w-0">
+                        <span className="text-xs text-slate-500 dark:text-slate-400 block truncate">
+                          Bills
+                        </span>
+                        <span className="text-lg font-semibold font-mono tabular-nums text-slate-900 dark:text-white mt-0.5 block">
+                          {globalBills.length}
+                        </span>
+                      </div>
+                      <div className="px-3.5 py-3 min-w-0">
+                        <span className="text-xs text-slate-500 dark:text-slate-400 block truncate">
+                          Accounts
+                        </span>
+                        <span className="text-lg font-semibold font-mono tabular-nums text-slate-900 dark:text-white mt-0.5 block">
+                          {accounts.length}
+                        </span>
+                      </div>
                     </div>
-                    <div
-                      onClick={handleCopyCurrentDatabaseId}
-                      title="Click to copy Database ID"
-                      className="h-10 px-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/90 border border-slate-200/80 dark:border-slate-800 hover:border-indigo-400 dark:hover:border-indigo-500/50 flex items-center justify-between gap-2 cursor-pointer active:scale-[0.99] transition-all group"
+
+                    <div className="px-4 py-2.5 border-t border-slate-200/70 dark:border-white/[0.06] bg-slate-100/50 dark:bg-slate-950/40">
+                      <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                        Includes catalog items, FIFO cost batches, transaction bills, Udhar &amp; other costs, Z-reports, activity logs, and user accounts
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Primary & Secondary Actions */}
+                  <div className="grid grid-cols-2 gap-3 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic("medium");
+                        setShowBackupModal(false);
+                        handleExportJSONBackup();
+                      }}
+                      className="h-11 px-4 bg-indigo-600 hover:bg-indigo-500 text-white font-medium rounded-xl text-xs flex items-center justify-center gap-2 transition-[transform,background-color] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.98] whitespace-nowrap cursor-pointer"
                     >
-                      <code className="font-mono font-semibold text-slate-800 dark:text-slate-200 text-xs whitespace-nowrap truncate block">
-                        {(() => {
-                          const rawId = String(appletConfig.firestoreDatabaseId || "");
-                          const vIdx = rawId.toLowerCase().indexOf("v111");
-                          if (vIdx !== -1) {
-                            return `${rawId.slice(0, vIdx + 4)}...`;
-                          }
-                          return rawId.length > 26 ? `${rawId.slice(0, 26)}...` : rawId;
-                        })()}
-                      </code>
-                      <span className="inline-flex items-center gap-1.5 text-[11px] font-bold shrink-0 px-2.5 py-1 rounded-lg bg-indigo-500/10 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 group-hover:bg-indigo-500/20 transition-colors">
-                        {copiedDbId ? (
-                          <>
-                            <Check size={12} className="text-emerald-500" />
-                            <span className="text-emerald-600 dark:text-emerald-400">Copied</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy size={12} />
-                            <span>Copy ID</span>
-                          </>
-                        )}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Option 1: Direct Cloud Recovery */}
-                  <div className="bg-white dark:bg-slate-900/85 border border-slate-200/80 dark:border-slate-800/90 rounded-2xl p-4 space-y-3 shadow-2xs">
-                    <div className="flex items-start gap-2.5">
-                      <div className="w-8 h-8 rounded-xl bg-indigo-500/10 dark:bg-indigo-500/15 flex items-center justify-center text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5">
-                        <Cloud size={15} />
-                      </div>
-                      <div className="min-w-0">
-                        <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100 leading-tight">
-                          Direct Cloud Recovery
-                        </h4>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed mt-0.5">
-                          Sync or recover store records from a source database ID.
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      <div className="relative flex-1 min-w-0">
-                        <input
-                          type="text"
-                          placeholder="Source database ID..."
-                          value={oldDatabaseIdInput}
-                          onChange={(e) => setOldDatabaseIdInput(e.target.value)}
-                          className="w-full h-11 pl-3.5 pr-[74px] rounded-xl text-xs border border-slate-200/90 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/90 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500 text-slate-900 dark:text-white transition-all placeholder:text-slate-400 dark:placeholder:text-slate-500 font-mono truncate select-text"
-                        />
-                        <button
-                          type="button"
-                          onClick={handlePasteDatabaseId}
-                          title="Paste Database ID"
-                          className="absolute right-1.5 top-1/2 -translate-y-1/2 h-8 px-2.5 rounded-lg bg-slate-200/70 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[10.5px] font-bold flex items-center gap-1 transition-all active:scale-95 cursor-pointer"
-                        >
-                          <ClipboardPaste size={11} />
-                          <span>Paste</span>
-                        </button>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          triggerHaptic("medium");
+                      <Download size={15} strokeWidth={1.75} />
+                      <span>Export JSON</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic("light");
+                        jsonFileInputRef.current?.click();
+                      }}
+                      className="h-11 px-4 bg-slate-100 dark:bg-slate-800/90 hover:bg-slate-200/80 dark:hover:bg-slate-800 border border-slate-200/80 dark:border-white/[0.08] text-slate-700 dark:text-slate-200 font-medium rounded-xl text-xs flex items-center justify-center gap-2 transition-[transform,background-color] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.98] whitespace-nowrap cursor-pointer"
+                    >
+                      <Upload size={15} strokeWidth={1.75} />
+                      <span>Import JSON</span>
+                    </button>
+                    <input
+                      type="file"
+                      ref={jsonFileInputRef}
+                      accept=".json,application/json,text/plain"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = "";
+                        if (file) {
                           setShowBackupModal(false);
-                          handleDirectDatabaseCopy(oldDatabaseIdInput);
-                        }}
-                        className="h-11 px-4 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-xl text-xs shadow-md shadow-indigo-600/20 flex items-center justify-center gap-1.5 transition-all active:scale-95 whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        <RefreshCw size={13} />
-                        <span>Sync</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Option 2: Complete Snapshot (JSON) */}
-                  <div className="bg-white dark:bg-slate-900/85 border border-slate-200/80 dark:border-slate-800/90 rounded-2xl p-4 space-y-3 shadow-2xs">
-                    <div className="flex items-start gap-2.5">
-                      <div className="w-8 h-8 rounded-xl bg-emerald-500/10 dark:bg-emerald-500/15 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5">
-                        <Database size={15} />
-                      </div>
-                      <div className="min-w-0">
-                        <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100 leading-tight">
-                          Complete Snapshot (JSON)
-                        </h4>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed mt-0.5">
-                          Download a full portable backup file or restore from an existing JSON snapshot.
-                        </p>
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          triggerHaptic("medium");
-                          setShowBackupModal(false);
-                          handleExportJSONBackup();
-                        }}
-                        className="h-11 px-3 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-xl text-xs flex items-center justify-center gap-2 shadow-md shadow-indigo-600/20 transition-all active:scale-95 cursor-pointer"
-                      >
-                        <Download size={14} />
-                        <span>Export JSON</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          triggerHaptic("light");
-                          jsonFileInputRef.current?.click();
-                        }}
-                        className="h-11 px-3 bg-slate-100 dark:bg-slate-800/90 hover:bg-slate-200/80 dark:hover:bg-slate-700/90 border border-slate-200/80 dark:border-slate-700/80 text-slate-700 dark:text-slate-200 font-bold rounded-xl text-xs flex items-center justify-center gap-2 transition-all active:scale-95 cursor-pointer"
-                      >
-                        <Upload size={14} />
-                        <span>Import JSON</span>
-                      </button>
-                      <input
-                        type="file"
-                        ref={jsonFileInputRef}
-                        accept=".json,application/json,text/plain"
-                        onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          e.target.value = "";
-                          if (file) {
-                            setShowBackupModal(false);
-                            handleImportJSONBackup(file);
-                          }
-                        }}
-                        style={{ display: "none" }}
-                      />
-                    </div>
+                          handleImportJSONBackup(file);
+                        }
+                      }}
+                      style={{ display: "none" }}
+                    />
                   </div>
                 </div>
               </motion.div>

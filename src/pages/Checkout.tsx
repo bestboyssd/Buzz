@@ -1161,7 +1161,7 @@ export function Checkout() {
               animate={{ opacity: 1, transition: { duration: 0.22, ease: [0.22, 1, 0.36, 1] } }}
               exit={{ opacity: 0, transition: { duration: 0.16, ease: [0.4, 0, 1, 1] } }}
               onClick={() => setShowHoldModal(false)}
-              className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/60 dark:bg-slate-950/80 backdrop-blur-md"
+              className="fixed inset-0 z-[100] flex items-center justify-center p-2.5 sm:p-4 bg-slate-950/60 dark:bg-slate-950/80 backdrop-blur-md"
             >
               <motion.div
                 initial={{ scale: 0.93, opacity: 0, y: 16 }}
@@ -1178,15 +1178,16 @@ export function Checkout() {
                   transition: { duration: 0.16, ease: [0.32, 0.72, 0, 1] },
                 }}
                 onClick={(e) => e.stopPropagation()}
-                className="w-full max-w-md bg-white dark:bg-[#151822] border border-slate-200/90 dark:border-white/[0.08] p-5 sm:p-6 rounded-[2rem] shadow-2xl relative z-10 max-h-[90vh] overflow-y-auto transform-gpu"
+                className="w-full max-w-md bg-white dark:bg-[#151822] border border-slate-200/90 dark:border-white/[0.08] rounded-[2rem] shadow-2xl relative z-10 flex flex-col max-h-[calc(100dvh-1.25rem)] overflow-hidden transform-gpu"
               >
-                <div className="flex items-center justify-between pb-3.5 mb-4 border-b border-slate-100 dark:border-white/[0.06]">
+                {/* Fixed Modal Header */}
+                <div className="shrink-0 flex items-center justify-between px-5 pt-4 pb-3 border-b border-slate-100 dark:border-white/[0.06]">
                   <div className="flex items-center gap-2.5">
                     <motion.div
                       initial={{ scale: 0.8, rotate: -10 }}
                       animate={{ scale: 1, rotate: 0 }}
                       transition={{ type: 'spring', stiffness: 500, damping: 24 }}
-                      className={`w-10 h-10 rounded-xl flex items-center justify-center ${
+                      className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
                         udharModalMode === 'partial'
                           ? 'bg-emerald-500/12 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25'
                           : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
@@ -1224,13 +1225,14 @@ export function Checkout() {
                     whileTap={{ scale: 0.9 }}
                     transition={{ type: 'spring', stiffness: 500, damping: 24 }}
                     onClick={() => setShowHoldModal(false)}
-                    className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                    className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer shrink-0"
                   >
                     <X size={16} />
                   </motion.button>
                 </div>
 
-                <div className="space-y-3">
+                {/* Scrollable Form Body */}
+                <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 py-3.5 space-y-2.5">
                   <div>
                     <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
                       Customer Name (Required)
@@ -1310,7 +1312,7 @@ export function Checkout() {
                       </label>
                       <div className="rounded-2xl bg-slate-50/90 dark:bg-[#10131c] border border-slate-200/80 dark:border-white/[0.08] overflow-hidden">
                         {/* Top Ledger Header: Bill Total + Live Split Bar */}
-                        <div className="px-3.5 pt-3 pb-2.5 border-b border-slate-200/70 dark:border-white/[0.06] space-y-2">
+                        <div className="px-3.5 pt-2.5 pb-2 border-b border-slate-200/70 dark:border-white/[0.06] space-y-1.5">
                           <div className="flex items-baseline justify-between gap-2">
                             <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
                               Bill Total
@@ -1350,8 +1352,8 @@ export function Checkout() {
                         </div>
 
                         {/* Interactive Dual Split Input Cards — Symmetrical Equal Height & Padding */}
-                        <div className="p-3 grid grid-cols-2 gap-2.5 items-stretch">
-                          <label className="group flex flex-col justify-between px-3 py-2.5 rounded-xl bg-white dark:bg-[#171b26] border border-emerald-500/30 dark:border-emerald-500/25 focus-within:border-emerald-500 focus-within:ring-2 focus-within:ring-emerald-500/25 transition-[border-color,box-shadow] cursor-text">
+                        <div className="p-2.5 grid grid-cols-2 gap-2.5 items-stretch">
+                          <label className="group flex flex-col justify-between px-3 py-2 rounded-xl bg-white dark:bg-[#171b26] border border-emerald-500/30 dark:border-emerald-500/25 focus-within:border-emerald-500 focus-within:ring-2 focus-within:ring-emerald-500/25 transition-[border-color,box-shadow] cursor-text">
                             <div className="flex items-center justify-between gap-1.5 mb-1">
                               <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 leading-tight">
                                 Paid Now
@@ -1374,7 +1376,7 @@ export function Checkout() {
                             </div>
                           </label>
 
-                          <label className="group flex flex-col justify-between px-3 py-2.5 rounded-xl bg-white dark:bg-[#171b26] border border-amber-500/30 dark:border-amber-500/25 focus-within:border-amber-500 focus-within:ring-2 focus-within:ring-amber-500/25 transition-[border-color,box-shadow] cursor-text">
+                          <label className="group flex flex-col justify-between px-3 py-2 rounded-xl bg-white dark:bg-[#171b26] border border-amber-500/30 dark:border-amber-500/25 focus-within:border-amber-500 focus-within:ring-2 focus-within:ring-amber-500/25 transition-[border-color,box-shadow] cursor-text">
                             <div className="flex items-center justify-between gap-1.5 mb-1">
                               <span className="text-[11px] font-bold text-amber-700 dark:text-amber-400 leading-tight">
                                 On Udhar
@@ -1401,7 +1403,8 @@ export function Checkout() {
                   )}
                 </div>
 
-                <div className="flex items-center gap-2.5 mt-5">
+                {/* Pinned Symmetrical Action Footer — Identical Width & Height Buttons */}
+                <div className="shrink-0 px-5 py-3.5 border-t border-slate-100 dark:border-white/[0.06] bg-white dark:bg-[#151822] grid grid-cols-2 gap-2.5">
                   <motion.button
                     type="button"
                     whileHover={{ scale: 1.015 }}
@@ -1411,7 +1414,7 @@ export function Checkout() {
                       setUdhaarError("");
                       setShowHoldModal(false);
                     }}
-                    className="flex-1 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-bold transition-colors cursor-pointer"
+                    className="h-11 w-full px-3 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-bold transition-colors cursor-pointer flex items-center justify-center whitespace-nowrap"
                   >
                     Cancel
                   </motion.button>
@@ -1453,11 +1456,13 @@ export function Checkout() {
                         costCategory: 'borrow',
                       });
                     }}
-                    className="flex-[1.6] py-3 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-extrabold shadow-md shadow-amber-500/20 transition-colors cursor-pointer font-mono tabular-nums"
+                    className="h-11 w-full px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-extrabold shadow-md shadow-amber-500/20 transition-colors cursor-pointer font-mono tabular-nums flex items-center justify-center whitespace-nowrap overflow-hidden"
                   >
-                    {udharModalMode === 'partial' && parsedPartialPaid > 0 && parsedPartialUdhar > 0
-                      ? `Save ₹${formatPrice(parsedPartialPaid)} Paid · ₹${formatPrice(parsedPartialUdhar)} Udhar`
-                      : `Confirm Udhar · ₹${formatPrice(totalAmount)}`}
+                    <span className="truncate">
+                      {udharModalMode === 'partial' && parsedPartialPaid > 0 && parsedPartialUdhar > 0
+                        ? `Save · ₹${formatPrice(parsedPartialUdhar)} Udhar`
+                        : `Confirm · ₹${formatPrice(totalAmount)}`}
+                    </span>
                   </motion.button>
                 </div>
               </motion.div>

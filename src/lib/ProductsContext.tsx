@@ -549,7 +549,26 @@ export const normalizeAndDedupeProducts = (items: any[]): Product[] => {
     }
   } catch {}
 
-  return Array.from(map.values());
+  return sortCatalogProducts(Array.from(map.values()));
+};
+
+/**
+ * Deterministic, single-source-of-truth product catalog sort comparator used across
+ * localStorage, SQLite, Firestore snapshots, Home POS, and Products screen.
+ * Sorts by popularity (soldCount descending), then createdAt descending, then name ascending, then id ascending.
+ */
+export const sortCatalogProducts = (items: Product[]): Product[] => {
+  return [...items].sort((a, b) => {
+    const countA = Number(a.soldCount) || 0;
+    const countB = Number(b.soldCount) || 0;
+    if (countB !== countA) return countB - countA;
+    const timeA = Number(a.createdAt) || 0;
+    const timeB = Number(b.createdAt) || 0;
+    if (timeB !== timeA) return timeB - timeA;
+    const nameCmp = String(a.name || "").localeCompare(String(b.name || ""));
+    if (nameCmp !== 0) return nameCmp;
+    return String(a.id || "").localeCompare(String(b.id || ""));
+  });
 };
 
 export interface Product {
@@ -573,21 +592,25 @@ export interface Product {
 interface ProductsContextType {
   products: Product[];
   loading: boolean;
+  isCloudSynced: boolean;
   addProductOptimistic: (prod: Product) => void;
   updateProductOptimistic: (id: string, updates: Partial<Product>) => void;
   removeProductOptimistic: (id: string, name?: string) => void;
   clearProductsOptimistic: () => void;
   restoreProductsOptimistic: (restoredProducts: Product[]) => void;
+  syncCatalogSalesCountsFromBills: (salesByProductId: Record<string, number>, salesByProductName?: Record<string, number>) => void;
 }
 
 const ProductsContext = createContext<ProductsContextType>({
   products: [],
   loading: true,
+  isCloudSynced: false,
   addProductOptimistic: () => {},
   updateProductOptimistic: () => {},
   removeProductOptimistic: () => {},
   clearProductsOptimistic: () => {},
   restoreProductsOptimistic: () => {},
+  syncCatalogSalesCountsFromBills: () => {},
 });
 
 const persistLocalProductsFallback = (items: Product[]) => {
@@ -679,13 +702,45 @@ export function ProductsProvider({ children }: { children: React.ReactNode }) {
             });
             return normalizeAndDedupeProducts([...hydrated, ...clean]);
           });
-          setLoading(false);
+          if (typeof navigator !== "undefined" && !navigator.onLine) {
+            setLoading(false);
+          }
         }
       })
       .catch((e) => {
         console.warn("Error hydrating from SQLite cache:", e);
       });
   }, []);
+
+  const syncCatalogSalesCountsFromBills = React.useCallback(
+    (salesByProductId: Record<string, number>, salesByProductName: Record<string, number> = {}) => {
+      setProducts((prev) => {
+        if (!Array.isArray(prev) || prev.length === 0) return prev;
+        let anyChanged = false;
+        const updated = prev.map((p) => {
+          const idCount = p.id ? Number(salesByProductId[p.id]) || 0 : 0;
+          const nameKey = String(p.name || "").toLowerCase().trim();
+          const nameCount = nameKey ? Number(salesByProductName[nameKey]) || 0 : 0;
+          const computedSold = Math.max(Number(p.soldCount) || 0, idCount, nameCount);
+          if (computedSold !== (Number(p.soldCount) || 0)) {
+            anyChanged = true;
+            const nextProd = { ...p, soldCount: computedSold };
+            sqliteSaveProduct(nextProd).catch(() => {});
+            if (p.id && typeof navigator !== "undefined" && navigator.onLine) {
+              setDoc(doc(db, "products", p.id), { soldCount: computedSold }, { merge: true }).catch(() => {});
+            }
+            return nextProd;
+          }
+          return p;
+        });
+        if (!anyChanged) return prev;
+        const sorted = sortCatalogProducts(updated);
+        persistLocalProductsFallback(sorted);
+        return sorted;
+      });
+    },
+    []
+  );
 
   const addProductOptimistic = (newProd: Product) => {
     if (isDummyProduct(newProd)) return;
@@ -1025,21 +1080,12 @@ export function ProductsProvider({ children }: { children: React.ReactNode }) {
             }
           }
 
-          // Sort in memory: popularity first (soldCount desc), then newest first (createdAt desc)
-          cleanData.sort((a, b) => {
-            const countA = Number(a.soldCount) || 0;
-            const countB = Number(b.soldCount) || 0;
-            if (countB !== countA) {
-              return countB - countA;
-            }
-            const timeA = Number(a.createdAt) || 0;
-            const timeB = Number(b.createdAt) || 0;
-            return timeB - timeA;
-          });
+          // Sort in memory using the canonical deterministic comparator
+          const sortedCleanData = sortCatalogProducts(cleanData);
 
-          preloadProductImages(cleanData);
-          setProducts(cleanData);
-          persistLocalProductsFallback(cleanData);
+          preloadProductImages(sortedCleanData);
+          setProducts(sortedCleanData);
+          persistLocalProductsFallback(sortedCleanData);
 
           // Update local stock cache snapshot & cancel obsolete native tray notifications when products restock or run out
           const nextStockMap: Record<string, number> = { ...lastSeenStocks.current };
@@ -1061,18 +1107,18 @@ export function ProductsProvider({ children }: { children: React.ReactNode }) {
             localStorage.setItem("last_seen_stocks_v1", JSON.stringify(nextStockMap));
           } catch {}
 
-          // Persist to local SQLite database cache (also clears SQLite if cleanData is empty)
-          sqliteSaveProducts(cleanData).catch((e) => {
+          // Persist to local SQLite database cache (also clears SQLite if sortedCleanData is empty)
+          sqliteSaveProducts(sortedCleanData).catch((e) => {
             console.warn("Failed saving products to SQLite cache:", e);
           });
-          scheduleStoreSnapshotSyncToEdge({ products: cleanData });
+          scheduleStoreSnapshotSyncToEdge({ products: sortedCleanData });
 
           // If the authoritative catalog is empty, ensure stock_alerts_feed is wiped clean so deleted products never alert
-          if (cleanData.length === 0) {
+          if (sortedCleanData.length === 0) {
             purgeStockAlertsForDeletedProducts(undefined, undefined, true).catch(() => {});
           } else {
-            // Prune any stale alerts in stock_alerts_feed belonging to products no longer in cleanData
-            const validIds = new Set(cleanData.map((p) => String(p.id || "")).filter(Boolean));
+            // Prune any stale alerts in stock_alerts_feed belonging to products no longer in sortedCleanData
+            const validIds = new Set(sortedCleanData.map((p) => String(p.id || "")).filter(Boolean));
             const feedRef = doc(db, "settings", "stock_alerts_feed");
             getDoc(feedRef)
               .then((snap) => {
@@ -1147,11 +1193,13 @@ export function ProductsProvider({ children }: { children: React.ReactNode }) {
       value={{
         products,
         loading,
+        isCloudSynced,
         addProductOptimistic,
         updateProductOptimistic,
         removeProductOptimistic,
         clearProductsOptimistic,
         restoreProductsOptimistic,
+        syncCatalogSalesCountsFromBills,
       }}
     >
       {children}
