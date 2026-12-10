@@ -101,22 +101,93 @@ export function blobToBase64Chunked(blob: Blob): Promise<string> {
 }
 
 /**
+ * Samples a grid of pixels across a 2D canvas to detect if hardware-accelerated
+ * canvas readback or deferred image/video decoding produced an all-black (#000000)
+ * or completely transparent buffer.
+ */
+export function isCanvasMostlyUniformBlack(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number
+): boolean {
+  try {
+    if (width <= 0 || height <= 0) return true;
+    const cols = 6;
+    const rows = 6;
+    let totalSamples = 0;
+    let nonBlackSamples = 0;
+
+    for (let r = 0; r < rows; r++) {
+      const y = Math.min(height - 1, Math.max(0, Math.floor(((r + 0.5) * height) / rows)));
+      for (let c = 0; c < cols; c++) {
+        const x = Math.min(width - 1, Math.max(0, Math.floor(((c + 0.5) * width) / cols)));
+        const pixel = ctx.getImageData(x, y, 1, 1).data;
+        totalSamples++;
+        const red = pixel[0] ?? 0;
+        const green = pixel[1] ?? 0;
+        const blue = pixel[2] ?? 0;
+        const alpha = pixel[3] ?? 255;
+        // Consider non-black if alpha > 16 and at least one RGB channel > 6
+        if (alpha > 16 && (red > 6 || green > 6 || blue > 6)) {
+          nonBlackSamples++;
+        }
+      }
+    }
+    return totalSamples > 0 && nonBlackSamples === 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Compresses and resizes an image file on the client so multi-image uploads
  * transmit in <1s, fit well under Firestore's 1MB RPC limit, and produce a
  * persistent data URL for instant full-screen previewing.
+ *
+ * Avoids premature URL.revokeObjectURL before ctx.drawImage (which causes
+ * deferred-decode black canvases on Android WebView/Chromium), fills a white
+ * background prior to JPEG encoding so transparent PNGs/WebPs never turn black,
+ * and falls back to raw FileReader base64 if GPU canvas readback produces an
+ * all-black buffer.
  */
 export async function compressImageFileForChat(
   file: File,
   maxDimension: number = 1024,
   quality: number = 0.82
 ): Promise<{ dataBase64: string; mimeType: string; previewUrl: string }> {
-  return new Promise((resolve, reject) => {
-    const objectUrl = URL.createObjectURL(file);
+  const rawBase64 = await blobToBase64Chunked(file);
+  const sourceMime = (file.type || "image/jpeg").split(";")[0].trim().toLowerCase() || "image/jpeg";
+  const rawDataUrl = `data:${sourceMime};base64,${rawBase64}`;
+
+  if (typeof document === "undefined") {
+    return {
+      dataBase64: rawBase64,
+      mimeType: sourceMime,
+      previewUrl: rawDataUrl,
+    };
+  }
+
+  return new Promise((resolve) => {
+    const fallbackToRaw = () => {
+      resolve({
+        dataBase64: rawBase64,
+        mimeType: sourceMime,
+        previewUrl: rawDataUrl,
+      });
+    };
+
     const img = new Image();
-    img.onload = () => {
+    img.onload = async () => {
       try {
-        URL.revokeObjectURL(objectUrl);
-        let { width, height } = img;
+        if (typeof img.decode === "function") {
+          await img.decode().catch(() => {});
+        }
+        let width = img.naturalWidth || img.width;
+        let height = img.naturalHeight || img.height;
+        if (!width || !height) {
+          fallbackToRaw();
+          return;
+        }
         if (width > maxDimension || height > maxDimension) {
           if (width >= height) {
             height = Math.round((height * maxDimension) / width);
@@ -129,49 +200,46 @@ export async function compressImageFileForChat(
         const canvas = document.createElement("canvas");
         canvas.width = Math.max(1, width);
         canvas.height = Math.max(1, height);
-        const ctx = canvas.getContext("2d");
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
         if (!ctx) {
-          blobToBase64Chunked(file)
-            .then((b64) => {
-              const mime = file.type || "image/jpeg";
-              resolve({
-                dataBase64: b64,
-                mimeType: mime,
-                previewUrl: `data:${mime};base64,${b64}`,
-              });
-            })
-            .catch(reject);
+          fallbackToRaw();
           return;
         }
+
+        // Fill a clean white background first so transparent PNGs/WebPs/stickers
+        // never render with a #000000 black background when exported as JPEG.
+        ctx.fillStyle = "#FFFFFF";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+        // Verify that the drawn canvas is not an all-black GPU readback failure
+        if (file.size > 0 && isCanvasMostlyUniformBlack(ctx, canvas.width, canvas.height)) {
+          fallbackToRaw();
+          return;
+        }
+
         const outputMime = "image/jpeg";
         const dataUrl = canvas.toDataURL(outputMime, quality);
         const commaIdx = dataUrl.indexOf(",");
         const dataBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+        if (!dataBase64 || dataBase64.length < 64) {
+          fallbackToRaw();
+          return;
+        }
         resolve({
           dataBase64,
           mimeType: outputMime,
           previewUrl: dataUrl,
         });
-      } catch (err) {
-        URL.revokeObjectURL(objectUrl);
-        reject(err);
+      } catch {
+        fallbackToRaw();
       }
     };
     img.onerror = () => {
-      URL.revokeObjectURL(objectUrl);
-      blobToBase64Chunked(file)
-        .then((b64) => {
-          const mime = file.type || "image/jpeg";
-          resolve({
-            dataBase64: b64,
-            mimeType: mime,
-            previewUrl: `data:${mime};base64,${b64}`,
-          });
-        })
-        .catch(reject);
+      fallbackToRaw();
     };
-    img.src = objectUrl;
+    // Load directly from the in-memory data URL so there is zero blob URL lifecycle race condition
+    img.src = rawDataUrl;
   });
 }
 
@@ -201,9 +269,12 @@ export async function extractVideoKeyframesForChat(
     video.preload = "auto";
     video.muted = true;
     video.playsInline = true;
-    video.crossOrigin = "anonymous";
+    video.setAttribute("playsinline", "true");
+    video.setAttribute("webkit-playsinline", "true");
+    video.setAttribute("muted", "true");
 
     let finished = false;
+    let extractionStarted = false;
     const finish = (result: {
       frames: VideoFrameSnapshot[];
       durationSec: number;
@@ -225,14 +296,31 @@ export async function extractVideoKeyframesForChat(
 
     const safetyTimer = setTimeout(() => {
       finish({ frames: [], durationSec: 0, posterDataUrl: "" });
-    }, 6500);
+    }, 7500);
 
     video.onerror = () => {
       finish({ frames: [], durationSec: 0, posterDataUrl: "" });
     };
 
-    video.onloadedmetadata = async () => {
+    const runExtraction = async () => {
+      if (extractionStarted || finished) return;
+      extractionStarted = true;
       try {
+        // Warm up hardware video decoder on mobile Android WebView if needed
+        if (video.readyState < 2) {
+          await new Promise<void>((resReady) => {
+            const t = setTimeout(resReady, 700);
+            const onReady = () => {
+              clearTimeout(t);
+              video.removeEventListener("loadeddata", onReady);
+              video.removeEventListener("canplay", onReady);
+              resReady();
+            };
+            video.addEventListener("loadeddata", onReady);
+            video.addEventListener("canplay", onReady);
+          });
+        }
+
         const rawDuration = Number(video.duration);
         const durationSec =
           Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : 4;
@@ -240,7 +328,7 @@ export async function extractVideoKeyframesForChat(
         const timestamps: number[] = [];
         for (let i = 0; i < frameCount; i++) {
           const ratio = frameCount === 1 ? 0.25 : (i + 0.5) / frameCount;
-          const t = Math.max(0.05, Math.min(Math.max(0.1, durationSec - 0.05), durationSec * ratio));
+          const t = Math.max(0.08, Math.min(Math.max(0.12, durationSec - 0.08), durationSec * ratio));
           timestamps.push(Number(t.toFixed(2)));
         }
 
@@ -255,38 +343,44 @@ export async function extractVideoKeyframesForChat(
               seekDone = true;
               clearTimeout(seekTimer);
               video.removeEventListener("seeked", onSeeked);
-              try {
-                let width = video.videoWidth || 480;
-                let height = video.videoHeight || 360;
-                if (width > maxDimension || height > maxDimension) {
-                  if (width >= height) {
-                    height = Math.round((height * maxDimension) / width);
-                    width = maxDimension;
-                  } else {
-                    width = Math.round((width * maxDimension) / height);
-                    height = maxDimension;
+              // Give the mobile video surface 1 frame (~30ms) to paint the newly seeked frame
+              setTimeout(() => {
+                try {
+                  let width = video.videoWidth || 480;
+                  let height = video.videoHeight || 360;
+                  if (width > maxDimension || height > maxDimension) {
+                    if (width >= height) {
+                      height = Math.round((height * maxDimension) / width);
+                      width = maxDimension;
+                    } else {
+                      width = Math.round((width * maxDimension) / height);
+                      height = maxDimension;
+                    }
                   }
-                }
-                const canvas = document.createElement("canvas");
-                canvas.width = Math.max(1, width);
-                canvas.height = Math.max(1, height);
-                const ctx = canvas.getContext("2d");
-                if (ctx) {
-                  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-                  const dataUrl = canvas.toDataURL("image/jpeg", quality);
-                  const commaIdx = dataUrl.indexOf(",");
-                  const dataBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
-                  if (dataBase64 && dataBase64.length > 100) {
-                    if (!posterDataUrl) posterDataUrl = dataUrl;
-                    frames.push({
-                      mimeType: "image/jpeg",
-                      dataBase64,
-                      timestampSec: targetSec,
-                    });
+                  const canvas = document.createElement("canvas");
+                  canvas.width = Math.max(1, width);
+                  canvas.height = Math.max(1, height);
+                  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+                  if (ctx) {
+                    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+                    const isAllBlack = isCanvasMostlyUniformBlack(ctx, canvas.width, canvas.height);
+                    const dataUrl = canvas.toDataURL("image/jpeg", quality);
+                    const commaIdx = dataUrl.indexOf(",");
+                    const dataBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+                    if (dataBase64 && dataBase64.length > 100) {
+                      if (!posterDataUrl && !isAllBlack) {
+                        posterDataUrl = dataUrl;
+                      }
+                      frames.push({
+                        mimeType: "image/jpeg",
+                        dataBase64,
+                        timestampSec: targetSec,
+                      });
+                    }
                   }
-                }
-              } catch {}
-              resCapture();
+                } catch {}
+                resCapture();
+              }, 35);
             };
 
             const seekTimer = setTimeout(() => {
@@ -306,12 +400,28 @@ export async function extractVideoKeyframesForChat(
           await captureAtTime(ts);
         }
 
+        if (!posterDataUrl && frames.length > 0) {
+          posterDataUrl = `data:${frames[0].mimeType || "image/jpeg"};base64,${frames[0].dataBase64}`;
+        }
+
         finish({ frames, durationSec, posterDataUrl });
       } catch {
         finish({ frames: [], durationSec: 0, posterDataUrl: "" });
       }
     };
 
+    video.onloadeddata = () => {
+      runExtraction();
+    };
+    video.onloadedmetadata = () => {
+      setTimeout(() => {
+        runExtraction();
+      }, 120);
+    };
+
     video.src = objectUrl;
+    try {
+      video.load();
+    } catch {}
   });
 }

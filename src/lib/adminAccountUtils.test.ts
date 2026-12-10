@@ -237,4 +237,86 @@ describe("Admin User Accounts Strict Role Ordering", () => {
       false
     );
   });
+
+  it("detects all-black canvas readback failures and extracts video + keyframe inlineData parts in Cloudflare Worker", async () => {
+    const { isCanvasMostlyUniformBlack } = await import("./gemini/mediaAndSpeechUtils");
+    const {
+      extractImageInlineParts,
+      buildGeminiChatPayload,
+    } = await import("../../cloudflare-worker/buzz-ai.mjs");
+
+    // 1. Mock all-black canvas context (#000000) -> must be detected as uniform black
+    const blackCtx = {
+      getImageData: () => ({ data: new Uint8ClampedArray([0, 0, 0, 255]) }),
+    } as unknown as CanvasRenderingContext2D;
+    assert.equal(isCanvasMostlyUniformBlack(blackCtx, 400, 300), true);
+
+    // 2. Mock valid image canvas with visible pixels -> must NOT be flagged as black
+    const validCtx = {
+      getImageData: (x: number, y: number) => ({
+        data: new Uint8ClampedArray(x > 100 && y > 100 ? [240, 180, 60, 255] : [0, 0, 0, 255]),
+      }),
+    } as unknown as CanvasRenderingContext2D;
+    assert.equal(isCanvasMostlyUniformBlack(validCtx, 400, 300), false);
+
+    // 3. Cloudflare Worker extractImageInlineParts supports kind: "video", kind: "video_frame", and videoFrames objects
+    const sampleB64 = "A".repeat(48);
+    const parts = extractImageInlineParts([
+      {
+        name: "clip.mp4",
+        mimeType: "video/mp4",
+        kind: "video",
+        data: sampleB64,
+      },
+      {
+        name: "clip.mp4 (frame 1/2 at 0.5s)",
+        mimeType: "image/jpeg",
+        kind: "video_frame",
+        data: sampleB64,
+      },
+      {
+        name: "clip2.mp4",
+        mimeType: "video/mp4",
+        kind: "video",
+        videoFrames: [
+          { mimeType: "image/jpeg", dataBase64: sampleB64, timestampSec: 1.2 },
+        ],
+      },
+    ]);
+    const inlineParts = parts.filter((p: { inlineData?: { mimeType: string; data: string } }) => Boolean(p.inlineData));
+    assert.equal(inlineParts.length, 3);
+    assert.equal(inlineParts[0].inlineData.mimeType, "video/mp4");
+    assert.equal(inlineParts[1].inlineData.mimeType, "image/jpeg");
+    assert.equal(inlineParts[2].inlineData.mimeType, "image/jpeg");
+
+    // 4. buildGeminiChatPayload includes history turn attachments on follow-up questions
+    const payload = buildGeminiChatPayload(
+      "What is in it?",
+      [
+        {
+          role: "user",
+          content: "Here is a photo",
+          attachments: [
+            {
+              name: "luchi.jpg",
+              mimeType: "image/jpeg",
+              kind: "image",
+              data: sampleB64,
+            },
+          ],
+        },
+        {
+          role: "assistant",
+          content: "I see fresh luchi.",
+        },
+      ],
+      { products: [], recentBills: [], otherCosts: [], totalRevenueToday: 0, billsCountToday: 0 },
+      []
+    );
+    const firstTurnParts = payload.contents[0].parts;
+    assert.equal(
+      firstTurnParts.some((p: { inlineData?: { data: string } }) => p.inlineData?.data === sampleB64),
+      true
+    );
+  });
 });

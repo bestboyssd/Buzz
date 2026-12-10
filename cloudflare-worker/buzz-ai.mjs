@@ -2716,27 +2716,38 @@ function buildStoreSystemPrompt(ctx = {}, rawPrompt = "") {
   return sections.join("\n\n");
 }
 
-function extractImageInlineParts(attachments) {
+export function extractImageInlineParts(attachments, maxParts = 7) {
   if (!Array.isArray(attachments)) return [];
   const parts = [];
-  const pushData = (raw, fallbackMime = "image/jpeg") => {
+  const pushData = (raw, fallbackMime = "image/jpeg", label = "") => {
     const str = String(raw || "").trim();
     if (!str || str.length < 20) return;
     if (str.startsWith("data:")) {
       const m = str.match(/^data:([^;]+);base64,(.+)$/i);
       if (m && m[2]) {
+        const mime = m[1].trim().toLowerCase() || fallbackMime;
+        if (mime.startsWith("video/") && m[2].length > 6500000) return;
+        if (label) {
+          parts.push({ text: label });
+        }
         parts.push({
           inlineData: {
-            mimeType: m[1].trim().toLowerCase() || fallbackMime,
+            mimeType: mime,
             data: m[2].trim(),
           },
         });
       }
       return;
     }
+    const cleanMime =
+      String(fallbackMime || "image/jpeg").split(";")[0].trim().toLowerCase() || "image/jpeg";
+    if (cleanMime.startsWith("video/") && str.length > 6500000) return;
+    if (label) {
+      parts.push({ text: label });
+    }
     parts.push({
       inlineData: {
-        mimeType: String(fallbackMime || "image/jpeg").split(";")[0].trim().toLowerCase() || "image/jpeg",
+        mimeType: cleanMime,
         data: str,
       },
     });
@@ -2744,15 +2755,64 @@ function extractImageInlineParts(attachments) {
 
   for (const att of attachments) {
     if (!att) continue;
-    if (att.data && (att.kind === "image" || String(att.mimeType || "").startsWith("image/"))) {
-      pushData(att.data, att.mimeType || "image/jpeg");
-    } else if (Array.isArray(att.frames) && att.frames.length > 0) {
-      for (const f of att.frames.slice(0, 2)) {
-        if (typeof f === "string") pushData(f, "image/jpeg");
+    const rawMime = String(att.mimeType || "").split(";")[0].trim().toLowerCase();
+    const rawData =
+      att.data ||
+      att.dataBase64 ||
+      (att.previewUrl && String(att.previewUrl).startsWith("data:")
+        ? String(att.previewUrl)
+        : "");
+    const isVideoKind = att.kind === "video" || rawMime.startsWith("video/");
+    const isFrameKind = att.kind === "video_frame";
+    const isImageKind = att.kind === "image" || rawMime.startsWith("image/") || isFrameKind;
+
+    if (rawData && isImageKind) {
+      const label = isFrameKind ? `[Video Frame: ${att.name || "keyframe"}]` : "";
+      pushData(rawData, rawMime || "image/jpeg", label);
+    } else if (rawData && isVideoKind) {
+      pushData(
+        rawData,
+        rawMime || "video/mp4",
+        `[Uploaded Video File: "${att.name || "video.mp4"}"]`
+      );
+    }
+
+    const frameList = Array.isArray(att.videoFrames)
+      ? att.videoFrames
+      : Array.isArray(att.frames)
+      ? att.frames
+      : [];
+    if (frameList.length > 0) {
+      for (let i = 0; i < Math.min(frameList.length, 5); i++) {
+        const f = frameList[i];
+        if (typeof f === "string" && f.length > 20) {
+          pushData(f, "image/jpeg", `[Video Frame ${i + 1}]`);
+        } else if (f && typeof f === "object" && f.dataBase64) {
+          const ts =
+            typeof f.timestampSec === "number" ? `${f.timestampSec.toFixed(1)}s` : `${i + 1}`;
+          pushData(
+            f.dataBase64,
+            f.mimeType || "image/jpeg",
+            `[Video Frame ${i + 1} at ${ts}]`
+          );
+        }
       }
     }
   }
-  return parts.slice(0, 3);
+
+  // Cap inlineData parts while keeping their paired text labels intact
+  const capped = [];
+  let inlineCount = 0;
+  for (const p of parts) {
+    if (p.inlineData) {
+      if (inlineCount >= maxParts) break;
+      inlineCount++;
+      capped.push(p);
+    } else if (inlineCount < maxParts) {
+      capped.push(p);
+    }
+  }
+  return capped;
 }
 
 function formatFastWorkerPrompt(rawPrompt) {
@@ -2762,7 +2822,7 @@ function formatFastWorkerPrompt(rawPrompt) {
   }
   if (
     /[\d\u09E6-\u09EF\u0980-\u09FF\u0900-\u097F]/.test(trimmed) ||
-    /\b(add|create|new|update|set|change|edit|adjust|increase|decrease|reduce|restock|delete|remove|void|cancel|purge|clear|reset|cost|expense|borrow|due|stock|price|rate|bill|receipt|transaction|product|item|catalog|inventory|image|photo|picture|pic|use|admin|role|promote|demote|revenue|sale|sales|profit|margin|low|out\s+of|recommend|suggest|list|show|many|much|left|available|pi|calculate|math|barao|bariye|komao|komiye|koro|korun|dao|dam|stok|koto|ache|bikri|taka)\b/i.test(
+    /\b(add|create|new|update|set|change|edit|adjust|increase|decrease|reduce|restock|delete|remove|void|cancel|purge|clear|reset|cost|expense|borrow|due|stock|price|rate|bill|receipt|transaction|product|item|catalog|inventory|image|photo|picture|pic|video|clip|media|use|admin|role|promote|demote|revenue|sale|sales|profit|margin|low|out\s+of|recommend|suggest|list|show|many|much|left|available|pi|calculate|math|barao|bariye|komao|komiye|koro|korun|dao|dam|stok|koto|ache|bikri|taka)\b/i.test(
       trimmed
     )
   ) {
@@ -2833,28 +2893,66 @@ function isTruncatedWorkerReply(rawReply) {
   return false;
 }
 
-function buildGeminiChatPayload(prompt, history, storeContext, attachments) {
+export function buildGeminiChatPayload(prompt, history, storeContext, attachments) {
   const systemPrompt = buildStoreSystemPrompt(storeContext, prompt);
   const contents = [];
+  let hasAnyHistoryMedia = false;
 
   if (Array.isArray(history)) {
-    for (const turn of history.slice(-4)) {
+    const recentTurns = history.slice(-5);
+    let mediaTurnsIncluded = 0;
+    for (let i = 0; i < recentTurns.length; i++) {
+      const turn = recentTurns[i];
       const text = String(turn?.content || "").trim();
-      if (!text || text === "*(Response stopped)*") continue;
-      const role = turn.role === "assistant" ? "model" : "user";
+      if (text === "*(Response stopped)*") continue;
+      const role = turn?.role === "assistant" ? "model" : "user";
+      const isRecentUserTurn = role === "user" && recentTurns.length - i <= 4;
+      const turnMediaParts =
+        isRecentUserTurn && mediaTurnsIncluded < 2 && Array.isArray(turn?.attachments)
+          ? extractImageInlineParts(turn.attachments, 4)
+          : [];
+      if (turnMediaParts.length > 0) {
+        mediaTurnsIncluded++;
+        hasAnyHistoryMedia = true;
+      }
+      if (!text && turnMediaParts.length === 0) continue;
+
+      const turnParts = [
+        ...turnMediaParts,
+        ...(text ? [{ text: text.slice(0, 600) }] : []),
+      ];
       const prev = contents[contents.length - 1];
       if (prev && prev.role === role) {
-        prev.parts.push({ text: text.slice(0, 600) });
+        prev.parts.push(...turnParts);
       } else {
-        contents.push({ role, parts: [{ text: text.slice(0, 600) }] });
+        contents.push({ role, parts: turnParts });
       }
     }
   }
 
-  const imageParts = extractImageInlineParts(attachments);
-  const formattedPrompt = imageParts.length === 0 ? formatFastWorkerPrompt(prompt) : String(prompt || "").trim();
-  const cleanPrompt = formattedPrompt.slice(0, 1400) || "Analyze the attached media.";
-  const userParts = [{ text: cleanPrompt }, ...imageParts];
+  const currentMediaParts = extractImageInlineParts(attachments, 7);
+  const hasVideoInCurrent = Array.isArray(attachments) && attachments.some(
+    (a) =>
+      a &&
+      (a.kind === "video" ||
+        a.kind === "video_frame" ||
+        String(a.mimeType || "").startsWith("video/") ||
+        (Array.isArray(a.videoFrames) && a.videoFrames.length > 0) ||
+        (Array.isArray(a.frames) && a.frames.length > 0))
+  );
+  const hasAnyMedia = currentMediaParts.length > 0 || hasAnyHistoryMedia;
+  const formattedPrompt = !hasAnyMedia
+    ? formatFastWorkerPrompt(prompt)
+    : String(prompt || "").trim();
+  const cleanPrompt =
+    formattedPrompt.slice(0, 1400) ||
+    (hasVideoInCurrent
+      ? "Analyze the attached video carefully. Describe the visual scenes, objects, visible text, and actions in detail."
+      : "Analyze the attached media carefully and describe what is shown.");
+  const videoContextNote = hasVideoInCurrent
+    ? "\n[System Media Note: The user attached a video (provided as video stream and/or chronological keyframe snapshots). Analyze the video content directly as a video—describe what happens across the video, any products/items shown, visible text, or actions.]"
+    : "";
+  const userParts = [...currentMediaParts, { text: `${cleanPrompt}${videoContextNote}` }];
 
   const prev = contents[contents.length - 1];
   if (prev && prev.role === "user") {

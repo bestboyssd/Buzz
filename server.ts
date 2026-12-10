@@ -3497,12 +3497,6 @@ export function buildValidServerGeminiContents(
     mediaParts: Array<any>;
   }> = [];
 
-  const promptReferencesHistoryMedia =
-    validAttachments.length === 0 &&
-    /\b(image|images|photo|photos|picture|pictures|pic|pics|video|videos|clip|media|upload|uploaded|attach|attached|sent|send|saw|see|look|show|shown|first|second|third|1st|2nd|3rd|what\s+was|what\s+is\s+in|what\s+are\s+those|describe|analyze|product|use\s+this|use\s+it)\b/i.test(
-      cleanPrompt
-    );
-
   const recentHistory = (conversationHistory || []).slice(-8);
   let keptHistoryMediaCount = 0;
 
@@ -3511,7 +3505,7 @@ export function buildValidServerGeminiContents(
     const rawText = String(msg?.content || "").trim().slice(0, 800);
     const isMostRecentMediaTurn = idx >= recentHistory.length - 4;
     const rawTurnAttachments =
-      promptReferencesHistoryMedia &&
+      validAttachments.length === 0 &&
       isMostRecentMediaTurn &&
       keptHistoryMediaCount < 2 &&
       Array.isArray(msg?.attachments)

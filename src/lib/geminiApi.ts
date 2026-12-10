@@ -116,6 +116,7 @@ export interface ChatAttachment {
   kind: "image" | "video";
   dataBase64: string;
   previewUrl: string;
+  posterDataUrl?: string;
   size?: number;
   videoFrames?: VideoFrameSnapshot[];
   durationSec?: number;
@@ -1200,35 +1201,37 @@ export interface ConversationTurnInput {
     name?: string;
     mimeType: string;
     kind?: "image" | "video" | "video_frame";
-    data: string;
+    data?: string;
+    dataBase64?: string;
+    previewUrl?: string;
     videoFrames?: VideoFrameSnapshot[];
+    frames?: Array<VideoFrameSnapshot | string>;
   }>;
 }
 
-function compactConversationHistory(
+export function compactConversationHistory(
   history: ConversationTurnInput[],
   currentPrompt: string = ""
 ): ConversationTurnInput[] {
   const sliced = (history || []).slice(-10);
-  const promptNeedsHistoryMedia =
-    /\b(image|images|photo|photos|picture|pictures|pic|pics|video|videos|clip|media|upload|uploaded|attach|attached|sent|send|saw|see|look|show|shown|first|second|third|1st|2nd|3rd|what\s+was|what\s+is\s+in|what\s+are\s+those|describe|analyze|product|use\s+this|use\s+it)\b/i.test(
-      currentPrompt
-    );
   let mediaTurnsKept = 0;
   const keepMediaIndices = new Set<number>();
-  if (promptNeedsHistoryMedia) {
-    for (let i = sliced.length - 1; i >= 0; i--) {
-      const turn = sliced[i];
-      if (
-        Array.isArray(turn?.attachments) &&
-        turn.attachments.some(
-          (a) => a?.data || (Array.isArray(a?.videoFrames) && a.videoFrames.length > 0)
-        )
-      ) {
-        if (mediaTurnsKept < 2) {
-          keepMediaIndices.add(i);
-          mediaTurnsKept++;
-        }
+  for (let i = sliced.length - 1; i >= 0; i--) {
+    const turn = sliced[i];
+    if (
+      Array.isArray(turn?.attachments) &&
+      turn.attachments.some(
+        (a) =>
+          Boolean(a?.data) ||
+          Boolean(a?.dataBase64) ||
+          Boolean(a?.previewUrl?.startsWith("data:")) ||
+          (Array.isArray(a?.videoFrames) && a.videoFrames.length > 0) ||
+          (Array.isArray(a?.frames) && a.frames.length > 0)
+      )
+    ) {
+      if (mediaTurnsKept < 2) {
+        keepMediaIndices.add(i);
+        mediaTurnsKept++;
       }
     }
   }
@@ -1258,23 +1261,44 @@ function compactConversationHistory(
       for (const a of turn.attachments.slice(0, MAX_MEDIA_ATTACHMENTS)) {
         if (!a) continue;
         const isVid = a.kind === "video" || String(a.mimeType || "").startsWith("video/");
-        if (isVid && Array.isArray(a.videoFrames) && a.videoFrames.length > 0) {
-          for (const frame of a.videoFrames.slice(0, 3)) {
-            if (frame?.dataBase64) {
+        const rawFrames = Array.isArray(a.videoFrames)
+          ? a.videoFrames
+          : Array.isArray(a.frames)
+          ? a.frames
+          : [];
+        const rawData =
+          a.data ||
+          a.dataBase64 ||
+          (a.previewUrl && a.previewUrl.startsWith("data:")
+            ? a.previewUrl.slice(a.previewUrl.indexOf(",") + 1)
+            : "");
+
+        if (isVid && rawFrames.length > 0) {
+          for (let fIdx = 0; fIdx < Math.min(rawFrames.length, 4); fIdx++) {
+            const frame = rawFrames[fIdx];
+            if (typeof frame === "string" && frame.length > 20) {
               expanded.push({
-                name: `${a.name || "video"} (${frame.timestampSec.toFixed(1)}s)`,
+                name: `${a.name || "video"} (frame ${fIdx + 1})`,
+                mimeType: "image/jpeg",
+                kind: "video_frame",
+                data: frame,
+              });
+            } else if (frame && typeof frame === "object" && frame.dataBase64) {
+              const ts = typeof frame.timestampSec === "number" ? `${frame.timestampSec.toFixed(1)}s` : `frame ${fIdx + 1}`;
+              expanded.push({
+                name: `${a.name || "video"} (${ts})`,
                 mimeType: frame.mimeType || "image/jpeg",
                 kind: "video_frame",
                 data: frame.dataBase64,
               });
             }
           }
-        } else if (typeof a.mimeType === "string" && typeof a.data === "string" && a.data.length > 0) {
+        } else if (typeof rawData === "string" && rawData.length > 20) {
           expanded.push({
             name: a.name || "media",
-            mimeType: a.mimeType,
-            kind: a.kind || (a.mimeType.startsWith("video/") ? "video" : "image"),
-            data: a.data,
+            mimeType: a.mimeType || (isVid ? "video/mp4" : "image/jpeg"),
+            kind: a.kind || (isVid ? "video" : "image"),
+            data: rawData,
           });
         }
       }
@@ -1379,7 +1403,8 @@ export function serializeChatAttachments(
       : [];
 
     if (isVideo) {
-      // For Firestore Bridge (1MB limit) or when raw video base64 exceeds 500KB on bridge / 12MB on HTTP:
+      const cleanVideoMime = (a.mimeType || "video/mp4").split(";")[0].trim().toLowerCase() || "video/mp4";
+      // For Firestore Bridge (1MB limit) or when raw video base64 exceeds 550KB on bridge / 6MB on HTTP:
       if (forFirestoreBridge) {
         if (frames.length > 0) {
           frames.slice(0, 5).forEach((f, idx) => {
@@ -1393,17 +1418,18 @@ export function serializeChatAttachments(
         } else if (rawData && rawData.length <= 550000) {
           result.push({
             name: a.name || "video.mp4",
-            mimeType: a.mimeType || "video/mp4",
+            mimeType: cleanVideoMime,
             kind: "video",
             data: rawData,
           });
         }
       } else {
-        // Direct HTTP: include full video binary if <= ~9MB raw (12M base64 chars), plus extracted keyframes for instant multi-model vision
-        if (rawData && rawData.length <= 12000000) {
+        // Direct HTTP: include full video binary if <= ~4.5MB raw (6M base64 chars so Cloudflare Worker stays fast),
+        // plus extracted keyframes so even large 10-32MB videos or mobile codecs work 100% of the time.
+        if (rawData && rawData.length <= 6000000) {
           result.push({
             name: a.name || "video.mp4",
-            mimeType: a.mimeType || "video/mp4",
+            mimeType: cleanVideoMime,
             kind: "video",
             data: rawData,
           });
@@ -1417,12 +1443,24 @@ export function serializeChatAttachments(
               data: f.dataBase64,
             });
           });
+        } else if (a.posterDataUrl && a.posterDataUrl.startsWith("data:")) {
+          const commaIdx = a.posterDataUrl.indexOf(",");
+          const posterB64 = commaIdx >= 0 ? a.posterDataUrl.slice(commaIdx + 1) : "";
+          if (posterB64) {
+            result.push({
+              name: `${a.name || "video.mp4"} (poster frame)`,
+              mimeType: "image/jpeg",
+              kind: "video_frame",
+              data: posterB64,
+            });
+          }
         }
       }
     } else if (rawData) {
+      const cleanImageMime = (a.mimeType || "image/jpeg").split(";")[0].trim().toLowerCase() || "image/jpeg";
       result.push({
         name: a.name || "attachment.jpg",
-        mimeType: a.mimeType || "image/jpeg",
+        mimeType: cleanImageMime,
         kind: "image",
         data: rawData,
       });
@@ -2088,7 +2126,7 @@ export async function askGeminiAssistantStream(
             headers: { "Content-Type": "text/plain;charset=UTF-8" },
             body: JSON.stringify({
               prompt: outgoingPrompt,
-              conversationHistory: compactedHistory.slice(-3),
+              conversationHistory: compactedHistory.slice(hasHistoryMedia ? -5 : -3),
               storeContext: scopedContext,
               ...(hasAttachments ? { attachments: serializedAttachments } : {}),
             }),
@@ -2176,7 +2214,7 @@ export async function askGeminiAssistantStream(
       const endpoint = `${baseUrl}/api/gemini/chat-stream`;
       const requestBodyJson = JSON.stringify({
         prompt: outgoingPrompt,
-        conversationHistory: compactedHistory.slice(-3),
+        conversationHistory: compactedHistory.slice(hasHistoryMedia ? -5 : -3),
         storeContext: scopedContext,
         ...(hasAttachments ? { attachments: serializedAttachments } : {}),
       });

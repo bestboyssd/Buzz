@@ -264,14 +264,18 @@ export function AdminAIAssistant({
         ? rawAtts
             .map((a: any) => {
               let b64 = String(a?.dataBase64 || "");
-              const mime = String(a?.mimeType || "image/jpeg");
+              const mime = String(a?.mimeType || (a?.kind === "video" ? "video/mp4" : "image/jpeg"));
               let previewUrl = String(a?.previewUrl || "");
+              const posterDataUrl = String(a?.posterDataUrl || "");
               if (!b64 && previewUrl.startsWith("data:") && previewUrl.includes(",")) {
                 b64 = previewUrl.slice(previewUrl.indexOf(",") + 1);
               }
               // Reconstruct persistent data: URL if cached previewUrl was a session-only blob: URL
               if ((!previewUrl || previewUrl.startsWith("blob:")) && b64 && a?.kind !== "video") {
                 previewUrl = `data:${mime};base64,${b64}`;
+              }
+              if ((!previewUrl || previewUrl.startsWith("blob:")) && posterDataUrl.startsWith("data:")) {
+                previewUrl = posterDataUrl;
               }
               if (
                 (!previewUrl || previewUrl.startsWith("blob:")) &&
@@ -286,6 +290,7 @@ export function AdminAIAssistant({
                 mimeType: mime,
                 dataBase64: b64,
                 previewUrl,
+                ...(posterDataUrl ? { posterDataUrl } : {}),
               };
             })
             .filter((a: any) => a.previewUrl && !a.previewUrl.startsWith("blob:"))
@@ -691,23 +696,28 @@ export function AdminAIAssistant({
                 };
               }
               if (Array.isArray(m.attachments) && m.attachments.length > 0) {
-                // Keep compact image data URLs (< 90KB) on recent 2 messages so thumbnails sync across devices too
+                // Keep compact image/poster data URLs (< 90KB) on recent messages so thumbnails sync across devices too
                 const compactAtts = m.attachments
                   .map((a) => {
                     const rawAtt = a as Record<string, any>;
-                    const pUrl =
+                    const candidatePreview =
                       typeof a.previewUrl === "string" &&
                       a.previewUrl.startsWith("data:image/") &&
                       a.previewUrl.length < 90000
                         ? a.previewUrl
+                        : typeof a.posterDataUrl === "string" &&
+                          a.posterDataUrl.startsWith("data:image/") &&
+                          a.posterDataUrl.length < 90000
+                        ? a.posterDataUrl
                         : "";
-                    if (!pUrl) return null;
+                    if (!candidatePreview) return null;
                     return {
                       id: a.id,
                       kind: a.kind,
                       mimeType: a.mimeType,
-                      name: rawAtt.name || rawAtt.fileName || "image.jpg",
-                      previewUrl: pUrl,
+                      name: rawAtt.name || rawAtt.fileName || (a.kind === "video" ? "video.mp4" : "image.jpg"),
+                      previewUrl: candidatePreview,
+                      ...(a.kind === "video" ? { posterDataUrl: candidatePreview } : {}),
                       dataBase64: "",
                     };
                   })
@@ -2285,8 +2295,16 @@ export function AdminAIAssistant({
             0.68
           );
           const dataBase64 =
-            file.size <= 9 * 1024 * 1024 ? await blobToBase64Chunked(file) : "";
-          const previewUrl = URL.createObjectURL(file) || extracted.posterDataUrl;
+            file.size <= 4.5 * 1024 * 1024 ? await blobToBase64Chunked(file) : "";
+          const firstFrameDataUrl =
+            extracted.frames.length > 0 && extracted.frames[0].dataBase64
+              ? `data:${extracted.frames[0].mimeType || "image/jpeg"};base64,${extracted.frames[0].dataBase64}`
+              : "";
+          const posterDataUrl = extracted.posterDataUrl || firstFrameDataUrl;
+          const previewUrl =
+            URL.createObjectURL(file) ||
+            (dataBase64 ? `data:${mimeType};base64,${dataBase64}` : "") ||
+            posterDataUrl;
           added.push({
             id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
             name: file.name || `pasted-video-${Date.now()}.mp4`,
@@ -2294,6 +2312,7 @@ export function AdminAIAssistant({
             kind: "video",
             dataBase64,
             previewUrl,
+            posterDataUrl,
             size: file.size,
             videoFrames: extracted.frames,
             durationSec: extracted.durationSec,
@@ -2599,15 +2618,33 @@ export function AdminAIAssistant({
     // 2. Follow-up questions ("what was in the image?") include the image in conversationHistory
     const uiAttachments =
       attachmentsToSend.length > 0
-        ? attachmentsToSend.map((a) => ({
-            ...a,
-            previewUrl:
-              a.previewUrl && !a.previewUrl.startsWith("blob:")
-                ? a.previewUrl
-                : a.dataBase64 && a.kind === "image"
-                ? `data:${a.mimeType || "image/jpeg"};base64,${a.dataBase64}`
-                : a.previewUrl,
-          }))
+        ? attachmentsToSend.map((a) => {
+            const firstFrameUrl =
+              a.kind === "video" &&
+              Array.isArray(a.videoFrames) &&
+              a.videoFrames.length > 0 &&
+              a.videoFrames[0]?.dataBase64
+                ? `data:${a.videoFrames[0].mimeType || "image/jpeg"};base64,${a.videoFrames[0].dataBase64}`
+                : "";
+            const persistentVideoUrl =
+              a.kind === "video"
+                ? a.dataBase64 && a.dataBase64.length <= 2000000
+                  ? `data:${a.mimeType || "video/mp4"};base64,${a.dataBase64}`
+                  : a.posterDataUrl || firstFrameUrl || a.previewUrl
+                : "";
+            return {
+              ...a,
+              posterDataUrl: a.posterDataUrl || firstFrameUrl || undefined,
+              previewUrl:
+                a.kind === "video"
+                  ? a.previewUrl || persistentVideoUrl
+                  : a.previewUrl && !a.previewUrl.startsWith("blob:")
+                  ? a.previewUrl
+                  : a.dataBase64
+                  ? `data:${a.mimeType || "image/jpeg"};base64,${a.dataBase64}`
+                  : a.previewUrl,
+            };
+          })
         : undefined;
 
     const userMessage: ChatMessage = {
@@ -2743,13 +2780,8 @@ export function AdminAIAssistant({
         )
         .slice(-6)
         .map((m, idx, arr) => {
-          const promptAsksAboutMedia =
-            attachmentsToSend.length === 0 &&
-            /\b(image|images|photo|photos|picture|pictures|pic|pics|video|videos|media|upload|uploaded|attach|attached|sent|send|saw|see|look|show|shown|first|second|third|1st|2nd|3rd|what\s+was|what\s+is\s+in|what\s+are\s+those|describe|analyze|product|use\s+this|use\s+it)\b/i.test(
-              promptText
-            );
           const isRecentWithMedia =
-            promptAsksAboutMedia &&
+            attachmentsToSend.length === 0 &&
             m.role === "user" &&
             Array.isArray(m.attachments) &&
             m.attachments.length > 0 &&
@@ -2761,6 +2793,8 @@ export function AdminAIAssistant({
                     a.dataBase64 ||
                     (a.previewUrl?.startsWith("data:")
                       ? a.previewUrl.slice(a.previewUrl.indexOf(",") + 1)
+                      : a.posterDataUrl?.startsWith("data:")
+                      ? a.posterDataUrl.slice(a.posterDataUrl.indexOf(",") + 1)
                       : "");
                   const frames =
                     a.kind === "video" && Array.isArray(a.videoFrames) && a.videoFrames.length > 0
@@ -2771,7 +2805,7 @@ export function AdminAIAssistant({
                     mimeType: a.mimeType || (a.kind === "video" ? "video/mp4" : "image/jpeg"),
                     kind: a.kind,
                     data: b64,
-                    ...(frames ? { frames } : {}),
+                    ...(frames ? { videoFrames: frames, frames } : {}),
                   };
                 })
                 .filter((a) => Boolean(a.data) || (Array.isArray(a.frames) && a.frames.length > 0))
@@ -4004,11 +4038,19 @@ export function AdminAIAssistant({
                         >
                           {msg.attachments.map((att, attIdx) => {
                             const isThreeHero = attCount === 3 && attIdx === 0;
+                            const firstVideoFrameUrl =
+                              att.kind === "video" &&
+                              Array.isArray(att.videoFrames) &&
+                              att.videoFrames.length > 0 &&
+                              att.videoFrames[0]?.dataBase64
+                                ? `data:${att.videoFrames[0].mimeType || "image/jpeg"};base64,${att.videoFrames[0].dataBase64}`
+                                : "";
+                            const videoPoster = att.posterDataUrl || firstVideoFrameUrl;
                             const resolvedSrc =
                               att.previewUrl ||
                               (att.dataBase64
-                                ? `data:${att.mimeType || "image/jpeg"};base64,${att.dataBase64}`
-                                : "");
+                                ? `data:${att.mimeType || (att.kind === "video" ? "video/mp4" : "image/jpeg")};base64,${att.dataBase64}`
+                                : videoPoster);
                             return (
                               <motion.div
                                 key={att.id}
@@ -4021,14 +4063,24 @@ export function AdminAIAssistant({
                                   e.stopPropagation();
                                   triggerHaptic("light");
                                   setPreviewLightbox({
-                                    attachments: (msg.attachments || []).map((item) => ({
-                                      ...item,
-                                      previewUrl:
-                                        item.previewUrl ||
-                                        (item.dataBase64
-                                          ? `data:${item.mimeType || "image/jpeg"};base64,${item.dataBase64}`
-                                          : ""),
-                                    })),
+                                    attachments: (msg.attachments || []).map((item) => {
+                                      const fUrl =
+                                        item.kind === "video" &&
+                                        Array.isArray(item.videoFrames) &&
+                                        item.videoFrames.length > 0 &&
+                                        item.videoFrames[0]?.dataBase64
+                                          ? `data:${item.videoFrames[0].mimeType || "image/jpeg"};base64,${item.videoFrames[0].dataBase64}`
+                                          : "";
+                                      return {
+                                        ...item,
+                                        posterDataUrl: item.posterDataUrl || fUrl || undefined,
+                                        previewUrl:
+                                          item.previewUrl ||
+                                          (item.dataBase64
+                                            ? `data:${item.mimeType || (item.kind === "video" ? "video/mp4" : "image/jpeg")};base64,${item.dataBase64}`
+                                            : item.posterDataUrl || fUrl),
+                                      };
+                                    }),
                                     index: attIdx,
                                   });
                                 }}
@@ -4036,14 +4088,24 @@ export function AdminAIAssistant({
                                   if (e.key === "Enter" || e.key === " ") {
                                     e.preventDefault();
                                     setPreviewLightbox({
-                                      attachments: (msg.attachments || []).map((item) => ({
-                                        ...item,
-                                        previewUrl:
-                                          item.previewUrl ||
-                                          (item.dataBase64
-                                            ? `data:${item.mimeType || "image/jpeg"};base64,${item.dataBase64}`
-                                            : ""),
-                                      })),
+                                      attachments: (msg.attachments || []).map((item) => {
+                                        const fUrl =
+                                          item.kind === "video" &&
+                                          Array.isArray(item.videoFrames) &&
+                                          item.videoFrames.length > 0 &&
+                                          item.videoFrames[0]?.dataBase64
+                                            ? `data:${item.videoFrames[0].mimeType || "image/jpeg"};base64,${item.videoFrames[0].dataBase64}`
+                                            : "";
+                                        return {
+                                          ...item,
+                                          posterDataUrl: item.posterDataUrl || fUrl || undefined,
+                                          previewUrl:
+                                            item.previewUrl ||
+                                            (item.dataBase64
+                                              ? `data:${item.mimeType || (item.kind === "video" ? "video/mp4" : "image/jpeg")};base64,${item.dataBase64}`
+                                              : item.posterDataUrl || fUrl),
+                                        };
+                                      }),
                                       index: attIdx,
                                     });
                                   }
@@ -4060,14 +4122,14 @@ export function AdminAIAssistant({
                                   <div
                                     className="relative w-full h-full flex items-center justify-center"
                                     onClick={(e) => {
-                                      if (!resolvedSrc.startsWith("data:image/")) {
+                                      if (resolvedSrc && !resolvedSrc.startsWith("data:image/")) {
                                         e.stopPropagation();
                                       }
                                     }}
                                   >
-                                    {resolvedSrc.startsWith("data:image/") ? (
+                                    {!resolvedSrc || resolvedSrc.startsWith("data:image/") ? (
                                       <img
-                                        src={resolvedSrc}
+                                        src={resolvedSrc || videoPoster}
                                         alt={att.name}
                                         loading="lazy"
                                         className={
@@ -4079,8 +4141,10 @@ export function AdminAIAssistant({
                                     ) : (
                                       <video
                                         src={resolvedSrc}
+                                        poster={videoPoster || undefined}
                                         controls
                                         playsInline
+                                        preload="metadata"
                                         className={
                                           attCount === 1
                                             ? "max-h-[250px] w-full object-cover rounded-[17px]"
@@ -5864,12 +5928,21 @@ export function AdminAIAssistant({
                             className="relative group w-16 h-16 sm:w-[70px] sm:h-[70px] rounded-[16px] overflow-hidden bg-slate-900 border border-indigo-500/35 shrink-0 shadow-md cursor-pointer"
                           >
                             {att.kind === "video" ? (
-                              <video
-                                src={att.previewUrl}
-                                muted
-                                playsInline
-                                className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
-                              />
+                              att.posterDataUrl ? (
+                                <img
+                                  src={att.posterDataUrl}
+                                  alt={att.name}
+                                  className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                                />
+                              ) : (
+                                <video
+                                  src={att.previewUrl}
+                                  muted
+                                  playsInline
+                                  preload="metadata"
+                                  className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                                />
+                              )
                             ) : (
                               <img
                                 src={att.previewUrl}
@@ -6331,25 +6404,33 @@ export function AdminAIAssistant({
                         transition={{ type: "spring", stiffness: 460, damping: 32, mass: 0.65 }}
                         className="w-full h-full flex items-center justify-center"
                       >
-                        {previewLightbox.attachments[previewLightbox.index].kind === "video" ? (
-                          <video
-                            src={
-                              previewLightbox.attachments[previewLightbox.index].previewUrl ||
-                              (previewLightbox.attachments[previewLightbox.index].dataBase64
-                                ? `data:${
-                                    previewLightbox.attachments[previewLightbox.index].mimeType ||
-                                    "video/mp4"
-                                  };base64,${
-                                    previewLightbox.attachments[previewLightbox.index].dataBase64
-                                  }`
-                                : "")
-                            }
-                            controls
-                            autoPlay
-                            playsInline
-                            className="max-h-[76vh] w-auto max-w-full object-contain"
-                          />
-                        ) : (
+                        {previewLightbox.attachments[previewLightbox.index].kind === "video" ? (() => {
+                          const activeAtt = previewLightbox.attachments[previewLightbox.index];
+                          const vSrc =
+                            activeAtt.previewUrl ||
+                            (activeAtt.dataBase64
+                              ? `data:${activeAtt.mimeType || "video/mp4"};base64,${activeAtt.dataBase64}`
+                              : activeAtt.posterDataUrl || "");
+                          if (vSrc.startsWith("data:image/")) {
+                            return (
+                              <img
+                                src={vSrc}
+                                alt={activeAtt.name || "Video keyframe preview"}
+                                className="max-h-[76vh] w-auto max-w-full object-contain select-none"
+                              />
+                            );
+                          }
+                          return (
+                            <video
+                              src={vSrc}
+                              poster={activeAtt.posterDataUrl || undefined}
+                              controls
+                              autoPlay
+                              playsInline
+                              className="max-h-[76vh] w-auto max-w-full object-contain"
+                            />
+                          );
+                        })() : (
                           <img
                             src={
                               previewLightbox.attachments[previewLightbox.index].previewUrl ||
