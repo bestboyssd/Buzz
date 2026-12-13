@@ -394,6 +394,7 @@ export interface UdhaarHoldOptions {
     udharAmount?: number;
     linkToOtherCosts?: boolean;
     costCategory?: 'borrow' | 'due';
+    date?: number;
 }
 
 export interface UdharPaymentSplit {
@@ -571,6 +572,10 @@ export const syncUdhaarOtherCost = async (
     const shortBill = billId.slice(-5).toUpperCase();
     const fullTitle = hasCustomName ? `Udhar · ${rawName}` : `Udhar Bill #${shortBill}`;
 
+    const recordDate =
+        options.date !== undefined && Number.isFinite(Number(options.date)) && Number(options.date) > 0
+            ? Number(options.date)
+            : Date.now();
     const record = {
         id: costId,
         title: fullTitle,
@@ -580,7 +585,7 @@ export const syncUdhaarOtherCost = async (
         paidAmount: split.paidAmount,
         udharAmount: split.udharAmount,
         category: options.costCategory === 'due' ? 'due' : 'borrow',
-        date: Date.now(),
+        date: recordDate,
         ownerId: ownerId || 'offline_user',
         linkedBillId: billId,
         customerName: custName,

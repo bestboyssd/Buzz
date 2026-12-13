@@ -597,7 +597,7 @@ interface ProductsContextType {
   updateProductOptimistic: (id: string, updates: Partial<Product>) => void;
   removeProductOptimistic: (id: string, name?: string) => void;
   clearProductsOptimistic: () => void;
-  restoreProductsOptimistic: (restoredProducts: Product[]) => void;
+  restoreProductsOptimistic: (restoredProducts: Product[], replaceExisting?: boolean) => void;
   syncCatalogSalesCountsFromBills: (salesByProductId: Record<string, number>, salesByProductName?: Record<string, number>) => void;
 }
 
@@ -854,17 +854,47 @@ export function ProductsProvider({ children }: { children: React.ReactNode }) {
     setProducts([]);
   };
 
-  const restoreProductsOptimistic = (restoredProducts: Product[]) => {
-    if (!Array.isArray(restoredProducts) || restoredProducts.length === 0) return;
+  const restoreProductsOptimistic = (
+    restoredProducts: Product[],
+    replaceExisting: boolean = false
+  ) => {
+    if (!Array.isArray(restoredProducts)) return;
+    if (!replaceExisting && restoredProducts.length === 0) return;
     unmarkProductsDeletedLocal();
-    setProducts((prev) => {
-      const merged = normalizeAndDedupeProducts([...restoredProducts, ...prev]);
-      merged.sort((a, b) => {
-        const countA = Number(a.soldCount) || 0;
-        const countB = Number(b.soldCount) || 0;
-        if (countB !== countA) return countB - countA;
-        return (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0);
+
+    if (replaceExisting) {
+      const nextBuyPrices: Record<string, number> = {};
+      const nextCostBatches: Record<string, CostBatch[]> = {};
+      const nextStocks: Record<string, number> = {};
+      restoredProducts.forEach((p) => {
+        const idStr = p.id ? String(p.id).trim() : "";
+        const nameLower = String(p.name || "").toLowerCase().trim();
+        if (p.costPrice !== undefined && !isNaN(Number(p.costPrice)) && Number(p.costPrice) >= 0) {
+          if (idStr) nextBuyPrices[`id:${idStr}`] = Number(p.costPrice);
+          if (nameLower) nextBuyPrices[`name:${nameLower}`] = Number(p.costPrice);
+        }
+        if (Array.isArray(p.costBatches) && p.costBatches.length > 0) {
+          if (idStr) nextCostBatches[`id:${idStr}`] = p.costBatches;
+          if (nameLower) nextCostBatches[`name:${nameLower}`] = p.costBatches;
+        }
+        if (idStr) {
+          nextStocks[idStr] = Math.max(0, Number(p.stock) || 0);
+        }
       });
+      cachedBuyPricesMap = nextBuyPrices;
+      cachedCostBatchesMap = nextCostBatches;
+      lastSeenStocks.current = nextStocks;
+      try {
+        localStorage.setItem("local_product_buy_prices", JSON.stringify(nextBuyPrices));
+        localStorage.setItem("local_product_cost_batches", JSON.stringify(nextCostBatches));
+        localStorage.setItem("last_seen_stocks_v1", JSON.stringify(nextStocks));
+      } catch {}
+    }
+
+    setProducts((prev) => {
+      const source = replaceExisting ? restoredProducts : [...restoredProducts, ...prev];
+      const merged = sortCatalogProducts(normalizeAndDedupeProducts(source));
+      preloadProductImages(merged);
       persistLocalProductsFallback(merged);
       sqliteSaveProducts(merged).catch(() => {});
       return merged;

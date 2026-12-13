@@ -16,11 +16,20 @@ import {
     type SyncConflictItem,
     type SyncConflictRecord,
     consumeProductCostBatchesForSale,
+    syncUdhaarOtherCost,
     removeUdhaarOtherCost,
     getOfflinePendingBills,
     saveOfflinePendingBills,
     removeOfflinePendingBill,
 } from './costBatchUtils';
+import {
+    OFFLINE_CONFLICT_WRITE_TIMEOUT_MS,
+    buildSanitizedSyncConflictRecord,
+    buildUdhaarRecoveryOptionsForBill,
+    sanitizeBillItemsForFirestore,
+    stripUndefinedDeep,
+    withBoundedTimeout,
+} from './offlineConflictUtils';
 import { logActivity } from './productAndAdminOps';
 
 let isSyncingOfflineBillsLock = false;
@@ -202,48 +211,53 @@ export const syncOfflinePendingBills = async (): Promise<void> => {
                             });
                         }
 
-                        const syncedItems = billItems.map((it) => {
-                            const fifoCost = consumedUnitCostByProdId.get(it.productId);
-                            const usedBatches = consumedStockBatchesByProdId.get(it.productId);
-                            const cleaned: BillItem = { ...it };
-                            if (fifoCost !== undefined) {
-                                if (fifoCost > 0) {
-                                    cleaned.costPrice = fifoCost;
-                                } else {
-                                    delete cleaned.costPrice;
+                        const syncedItems = sanitizeBillItemsForFirestore(
+                            billItems.map((it) => {
+                                const fifoCost = consumedUnitCostByProdId.get(it.productId);
+                                const usedBatches = consumedStockBatchesByProdId.get(it.productId);
+                                const cleaned: BillItem = { ...it };
+                                if (fifoCost !== undefined) {
+                                    if (fifoCost > 0) {
+                                        cleaned.costPrice = fifoCost;
+                                    } else {
+                                        delete cleaned.costPrice;
+                                    }
                                 }
-                            }
-                            if (usedBatches && usedBatches.length > 0) {
-                                cleaned.batchesUsed = usedBatches;
-                            }
-                            return cleaned;
-                        });
+                                if (usedBatches && usedBatches.length > 0) {
+                                    cleaned.batchesUsed = usedBatches;
+                                }
+                                return cleaned;
+                            })
+                        );
                         syncedItemsForBill = syncedItems;
 
-                        tx.set(doc(db, 'bills', billId), {
-                            items: syncedItems,
-                            total: Math.min(10000, Math.max(0, Number(pendingBill.total) || 0)),
-                            date: Number(pendingBill.date) || Date.now(),
-                            status: pendingBill.status || 'completed',
-                            isUdhar: Boolean(pendingBill.isUdhar),
-                            ...(pendingBill.udharPaidAmount !== undefined
-                                ? { udharPaidAmount: Number(pendingBill.udharPaidAmount) || 0 }
-                                : {}),
-                            ...(pendingBill.udharAmount !== undefined
-                                ? { udharAmount: Number(pendingBill.udharAmount) || 0 }
-                                : {}),
-                            ...(pendingBill.userId ? { userId: pendingBill.userId } : {}),
-                            ...(pendingBill.userName ? { userName: pendingBill.userName } : {}),
-                            ...(pendingBill.userEmail ? { userEmail: pendingBill.userEmail } : {}),
-                            ...(pendingBill.customerName ? { customerName: pendingBill.customerName } : {}),
-                            ...(pendingBill.customerPhone ? { customerPhone: pendingBill.customerPhone } : {}),
-                            ...(pendingBill.udhaarNote ? { udhaarNote: pendingBill.udhaarNote } : {}),
-                            ...(pendingBill.linkedOtherCostId ? { linkedOtherCostId: pendingBill.linkedOtherCostId } : {}),
-                            ...(pendingBill.costCategory ? { costCategory: pendingBill.costCategory } : {}),
-                        });
+                        tx.set(
+                            doc(db, 'bills', billId),
+                            stripUndefinedDeep({
+                                items: syncedItems,
+                                total: Math.min(10000, Math.max(0, Number(pendingBill.total) || 0)),
+                                date: Number(pendingBill.date) || Date.now(),
+                                status: pendingBill.status || 'completed',
+                                isUdhar: Boolean(pendingBill.isUdhar),
+                                ...(pendingBill.udharPaidAmount !== undefined
+                                    ? { udharPaidAmount: Number(pendingBill.udharPaidAmount) || 0 }
+                                    : {}),
+                                ...(pendingBill.udharAmount !== undefined
+                                    ? { udharAmount: Number(pendingBill.udharAmount) || 0 }
+                                    : {}),
+                                ...(pendingBill.userId ? { userId: pendingBill.userId } : {}),
+                                ...(pendingBill.userName ? { userName: pendingBill.userName } : {}),
+                                ...(pendingBill.userEmail ? { userEmail: pendingBill.userEmail } : {}),
+                                ...(pendingBill.customerName ? { customerName: pendingBill.customerName } : {}),
+                                ...(pendingBill.customerPhone ? { customerPhone: pendingBill.customerPhone } : {}),
+                                ...(pendingBill.udhaarNote ? { udhaarNote: pendingBill.udhaarNote } : {}),
+                                ...(pendingBill.linkedOtherCostId ? { linkedOtherCostId: pendingBill.linkedOtherCostId } : {}),
+                                ...(pendingBill.costCategory ? { costCategory: pendingBill.costCategory } : {}),
+                            })
+                        );
                     }),
                     new Promise((_, reject) =>
-                        setTimeout(() => reject(new Error('Sync transaction timeout')), 8000)
+                        setTimeout(() => reject(new Error('Sync transaction timeout')), OFFLINE_CONFLICT_WRITE_TIMEOUT_MS)
                     ),
                 ]);
 
@@ -254,6 +268,17 @@ export const syncOfflinePendingBills = async (): Promise<void> => {
                 }
                 const syncedBill: Bill = { ...pendingBill, items: syncedItemsForBill, pendingOfflineSync: false };
                 sqliteSaveBill(syncedBill).catch(() => {});
+                // Ensure linked Udhar other_costs record is restored if this Udhar bill was previously retired into conflict and retried
+                const udharRecoveryOpts = buildUdhaarRecoveryOptionsForBill(syncedBill);
+                if (udharRecoveryOpts) {
+                    syncUdhaarOtherCost(
+                        billId,
+                        syncedBill.total,
+                        udharRecoveryOpts,
+                        syncedBill.userId || 'offline_user',
+                        syncedBill.linkedOtherCostId
+                    ).catch(() => {});
+                }
                 window.dispatchEvent(new CustomEvent('offlineBillQueued', { detail: syncedBill }));
                 window.dispatchEvent(new CustomEvent('offlineConflictResolvedByRetry', { detail: { billId, conflictId: `conflict_${billId}` } }));
                 if (updatedProductsForCache.length > 0) {
@@ -290,45 +315,22 @@ export const syncOfflinePendingBills = async (): Promise<void> => {
                 if (syncErr?.isOfflineStockConflict) {
                     const conflictId = `conflict_${billId}`;
                     const nowTs = Date.now();
-                    const normalizedConflicts: SyncConflictItem[] = (syncErr.conflictingItems || []).map((c: any) => ({
-                        productId: String(c.productId || ''),
-                        name: String(c.name || c.productName || 'Product'),
-                        productName: String(c.productName || c.name || 'Product'),
-                        requestedQty: Number(c.requestedQty) || 0,
-                        availableStock: Number(c.availableStock) || 0,
-                    }));
-                    const conflictRecord: SyncConflictRecord = {
-                        id: conflictId,
+                    const conflictRecord = buildSanitizedSyncConflictRecord({
+                        conflictId,
                         billId,
-                        items: billItems,
-                        conflictingItems: normalizedConflicts,
-                        conflicts: normalizedConflicts,
-                        total: Number(pendingBill.total) || 0,
-                        billDate: Number(pendingBill.date) || nowTs,
-                        createdAt: Number(pendingBill.date) || nowTs,
-                        failedAt: nowTs,
-                        conflictDetectedAt: nowTs,
-                        userId: pendingBill.userId || '',
-                        userName: pendingBill.userName || 'Staff',
-                        userEmail: pendingBill.userEmail || '',
-                        ...(pendingBill.isUdhar ? { isUdhar: true } : {}),
-                        ...(pendingBill.udharPaidAmount !== undefined
-                            ? { udharPaidAmount: Number(pendingBill.udharPaidAmount) || 0 }
-                            : {}),
-                        ...(pendingBill.udharAmount !== undefined
-                            ? { udharAmount: Number(pendingBill.udharAmount) || 0 }
-                            : {}),
-                        ...(pendingBill.customerName ? { customerName: pendingBill.customerName } : {}),
-                        ...(pendingBill.customerPhone ? { customerPhone: pendingBill.customerPhone } : {}),
-                        ...(pendingBill.udhaarNote ? { udhaarNote: pendingBill.udhaarNote } : {}),
-                        ...(pendingBill.linkedOtherCostId ? { linkedOtherCostId: pendingBill.linkedOtherCostId } : {}),
-                        ...(pendingBill.costCategory ? { costCategory: pendingBill.costCategory } : {}),
-                        reason: `Offline bill #${billId.slice(-5)} failed validation because stock was already billed online: ${syncErr.message}`,
-                        status: 'unresolved',
-                    };
+                        pendingBill,
+                        billItems,
+                        conflictingItems: syncErr.conflictingItems || [],
+                        reasonMessage: String(syncErr.message || 'Insufficient stock'),
+                        nowTs,
+                    });
 
                     try {
-                        await setDoc(doc(db, 'sync_conflicts', conflictId), conflictRecord, { merge: true });
+                        await withBoundedTimeout(
+                            setDoc(doc(db, 'sync_conflicts', conflictId), conflictRecord, { merge: true }),
+                            OFFLINE_CONFLICT_WRITE_TIMEOUT_MS,
+                            'Sync conflict write timeout'
+                        );
                     } catch (conflictWriteError) {
                         console.warn('Offline stock conflict was not saved; bill remains queued for retry:', conflictWriteError);
                         window.dispatchEvent(new CustomEvent('offlineSyncDeferred'));
@@ -455,7 +457,7 @@ export const resolveSyncConflictForceApprove = async (
     const isUdhar = Boolean(conflict.isUdhar);
     const approvedBill: Bill = {
         id: conflict.billId,
-        items: conflict.items || [],
+        items: sanitizeBillItemsForFirestore(conflict.items || []),
         total: clampedTotal,
         date: billDate,
         status: 'completed',
@@ -479,7 +481,7 @@ export const resolveSyncConflictForceApprove = async (
 
     await setDoc(
         doc(db, 'bills', conflict.billId),
-        {
+        stripUndefinedDeep({
             items: approvedBill.items,
             total: approvedBill.total,
             date: approvedBill.date,
@@ -499,11 +501,22 @@ export const resolveSyncConflictForceApprove = async (
             ...(approvedBill.userId ? { userId: approvedBill.userId } : {}),
             ...(approvedBill.userName ? { userName: approvedBill.userName } : {}),
             ...(approvedBill.userEmail ? { userEmail: approvedBill.userEmail } : {}),
-        },
+        }),
         { merge: true }
     );
     sqliteSaveBill(approvedBill).catch(() => {});
     window.dispatchEvent(new CustomEvent('offlineBillQueued', { detail: approvedBill }));
+    // Restore linked Udhar other_costs ledger entry that was removed when the offline bill entered conflict
+    const forceApproveUdharOpts = buildUdhaarRecoveryOptionsForBill(approvedBill);
+    if (forceApproveUdharOpts) {
+        syncUdhaarOtherCost(
+            conflict.billId,
+            approvedBill.total,
+            forceApproveUdharOpts,
+            approvedBill.userId || 'offline_user',
+            approvedBill.linkedOtherCostId
+        ).catch(() => {});
+    }
 
     const qtyByProduct = new Map<string, { qty: number; fallbackName: string }>();
     for (const item of conflict.items || []) {

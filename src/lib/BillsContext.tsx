@@ -12,7 +12,7 @@ interface BillsContextType {
     addBillOptimistic: (bill: Bill) => void;
     removeBillOptimistic: (billId: string) => void;
     clearBillsOptimistic: () => void;
-    restoreBillsOptimistic: (restoredBills: Bill[]) => void;
+    restoreBillsOptimistic: (restoredBills: Bill[], replaceExisting?: boolean) => void;
 }
 
 const BillsContext = createContext<BillsContextType>({
@@ -214,17 +214,42 @@ export function BillsProvider({ children }: { children: React.ReactNode }) {
         sqliteSaveBills([]).catch(() => {});
     }, []);
 
-    const restoreBillsOptimistic = React.useCallback((restoredBills: Bill[]) => {
-        if (!Array.isArray(restoredBills) || restoredBills.length === 0) return;
-        setBills((prev) => {
-            const merged = normalizeAndDedupeBills([...restoredBills, ...prev]);
-            try {
-                localStorage.setItem("local_bills_fallback", JSON.stringify(merged.slice(0, 100)));
-            } catch {}
-            sqliteSaveBills(merged).catch(() => {});
-            return merged;
-        });
-    }, []);
+    const restoreBillsOptimistic = React.useCallback(
+        (restoredBills: Bill[], replaceExisting: boolean = false) => {
+            if (!Array.isArray(restoredBills)) return;
+            if (!replaceExisting && restoredBills.length === 0) return;
+            setBills((prev) => {
+                const source = replaceExisting ? restoredBills : [...restoredBills, ...prev];
+                const merged = normalizeAndDedupeBills(source);
+                try {
+                    if (merged.length > 0) {
+                        localStorage.setItem("local_bills_fallback", JSON.stringify(merged.slice(0, 100)));
+                    } else {
+                        localStorage.removeItem("local_bills_fallback");
+                    }
+                    // Clear any offline pending bills that are now present in the restored snapshot
+                    const restoredIds = new Set(merged.map((b) => String(b.id || "")).filter(Boolean));
+                    const pendingRaw = localStorage.getItem("offline_pending_bills_v1");
+                    if (pendingRaw) {
+                        const pendingList = JSON.parse(pendingRaw);
+                        if (Array.isArray(pendingList)) {
+                            const remainingPending = pendingList.filter(
+                                (pb: any) => pb && pb.id && !restoredIds.has(String(pb.id))
+                            );
+                            if (remainingPending.length === 0) {
+                                localStorage.removeItem("offline_pending_bills_v1");
+                            } else {
+                                localStorage.setItem("offline_pending_bills_v1", JSON.stringify(remainingPending));
+                            }
+                        }
+                    }
+                } catch {}
+                sqliteSaveBills(merged).catch(() => {});
+                return merged;
+            });
+        },
+        []
+    );
 
     useEffect(() => {
         const handleOfflineBillQueued = (e: Event) => {

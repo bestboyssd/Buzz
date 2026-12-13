@@ -82,15 +82,38 @@ export function OtherCosts() {
         const collRef = collection(db, 'other_costs');
 
         const unsubscribe = onSnapshot(collRef, (snapshot) => {
+            if (snapshot.empty && snapshot.metadata.fromCache) {
+                try {
+                    const cached = localStorage.getItem('local_other_costs_fallback');
+                    if (cached) {
+                        const parsed = JSON.parse(cached);
+                        if (Array.isArray(parsed) && parsed.length > 0) {
+                            const sortedCached = [...parsed].sort(
+                                (a, b) => (Number(b.date) || 0) - (Number(a.date) || 0)
+                            );
+                            setCosts(sortedCached);
+                            setLoading(false);
+                            return;
+                        }
+                    }
+                } catch {}
+            }
             const list: OtherCost[] = [];
             snapshot.forEach((docSnap) => {
                 const raw = docSnap.data() || {};
+                const rawCat = String(raw.category || 'other').toLowerCase().trim();
+                const normalizedCat =
+                    rawCat === 'udhar' || rawCat === 'udhaar' || rawCat === 'borrow'
+                        ? 'borrow'
+                        : rawCat === 'expense' || rawCat === 'due'
+                        ? rawCat
+                        : 'other';
                 list.push({
                     ...raw,
                     id: docSnap.id,
                     title: String(raw.title || raw.name || 'Untitled Expense'),
                     amount: Number(raw.amount) || 0,
-                    category: (raw.category as any) || 'other',
+                    category: normalizedCat as OtherCost['category'],
                     date: Number(raw.date) || Date.now(),
                     ownerId: String(raw.ownerId || ''),
                 } as OtherCost);
@@ -169,7 +192,7 @@ export function OtherCosts() {
                 const next = [newCostItem, ...prev.filter((c) => c.id !== newCostRef.id)];
                 try {
                     localStorage.setItem('local_other_costs_fallback', JSON.stringify(next));
-                    window.dispatchEvent(new Event('localOtherCostsUpdated'));
+                    window.dispatchEvent(new CustomEvent('localOtherCostsUpdated', { detail: next }));
                 } catch {}
                 return next;
             });
@@ -223,7 +246,7 @@ export function OtherCosts() {
                 const next = prev.filter(c => c.id !== id);
                 try {
                     localStorage.setItem('local_other_costs_fallback', JSON.stringify(next));
-                    window.dispatchEvent(new Event('localOtherCostsUpdated'));
+                    window.dispatchEvent(new CustomEvent('localOtherCostsUpdated', { detail: next }));
                 } catch {}
                 return next;
             });
@@ -324,6 +347,8 @@ export function OtherCosts() {
     // Auto-purge any orphaned Udhar cost documents from Firestore and local cache
     useEffect(() => {
         if (billsLoading || loading || costs.length === 0) return;
+        // Never auto-purge while a JSON backup/restore is in flight or before bills have hydrated
+        if ((window as { __buzzRestoreInProgress?: boolean }).__buzzRestoreInProgress) return;
         const activeUdharBillIds = new Set(
             bills
                 .filter((b) => Boolean(b?.id && (b.isUdhar || (b as any).status === 'on_udhar')))

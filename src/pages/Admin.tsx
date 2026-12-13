@@ -52,6 +52,7 @@ import {
   publishCloudflareEvent,
   syncCloudflareAuthGovernance,
   pushEdgeProfilePhoto,
+  scheduleStoreSnapshotSyncToEdge,
 } from "../lib/cloudflareEvents";
 import appletConfig from "../../firebase-applet-config.json";
 import { triggerHaptic } from "../lib/haptics";
@@ -70,6 +71,8 @@ import {
   buildUpdatedCostStateForPriceChange,
   normalizeCostBatches,
   backfillPreviousUnsetBillsWithBuyPrice,
+  resolveUdharPaymentSplit,
+  getOfflinePendingBills,
   Product,
 } from "../lib/firestoreHooks";
 import {
@@ -93,7 +96,12 @@ import {
   normalizeAndDedupeProducts,
 } from "../lib/ProductsContext";
 import { useGlobalBills, normalizeAndDedupeBills } from "../lib/BillsContext";
-import { sqliteClearProducts, sqliteClearBills } from "../lib/sqliteAdapter";
+import {
+  sqliteClearProducts,
+  sqliteClearBills,
+  sqliteGetProducts,
+  sqliteGetBills,
+} from "../lib/sqliteAdapter";
 import { getImageUrl } from "../lib/imageUtils";
 import { ProductImagePlaceholder } from "../components/ProductImagePlaceholder";
 import { db, app } from "../lib/firebase";
@@ -105,6 +113,7 @@ import {
   addDoc,
   collection,
   getDocs,
+  getDocsFromCache,
   getDocsFromServer,
   deleteDoc,
   onSnapshot,
@@ -124,6 +133,20 @@ import {
 } from "../components/admin/AdminM3Indicators";
 import { AdminPinLoginScreen } from "../components/admin/AdminPinLoginScreen";
 import { sortAccountsAdminsFirst, formatLastSeenLabel } from "../lib/adminAccountUtils";
+import {
+  sanitizeFirestoreDocId,
+  sanitizeBackupFirestoreValue,
+  isPortableSettingDocId,
+  shouldMergeSettingOnRestore,
+  isPlaceholderOmittedImage,
+  mergeProductRecordPreservingMedia,
+  normalizeOtherCostRecord,
+  reconcileUdharOtherCostsWithBills,
+  detectBackupSnapshotScope,
+  chunkDocumentsForFirestoreBatch,
+  normalizeSecurityAlertRecord,
+  type NormalizedOtherCostRecord,
+} from "../lib/backupRestoreUtils";
 
 export function Admin() {
   const navigate = useNavigate();
@@ -1311,14 +1334,21 @@ export function Admin() {
         entry.heldBillsTotal += billTotal;
         return;
       }
+      let collectedRevenue = billTotal;
+      let paidRatio = 1;
       if (b.isUdhar || b.status === "on_udhar") {
+        const split = resolveUdharPaymentSplit(billTotal, b.udharPaidAmount, b.udharAmount);
         entry.udharBillsCount += 1;
-        entry.udharBillsTotal += billTotal;
-        return;
+        entry.udharBillsTotal += split.udharAmount;
+        if (split.paidAmount <= 0) {
+          return;
+        }
+        collectedRevenue = split.paidAmount;
+        paidRatio = billTotal > 0 ? split.paidAmount / billTotal : 0;
       }
       entry.completedBillsCount += 1;
-      const billDiscount = Number(b.discount) || 0;
-      entry.grossSales += billTotal;
+      const billDiscount = (Number(b.discount) || 0) * paidRatio;
+      entry.grossSales += collectedRevenue;
       entry.totalDiscount += billDiscount;
       const ts = new Date(Number(rawTs) || rawTs || Date.now()).getTime();
       if (!isNaN(ts)) {
@@ -1332,7 +1362,7 @@ export function Admin() {
         entry.cashierMap[cashierName] = { name: cashierName, bills: 0, sales: 0, profit: 0 };
       }
       entry.cashierMap[cashierName].bills += 1;
-      entry.cashierMap[cashierName].sales += billTotal;
+      entry.cashierMap[cashierName].sales += collectedRevenue;
 
       let billCogs = 0;
       let billProfit = 0;
@@ -1342,8 +1372,8 @@ export function Admin() {
         const sellPrice = Number(it?.price) || 0;
         const unitCost = resolveUnitCost(it, ts);
         const hasSetBuyPrice = unitCost > 0;
-        const itemRev = sellPrice * qty;
-        const itemCogs = hasSetBuyPrice ? unitCost * qty : 0;
+        const itemRev = sellPrice * qty * paidRatio;
+        const itemCogs = hasSetBuyPrice ? unitCost * qty * paidRatio : 0;
         const itemProfit = hasSetBuyPrice ? itemRev - itemCogs : 0;
 
         entry.totalUnitsSold += qty;
@@ -1373,10 +1403,7 @@ export function Admin() {
         }
       });
 
-      const billEstimatedProfit = Math.max(
-        billDiscount > 0 ? billProfit - billDiscount : billProfit,
-        billProfit - billDiscount
-      );
+      const billEstimatedProfit = billProfit - billDiscount;
       entry.cashierMap[cashierName].profit += billEstimatedProfit;
     });
 
@@ -1436,14 +1463,14 @@ export function Admin() {
       .sort((a, b) => b.date.localeCompare(a.date));
   };
 
-  // Collects a 100% complete snapshot of all collections and local state (including Buy Prices & Z-Reports)
+  // Collects a 100% complete snapshot of all collections and local state (including Buy Prices, Other Costs/Udhar, Z-Reports & Security Alerts)
   const collectFullSystemSnapshot = async () => {
     const safeFetchCollection = async (collName: string): Promise<any[]> => {
       try {
         const snap = await Promise.race([
           getDocs(collection(db, collName)),
           new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error("Collection fetch timeout")), 5000)
+            setTimeout(() => reject(new Error("Collection fetch timeout")), 15000)
           ),
         ]);
         return snap.docs.map((docSnap) => ({
@@ -1451,6 +1478,15 @@ export function Admin() {
           id: docSnap.id,
         }));
       } catch (e) {
+        try {
+          const cachedSnap = await getDocsFromCache(collection(db, collName));
+          if (cachedSnap.size > 0) {
+            return cachedSnap.docs.map((docSnap) => ({
+              ...(docSnap.data() as Record<string, any>),
+              id: docSnap.id,
+            }));
+          }
+        } catch {}
         console.warn(`Optional collection ${collName} skipped during snapshot:`, e);
         return [];
       }
@@ -1463,6 +1499,9 @@ export function Admin() {
       fetchedSettings,
       fetchedActivityLogs,
       fetchedSyncConflicts,
+      fetchedSecurityAlerts,
+      sqliteProducts,
+      sqliteBills,
     ] = await Promise.all([
       safeFetchCollection("products"),
       safeFetchCollection("bills"),
@@ -1470,6 +1509,9 @@ export function Admin() {
       safeFetchCollection("settings"),
       safeFetchCollection("activity_logs"),
       safeFetchCollection("sync_conflicts"),
+      safeFetchCollection("security_alerts"),
+      sqliteGetProducts().catch(() => [] as Product[]),
+      sqliteGetBills().catch(() => []),
     ]);
 
     let localFallbackProducts: any[] = [];
@@ -1499,6 +1541,15 @@ export function Admin() {
       }
     } catch {}
 
+    let localFallbackActivityLogs: any[] = [];
+    try {
+      const raw = localStorage.getItem("local_activity_logs_fallback");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) localFallbackActivityLogs = parsed;
+      }
+    } catch {}
+
     // Extract any buy prices and FIFO costBatches stored in settings/product_buy_prices or localStorage
     const savedBuyPricesMap = getLocalSavedBuyPricesMap();
     const savedCostBatchesMap = getLocalSavedCostBatchesMap();
@@ -1520,24 +1571,23 @@ export function Admin() {
       });
     }
 
-    // Merge products from Firestore + globalProducts + local_products_fallback, preserving costPrice (Buy Price) & FIFO costBatches
+    // Merge products from local fallback + SQLite (with full base64 images) + Firestore + React state without clobbering images or batches
     const deletedIds = getDeletedProductIds();
     const deletedNames = getDeletedProductNames();
     const productsMap = new Map<string, any>();
-    [...localFallbackProducts, ...fetchedProducts, ...globalProducts].forEach((p: any, idx: number) => {
+    [...localFallbackProducts, ...sqliteProducts, ...globalProducts, ...fetchedProducts].forEach((p: any, idx: number) => {
       if (!p || typeof p !== "object") return;
       const payload = p.data && typeof p.data === "object" && !Array.isArray(p.data) ? { ...p.data, ...p } : p;
-      const idStr = String(payload.id || payload.name || `prod_${idx}`).trim();
+      const idStr = sanitizeFirestoreDocId(payload.id || payload.name, `prod_${idx}`);
       const nameStr = String(payload.name || "").trim();
       if (!nameStr) return;
       if (deletedIds.has(idStr) || deletedNames.has(nameStr.toLowerCase())) return;
 
       const existing = productsMap.get(idStr) || {};
+      const combinedRaw = mergeProductRecordPreservingMedia(existing, payload);
       const resolvedBatches = normalizeCostBatches(
-        Array.isArray(payload.costBatches) && payload.costBatches.length > 0
-          ? payload.costBatches
-          : Array.isArray(existing.costBatches) && existing.costBatches.length > 0
-          ? existing.costBatches
+        Array.isArray(combinedRaw.costBatches) && combinedRaw.costBatches.length > 0
+          ? combinedRaw.costBatches
           : savedCostBatchesMap[`id:${idStr}`] ??
             savedCostBatchesMap[`name:${nameStr.toLowerCase()}`]
       );
@@ -1580,16 +1630,16 @@ export function Admin() {
       }
 
       const mergedProd: Record<string, any> = {
-        ...existing,
-        ...payload,
+        ...combinedRaw,
         id: idStr,
         name: nameStr,
-        price: Math.max(0, Number(payload.price ?? existing.price ?? 0) || 0),
-        stock: Math.max(0, Number(payload.stock ?? existing.stock ?? 0) || 0),
-        soldCount: Math.max(0, Number(payload.soldCount ?? existing.soldCount ?? 0) || 0),
-        createdAt: Number(payload.createdAt ?? existing.createdAt) || Date.now(),
-        updatedAt: Number(payload.updatedAt ?? existing.updatedAt) || Date.now(),
+        price: Math.max(0, Number(combinedRaw.price ?? 0) || 0),
+        stock: Math.max(0, Number(combinedRaw.stock ?? 0) || 0),
+        soldCount: Math.max(0, Number(combinedRaw.soldCount ?? 0) || 0),
+        createdAt: Number(combinedRaw.createdAt) || Date.now(),
+        updatedAt: Number(combinedRaw.updatedAt) || Date.now(),
       };
+      delete mergedProd.data;
       if (resolvedCost !== undefined) {
         mergedProd.costPrice = resolvedCost;
       } else {
@@ -1600,7 +1650,7 @@ export function Admin() {
       } else {
         delete mergedProd.costBatches;
       }
-      productsMap.set(idStr, mergedProd);
+      productsMap.set(idStr, sanitizeBackupFirestoreValue(mergedProd));
     });
     const productsList = Array.from(productsMap.values());
 
@@ -1635,9 +1685,12 @@ export function Admin() {
       }
     });
 
+    const pendingOfflineBills = getOfflinePendingBills();
     const billsList = normalizeAndDedupeBills([
-      ...(Array.isArray(globalBills) ? globalBills : []),
       ...(Array.isArray(fetchedBills) ? fetchedBills : []),
+      ...(Array.isArray(globalBills) ? globalBills : []),
+      ...(Array.isArray(sqliteBills) ? sqliteBills : []),
+      ...pendingOfflineBills,
       ...localFallbackBills,
     ]).map((b: any) => ({
       ...b,
@@ -1659,38 +1712,35 @@ export function Admin() {
       }),
     }));
 
-    // Merge other_costs from Firestore + local_other_costs_fallback
-    const otherCostsMap = new Map<string, any>();
+    // Merge other_costs from local_other_costs_fallback + Firestore (authoritative server wins on ID collision) and reconcile active Udhar bills
+    const otherCostsMap = new Map<string, NormalizedOtherCostRecord>();
     [...localFallbackOtherCosts, ...fetchedOtherCosts].forEach((c: any, idx: number) => {
       if (!c || typeof c !== "object") return;
-      const payload = c.data && typeof c.data === "object" && !Array.isArray(c.data) ? { ...c.data, ...c } : c;
-      const key = String(payload.id || `cost_${payload.date || Date.now()}_${idx}`).trim();
-      otherCostsMap.set(key, {
-        ...otherCostsMap.get(key),
-        ...payload,
-        id: key,
-        title: String(payload.title || payload.name || "Untitled Expense"),
-        amount: Math.max(0, Number(payload.amount) || 0),
-        category: payload.category || "expense",
-        date: Number(payload.date || payload.createdAt || payload.timestamp) || Date.now(),
-        ownerId: String(payload.ownerId || user?.uid || ""),
-      });
+      const normalized = normalizeOtherCostRecord(c, idx, user?.uid || "");
+      otherCostsMap.set(normalized.id, normalized);
     });
-    const otherCostsList = Array.from(otherCostsMap.values()).sort(
-      (a, b) => (Number(b.date) || 0) - (Number(a.date) || 0)
+    const otherCostsList = reconcileUdharOtherCostsWithBills(
+      Array.from(otherCostsMap.values()),
+      billsList,
+      user?.uid || ""
     );
 
     // Build daily Z-Report summaries
     const zReportsList = buildZReportsSnapshot(productsList, billsList, otherCostsList);
 
-    // Merge settings and ensure admin_pin, product_buy_prices, and z_reports_snapshot are included
+    // Merge portable settings (excluding transient RPC/cart/forced-logout docs) and ensure admin_pin, product_buy_prices, and z_reports_snapshot are included
     const settingsMap = new Map<string, any>();
     fetchedSettings.forEach((s: any, idx: number) => {
       if (!s || typeof s !== "object") return;
-      const key = String(s.id || `setting_${idx}`).trim();
-      settingsMap.set(key, { ...s, id: key });
+      const key = sanitizeFirestoreDocId(s.id, `setting_${idx}`);
+      if (!isPortableSettingDocId(key)) return;
+      settingsMap.set(key, sanitizeBackupFirestoreValue({ ...s, id: key }));
     });
-    const currentPin = localStorage.getItem("adminPin") || adminPin || "8521";
+    const firestorePin = String(settingsMap.get("admin_pin")?.pin || "").trim();
+    const currentPin =
+      firestorePin.length === 4
+        ? firestorePin
+        : String(adminPin || localStorage.getItem("adminPin") || "5566").trim();
     settingsMap.set("admin_pin", {
       ...(settingsMap.get("admin_pin") || {}),
       id: "admin_pin",
@@ -1710,15 +1760,18 @@ export function Admin() {
 
     // Merge activity_logs
     const logsMap = new Map<string, any>();
-    [...(Array.isArray(activityLogs) ? activityLogs : []), ...fetchedActivityLogs].forEach(
-      (logItem: any, idx: number) => {
-        if (!logItem || typeof logItem !== "object") return;
-        const key = String(
-          logItem.id || `${logItem.eventType || "event"}_${logItem.timestamp || idx}_${idx}`
-        );
-        logsMap.set(key, { ...logsMap.get(key), ...logItem, id: logItem.id || key });
-      }
-    );
+    [
+      ...localFallbackActivityLogs,
+      ...(Array.isArray(activityLogs) ? activityLogs : []),
+      ...fetchedActivityLogs,
+    ].forEach((logItem: any, idx: number) => {
+      if (!logItem || typeof logItem !== "object") return;
+      const key = sanitizeFirestoreDocId(
+        logItem.id,
+        `${logItem.eventType || "event"}_${logItem.timestamp || idx}_${idx}`
+      );
+      logsMap.set(key, sanitizeBackupFirestoreValue({ ...logsMap.get(key), ...logItem, id: key }));
+    });
     const activityLogsList = Array.from(logsMap.values()).sort(
       (a, b) => (Number(b.timestamp) || 0) - (Number(a.timestamp) || 0)
     );
@@ -1728,11 +1781,22 @@ export function Admin() {
     [...(Array.isArray(syncConflicts) ? syncConflicts : []), ...fetchedSyncConflicts].forEach(
       (cItem: any, idx: number) => {
         if (!cItem || typeof cItem !== "object") return;
-        const key = String(cItem.id || `conflict_${idx}`);
-        conflictsMap.set(key, { ...conflictsMap.get(key), ...cItem, id: cItem.id || key });
+        const key = sanitizeFirestoreDocId(cItem.id, `conflict_${idx}`);
+        conflictsMap.set(key, sanitizeBackupFirestoreValue({ ...conflictsMap.get(key), ...cItem, id: key }));
       }
     );
     const syncConflictsList = Array.from(conflictsMap.values());
+
+    // Merge security_alerts
+    const securityAlertsMap = new Map<string, Record<string, unknown>>();
+    fetchedSecurityAlerts.forEach((aItem: any, idx: number) => {
+      if (!aItem || typeof aItem !== "object") return;
+      const normalized = normalizeSecurityAlertRecord(aItem, idx);
+      securityAlertsMap.set(String(normalized.id), normalized);
+    });
+    const securityAlertsList = Array.from(securityAlertsMap.values()).sort(
+      (a, b) => (Number(b.timestamp) || 0) - (Number(a.timestamp) || 0)
+    );
 
     return {
       version: "2.0",
@@ -1748,524 +1812,654 @@ export function Admin() {
       settings: settingsList,
       activity_logs: activityLogsList,
       sync_conflicts: syncConflictsList,
+      security_alerts: securityAlertsList,
     };
   };
 
   // Restores 100% of system data from either a parsed JSON backup or a fetched Database ID payload
-  const restoreFullSystemData = async (rawInput: any) => {
-    const backupObj = Array.isArray(rawInput) ? { products: rawInput } : rawInput || {};
+  const restoreFullSystemData = async (
+    rawInput: any,
+    options?: { replaceExisting?: boolean }
+  ) => {
+    const restoreFlagWindow = window as { __buzzRestoreInProgress?: boolean };
+    restoreFlagWindow.__buzzRestoreInProgress = true;
+    try {
+      const backupObj = Array.isArray(rawInput) ? { products: rawInput } : rawInput || {};
+      const scope = detectBackupSnapshotScope(backupObj);
+      const replaceExisting = Boolean(options?.replaceExisting && scope.isCompleteStoreSnapshot);
 
-    // Also check if settings contains a `latest_full_snapshot` fallback when collections are empty
-    const rawSettingsArr: any[] = Array.isArray(backupObj.settings) ? backupObj.settings : [];
-    const embeddedSnapshotDoc = rawSettingsArr.find((s: any) => {
-      const id = String(s?.id || "");
-      return id === "latest_full_snapshot";
-    });
-    const embeddedSnapshot =
-      embeddedSnapshotDoc?.data && typeof embeddedSnapshotDoc.data === "object"
-        ? embeddedSnapshotDoc.data
-        : embeddedSnapshotDoc || {};
+      // Also check if settings contains a `latest_full_snapshot` fallback when collections are empty
+      const rawSettingsArr: any[] = Array.isArray(backupObj.settings) ? backupObj.settings : [];
+      const embeddedSnapshotDoc = rawSettingsArr.find((s: any) => {
+        const id = String(s?.id || "");
+        return id === "latest_full_snapshot";
+      });
+      const embeddedSnapshot =
+        embeddedSnapshotDoc?.data && typeof embeddedSnapshotDoc.data === "object"
+          ? embeddedSnapshotDoc.data
+          : embeddedSnapshotDoc || {};
 
-    const pickArray = (primary: any, secondary: any): any[] => {
-      if (Array.isArray(primary) && primary.length > 0) return primary;
-      if (Array.isArray(secondary) && secondary.length > 0) return secondary;
-      return Array.isArray(primary) ? primary : [];
-    };
+      const pickArray = (primary: any, secondary: any): any[] => {
+        if (Array.isArray(primary) && primary.length > 0) return primary;
+        if (Array.isArray(secondary) && secondary.length > 0) return secondary;
+        return Array.isArray(primary) ? primary : [];
+      };
 
-    const rawProductsArr = pickArray(backupObj.products, embeddedSnapshot.products);
-    const rawBillsArr = pickArray(
-      backupObj.bills || backupObj.transactions || backupObj.receipts,
-      embeddedSnapshot.bills
-    );
-    const rawOtherCostsArr = pickArray(
-      backupObj.other_costs || backupObj.otherCosts,
-      embeddedSnapshot.other_costs
-    );
-    const settingsArr = pickArray(backupObj.settings, embeddedSnapshot.settings);
-    const rawActivityLogsArr = pickArray(
-      backupObj.activity_logs || backupObj.activityLogs,
-      embeddedSnapshot.activity_logs
-    );
-    const rawSyncConflictsArr = pickArray(
-      backupObj.sync_conflicts || backupObj.syncConflicts,
-      embeddedSnapshot.sync_conflicts
-    );
-    const rawZReportsArr = pickArray(
-      backupObj.z_reports || backupObj.zReports,
-      embeddedSnapshot.z_reports
-    );
-
-    // 1. Extract and hydrate all Product Buy Prices (`costPrice` & FIFO `costBatches`) from top-level `product_buy_prices`, `settings/product_buy_prices`, and `products`
-    const buyPriceLookupById = new Map<string, number>();
-    const buyPriceLookupByName = new Map<string, number>();
-    const costBatchesLookupById = new Map<string, CostBatch[]>();
-    const costBatchesLookupByName = new Map<string, CostBatch[]>();
-
-    const registerBuyPrice = (id?: any, name?: any, cost?: any, batches?: any) => {
-      const idStr = id ? String(id).trim() : "";
-      const nameStr = name ? String(name).trim() : "";
-      const normBatches = normalizeCostBatches(batches);
-      if (normBatches.length > 0) {
-        if (idStr) costBatchesLookupById.set(idStr.toLowerCase(), normBatches);
-        if (nameStr) costBatchesLookupByName.set(nameStr.toLowerCase(), normBatches);
-        saveLocalCostBatchesEntry(idStr || undefined, nameStr || undefined, normBatches);
-      }
-      if (cost === undefined || cost === null || String(cost).trim() === "" || isNaN(Number(cost))) {
-        return;
-      }
-      const num = Number(cost);
-      if (num < 0) return;
-      if (idStr) buyPriceLookupById.set(idStr.toLowerCase(), num);
-      if (nameStr) buyPriceLookupByName.set(nameStr.toLowerCase(), num);
-      saveLocalBuyPriceEntry(idStr || undefined, nameStr || undefined, num);
-    };
-
-    const topBuyPrices = backupObj.product_buy_prices || backupObj.productBuyPrices || embeddedSnapshot.product_buy_prices;
-    if (topBuyPrices && typeof topBuyPrices === "object") {
-      if (Array.isArray(topBuyPrices)) {
-        topBuyPrices.forEach((entry: any) => {
-          registerBuyPrice(
-            entry?.id,
-            entry?.name,
-            entry?.costPrice ?? entry?.buyPrice,
-            entry?.costBatches
-          );
-        });
-      } else {
-        Object.entries(topBuyPrices).forEach(([k, entry]: [string, any]) => {
-          if (typeof entry === "number") {
-            registerBuyPrice(k, undefined, entry);
-          } else if (entry && typeof entry === "object") {
-            registerBuyPrice(
-              entry.id || k,
-              entry.name,
-              entry.costPrice ?? entry.buyPrice,
-              entry.costBatches
-            );
-          }
-        });
-      }
-    }
-
-    settingsArr.forEach((s: any) => {
-      if (!s || typeof s !== "object") return;
-      const payload = s.data && typeof s.data === "object" && !Array.isArray(s.data) ? { ...s.data, ...s } : s;
-      const docId = String(payload.id || "").trim();
-      if (docId === "product_buy_prices" && payload.items && typeof payload.items === "object") {
-        Object.entries(payload.items).forEach(([k, entry]: [string, any]) => {
-          if (entry && typeof entry === "object") {
-            registerBuyPrice(
-              entry.id || k,
-              entry.name,
-              entry.costPrice ?? entry.buyPrice,
-              entry.costBatches
-            );
-          }
-        });
-      }
-    });
-
-    // 2. Normalize Products and attach Buy Prices (`costPrice` & FIFO `costBatches`)
-    const normalizedProducts: Product[] = [];
-    rawProductsArr.forEach((rawProd: any, idx: number) => {
-      if (!rawProd || typeof rawProd !== "object") return;
-      const payload =
-        rawProd.data && typeof rawProd.data === "object" && !Array.isArray(rawProd.data)
-          ? { ...rawProd.data, ...rawProd, id: rawProd.id || rawProd.data.id }
-          : rawProd;
-      const nameStr = String(payload.name || "").trim();
-      if (!nameStr) return;
-      const idStr = String(payload.id || `prod_${Date.now()}_${idx}`).trim();
-
-      const resolvedBatches = normalizeCostBatches(
-        Array.isArray(payload.costBatches) && payload.costBatches.length > 0
-          ? payload.costBatches
-          : costBatchesLookupById.get(idStr.toLowerCase()) ??
-            costBatchesLookupByName.get(nameStr.toLowerCase())
+      const rawProductsArr = pickArray(backupObj.products, embeddedSnapshot.products);
+      const rawBillsArr = pickArray(
+        backupObj.bills || backupObj.transactions || backupObj.receipts,
+        embeddedSnapshot.bills
+      );
+      const rawOtherCostsArr = pickArray(
+        backupObj.other_costs || backupObj.otherCosts,
+        embeddedSnapshot.other_costs
+      );
+      const settingsArr = pickArray(backupObj.settings, embeddedSnapshot.settings);
+      const rawActivityLogsArr = pickArray(
+        backupObj.activity_logs || backupObj.activityLogs,
+        embeddedSnapshot.activity_logs
+      );
+      const rawSyncConflictsArr = pickArray(
+        backupObj.sync_conflicts || backupObj.syncConflicts,
+        embeddedSnapshot.sync_conflicts
+      );
+      const rawSecurityAlertsArr = pickArray(
+        backupObj.security_alerts || backupObj.securityAlerts,
+        embeddedSnapshot.security_alerts
+      );
+      const rawZReportsArr = pickArray(
+        backupObj.z_reports || backupObj.zReports,
+        embeddedSnapshot.z_reports
       );
 
-      let resolvedCost: number | undefined = undefined;
-      for (const candidate of [
-        payload.costPrice,
-        payload.buyPrice,
-        buyPriceLookupById.get(idStr.toLowerCase()),
-        buyPriceLookupByName.get(nameStr.toLowerCase()),
-      ]) {
-        if (
-          candidate !== undefined &&
-          candidate !== null &&
-          String(candidate).trim() !== "" &&
-          !isNaN(Number(candidate)) &&
-          Number(candidate) >= 0
-        ) {
-          resolvedCost = Number(candidate);
-          break;
+      // Index existing product images so importing a Cloudflare nightly backup (`image: "[omitted-in-auto-backup]"`) never wipes live product photos
+      const existingImagesById = new Map<string, string>();
+      const existingImagesByName = new Map<string, string>();
+      globalProducts.forEach((gp) => {
+        if (typeof gp.image === "string" && !isPlaceholderOmittedImage(gp.image)) {
+          if (gp.id) existingImagesById.set(String(gp.id).toLowerCase().trim(), gp.image);
+          if (gp.name) existingImagesByName.set(String(gp.name).toLowerCase().trim(), gp.image);
         }
-      }
-      if (resolvedCost === undefined && resolvedBatches.length > 0) {
-        const frontActive = resolvedBatches.find(
-          (b) => b.remainingQty === undefined || b.remainingQty === null || Number(b.remainingQty) > 0
-        );
-        const fallbackBatch = frontActive || resolvedBatches[resolvedBatches.length - 1];
-        if (fallbackBatch && !isNaN(Number(fallbackBatch.costPrice)) && Number(fallbackBatch.costPrice) >= 0) {
-          resolvedCost = Number(fallbackBatch.costPrice);
+      });
+
+      // 1. Extract and hydrate all Product Buy Prices (`costPrice` & FIFO `costBatches`) from top-level `product_buy_prices`, `settings/product_buy_prices`, and `products`
+      const buyPriceLookupById = new Map<string, number>();
+      const buyPriceLookupByName = new Map<string, number>();
+      const costBatchesLookupById = new Map<string, CostBatch[]>();
+      const costBatchesLookupByName = new Map<string, CostBatch[]>();
+
+      const registerBuyPrice = (id?: any, name?: any, cost?: any, batches?: any) => {
+        const idStr = id ? String(id).trim() : "";
+        const nameStr = name ? String(name).trim() : "";
+        const normBatches = normalizeCostBatches(batches);
+        if (normBatches.length > 0) {
+          if (idStr) costBatchesLookupById.set(idStr.toLowerCase(), normBatches);
+          if (nameStr) costBatchesLookupByName.set(nameStr.toLowerCase(), normBatches);
+          saveLocalCostBatchesEntry(idStr || undefined, nameStr || undefined, normBatches);
         }
-      }
-
-      if (resolvedCost !== undefined || resolvedBatches.length > 0) {
-        registerBuyPrice(idStr, nameStr, resolvedCost, resolvedBatches);
-      }
-
-      const prodObj: any = {
-        ...payload,
-        id: idStr,
-        name: nameStr,
-        price: Math.max(0, Number(payload.price) || 0),
-        stock: Math.max(0, Number(payload.stock) || 0),
-        soldCount: Math.max(0, Number(payload.soldCount) || 0),
-        createdAt: Number(payload.createdAt) || Date.now(),
-        updatedAt: Number(payload.updatedAt) || Date.now(),
+        if (cost === undefined || cost === null || String(cost).trim() === "" || isNaN(Number(cost))) {
+          return;
+        }
+        const num = Number(cost);
+        if (num < 0) return;
+        if (idStr) buyPriceLookupById.set(idStr.toLowerCase(), num);
+        if (nameStr) buyPriceLookupByName.set(nameStr.toLowerCase(), num);
+        saveLocalBuyPriceEntry(idStr || undefined, nameStr || undefined, num);
       };
-      delete prodObj.data;
-      if (resolvedCost !== undefined) {
-        prodObj.costPrice = resolvedCost;
-      } else {
-        delete prodObj.costPrice;
-      }
-      if (resolvedBatches.length > 0) {
-        prodObj.costBatches = resolvedBatches;
-      } else {
-        delete prodObj.costBatches;
-      }
-      normalizedProducts.push(prodObj as Product);
-    });
 
-    if (normalizedProducts.length > 0) {
-      unmarkProductsDeletedLocal();
-      restoreProductsOptimistic(normalizedProducts);
-    } else if (
-      buyPriceLookupById.size > 0 ||
-      buyPriceLookupByName.size > 0 ||
-      costBatchesLookupById.size > 0 ||
-      costBatchesLookupByName.size > 0
-    ) {
-      // Even if only buy prices or costBatches were restored, apply them to existing globalProducts
-      globalProducts.forEach((p) => {
-        if (!p.id) return;
-        const matchedCost =
-          buyPriceLookupById.get(String(p.id).toLowerCase()) ??
-          buyPriceLookupByName.get(String(p.name || "").toLowerCase());
-        const matchedBatches =
-          costBatchesLookupById.get(String(p.id).toLowerCase()) ??
-          costBatchesLookupByName.get(String(p.name || "").toLowerCase());
-        if (matchedCost !== undefined || matchedBatches !== undefined) {
-          updateProductOptimistic(p.id, {
-            ...(matchedCost !== undefined ? { costPrice: matchedCost } : {}),
-            ...(matchedBatches !== undefined ? { costBatches: matchedBatches } : {}),
+      const topBuyPrices =
+        backupObj.product_buy_prices || backupObj.productBuyPrices || embeddedSnapshot.product_buy_prices;
+      if (topBuyPrices && typeof topBuyPrices === "object") {
+        if (Array.isArray(topBuyPrices)) {
+          topBuyPrices.forEach((entry: any) => {
+            registerBuyPrice(
+              entry?.id,
+              entry?.name,
+              entry?.costPrice ?? entry?.buyPrice,
+              entry?.costBatches
+            );
+          });
+        } else {
+          Object.entries(topBuyPrices).forEach(([k, entry]: [string, any]) => {
+            if (typeof entry === "number") {
+              registerBuyPrice(k, undefined, entry);
+            } else if (entry && typeof entry === "object") {
+              registerBuyPrice(
+                entry.id || k,
+                entry.name,
+                entry.costPrice ?? entry.buyPrice,
+                entry.costBatches
+              );
+            }
+          });
+        }
+      }
+
+      settingsArr.forEach((s: any) => {
+        if (!s || typeof s !== "object") return;
+        const payload = s.data && typeof s.data === "object" && !Array.isArray(s.data) ? { ...s.data, ...s } : s;
+        const docId = String(payload.id || "").trim();
+        if (docId === "product_buy_prices" && payload.items && typeof payload.items === "object") {
+          Object.entries(payload.items).forEach(([k, entry]: [string, any]) => {
+            if (entry && typeof entry === "object") {
+              registerBuyPrice(
+                entry.id || k,
+                entry.name,
+                entry.costPrice ?? entry.buyPrice,
+                entry.costBatches
+              );
+            }
           });
         }
       });
-    }
 
-    // 3. Normalize Bills and enrich items with restored Buy Prices (`costPrice`) only when > 0
-    const normalizedBills = normalizeAndDedupeBills(rawBillsArr).map((b: any) => ({
-      ...b,
-      items: (Array.isArray(b.items) ? b.items : []).map((it: any) => {
-        if (
-          it?.costPrice !== undefined &&
-          it?.costPrice !== null &&
-          !isNaN(Number(it.costPrice)) &&
-          Number(it.costPrice) > 0
-        ) {
-          return { ...it, costPrice: Number(it.costPrice) };
-        }
-        const matchedCost =
-          buyPriceLookupById.get(String(it?.productId || "").toLowerCase().trim()) ??
-          buyPriceLookupByName.get(String(it?.name || "").toLowerCase().trim());
-        return matchedCost !== undefined && matchedCost > 0
-          ? { ...it, costPrice: matchedCost }
-          : it;
-      }),
-    }));
-
-    if (normalizedBills.length > 0) {
-      restoreBillsOptimistic(normalizedBills);
-    }
-
-    // 4. Normalize Other Costs (Store Outlays for Z-Report + Udhar Records) and immediately hydrate localStorage + listeners
-    const normalizedOtherCosts = rawOtherCostsArr
-      .filter((c: any) => c && typeof c === "object")
-      .map((rawCost: any, idx: number) => {
+      // 2. Normalize Products and attach Buy Prices (`costPrice` & FIFO `costBatches`) & Stock Batches
+      const normalizedProducts: Product[] = [];
+      rawProductsArr.forEach((rawProd: any, idx: number) => {
+        if (!rawProd || typeof rawProd !== "object") return;
         const payload =
-          rawCost.data && typeof rawCost.data === "object" && !Array.isArray(rawCost.data)
-            ? { ...rawCost.data, ...rawCost, id: rawCost.id || rawCost.data.id }
-            : rawCost;
-        const docId = String(payload.id || `cost_${Date.now()}_${idx}`).trim();
-        const cleaned: Record<string, any> = {
-          ...payload,
-          id: docId,
-          title: String(payload.title || payload.name || "Untitled Expense"),
-          name: String(payload.name || payload.title || "Untitled Expense"),
-          amount: Math.max(0, Number(payload.amount) || 0),
-          category: payload.category || "expense",
-          date: Number(payload.date || payload.createdAt || payload.timestamp) || Date.now(),
-          ownerId: String(payload.ownerId || user?.uid || ""),
-        };
-        delete cleaned.data;
-        return cleaned;
-      });
+          rawProd.data && typeof rawProd.data === "object" && !Array.isArray(rawProd.data)
+            ? { ...rawProd.data, ...rawProd, id: rawProd.id || rawProd.data.id }
+            : rawProd;
+        const nameStr = String(payload.name || "").trim();
+        if (!nameStr) return;
+        const idStr = sanitizeFirestoreDocId(payload.id, `prod_${Date.now()}_${idx}`);
 
-    if (normalizedOtherCosts.length > 0) {
-      try {
-        const existingRaw = localStorage.getItem("local_other_costs_fallback");
-        const existingList = existingRaw ? JSON.parse(existingRaw) : [];
-        const costMap = new Map<string, any>();
-        [...(Array.isArray(existingList) ? existingList : []), ...normalizedOtherCosts].forEach(
-          (c: any) => {
-            if (c && c.id) costMap.set(String(c.id), c);
+        const resolvedBatches = normalizeCostBatches(
+          Array.isArray(payload.costBatches) && payload.costBatches.length > 0
+            ? payload.costBatches
+            : costBatchesLookupById.get(idStr.toLowerCase()) ??
+              costBatchesLookupByName.get(nameStr.toLowerCase())
+        );
+
+        let resolvedCost: number | undefined = undefined;
+        for (const candidate of [
+          payload.costPrice,
+          payload.buyPrice,
+          buyPriceLookupById.get(idStr.toLowerCase()),
+          buyPriceLookupByName.get(nameStr.toLowerCase()),
+        ]) {
+          if (
+            candidate !== undefined &&
+            candidate !== null &&
+            String(candidate).trim() !== "" &&
+            !isNaN(Number(candidate)) &&
+            Number(candidate) >= 0
+          ) {
+            resolvedCost = Number(candidate);
+            break;
           }
-        );
-        const mergedCosts = Array.from(costMap.values()).sort(
-          (a, b) => (Number(b.date) || 0) - (Number(a.date) || 0)
-        );
-        localStorage.setItem("local_other_costs_fallback", JSON.stringify(mergedCosts));
-        window.dispatchEvent(new CustomEvent("otherCostsUpdated", { detail: mergedCosts }));
-        window.dispatchEvent(new CustomEvent("localOtherCostsUpdated", { detail: mergedCosts }));
-      } catch {}
-    }
+        }
+        if (resolvedCost === undefined && resolvedBatches.length > 0) {
+          const frontActive = resolvedBatches.find(
+            (b) => b.remainingQty === undefined || b.remainingQty === null || Number(b.remainingQty) > 0
+          );
+          const fallbackBatch = frontActive || resolvedBatches[resolvedBatches.length - 1];
+          if (fallbackBatch && !isNaN(Number(fallbackBatch.costPrice)) && Number(fallbackBatch.costPrice) >= 0) {
+            resolvedCost = Number(fallbackBatch.costPrice);
+          }
+        }
 
-    // 5. Normalize Activity Logs and hydrate state immediately
-    const normalizedLogs = rawActivityLogsArr
-      .filter((item: any) => item && typeof item === "object")
-      .map((item: any, idx: number) => {
-        const payload =
-          item.data && typeof item.data === "object" && !Array.isArray(item.data)
-            ? { ...item.data, ...item, id: item.id || item.data.id }
-            : item;
-        const ts =
-          typeof payload.timestamp === "number"
-            ? payload.timestamp
-            : typeof payload.timestamp === "string" && payload.timestamp.trim() !== ""
-            ? Number(payload.timestamp) || Date.parse(payload.timestamp) || Date.now()
-            : payload.timestamp?.seconds
-            ? payload.timestamp.seconds * 1000
-            : Date.now();
-        const cleaned: Record<string, any> = {
+        if (resolvedCost !== undefined || resolvedBatches.length > 0) {
+          registerBuyPrice(idStr, nameStr, resolvedCost, resolvedBatches);
+        }
+
+        const prodObj: any = {
           ...payload,
-          id: String(payload.id || `log_${ts}_${idx}`).trim(),
-          eventType: String(payload.eventType || "system"),
-          description: String(payload.description || ""),
-          userId: String(payload.userId || ""),
-          userName: String(payload.userName || "System"),
-          userEmail: String(payload.userEmail || ""),
-          timestamp: ts,
+          id: idStr,
+          name: nameStr,
+          price: Math.max(0, Number(payload.price) || 0),
+          stock: Math.max(0, Number(payload.stock) || 0),
+          soldCount: Math.max(0, Number(payload.soldCount) || 0),
+          createdAt: Number(payload.createdAt) || Date.now(),
+          updatedAt: Number(payload.updatedAt) || Date.now(),
         };
-        delete cleaned.data;
-        return cleaned;
+        delete prodObj.data;
+        if (isPlaceholderOmittedImage(prodObj.image)) {
+          const preservedImg =
+            existingImagesById.get(idStr.toLowerCase()) ||
+            existingImagesByName.get(nameStr.toLowerCase());
+          if (preservedImg) {
+            prodObj.image = preservedImg;
+          } else {
+            delete prodObj.image;
+          }
+        }
+        if (resolvedCost !== undefined) {
+          prodObj.costPrice = resolvedCost;
+        } else {
+          delete prodObj.costPrice;
+        }
+        if (resolvedBatches.length > 0) {
+          prodObj.costBatches = resolvedBatches;
+        } else {
+          delete prodObj.costBatches;
+        }
+        normalizedProducts.push(sanitizeBackupFirestoreValue(prodObj) as Product);
       });
 
-    if (normalizedLogs.length > 0) {
-      setActivityLogs((prev) => {
-        const map = new Map<string, any>();
-        [...normalizedLogs, ...prev].forEach((l) => {
-          if (l && l.id) map.set(String(l.id), l);
+      if (normalizedProducts.length > 0 || (replaceExisting && scope.hasProducts)) {
+        unmarkProductsDeletedLocal();
+        restoreProductsOptimistic(normalizedProducts, replaceExisting && scope.hasProducts);
+      } else if (
+        buyPriceLookupById.size > 0 ||
+        buyPriceLookupByName.size > 0 ||
+        costBatchesLookupById.size > 0 ||
+        costBatchesLookupByName.size > 0
+      ) {
+        globalProducts.forEach((p) => {
+          if (!p.id) return;
+          const matchedCost =
+            buyPriceLookupById.get(String(p.id).toLowerCase()) ??
+            buyPriceLookupByName.get(String(p.name || "").toLowerCase());
+          const matchedBatches =
+            costBatchesLookupById.get(String(p.id).toLowerCase()) ??
+            costBatchesLookupByName.get(String(p.name || "").toLowerCase());
+          if (matchedCost !== undefined || matchedBatches !== undefined) {
+            updateProductOptimistic(p.id, {
+              ...(matchedCost !== undefined ? { costPrice: matchedCost } : {}),
+              ...(matchedBatches !== undefined ? { costBatches: matchedBatches } : {}),
+            });
+          }
         });
-        return Array.from(map.values()).sort(
-          (a, b) => (Number(b.timestamp) || 0) - (Number(a.timestamp) || 0)
-        );
-      });
-    }
-
-    // 6. Normalize Sync Conflicts and hydrate state immediately
-    const normalizedConflicts = rawSyncConflictsArr
-      .filter((item: any) => item && typeof item === "object")
-      .map((item: any, idx: number) => {
-        const payload =
-          item.data && typeof item.data === "object" && !Array.isArray(item.data)
-            ? { ...item.data, ...item, id: item.id || item.data.id }
-            : item;
-        const cleaned: Record<string, any> = {
-          ...payload,
-          id: String(payload.id || `conflict_${Date.now()}_${idx}`).trim(),
-        };
-        delete cleaned.data;
-        return cleaned;
-      });
-
-    if (normalizedConflicts.length > 0) {
-      setSyncConflicts((prev) => {
-        const map = new Map<string, any>();
-        [...normalizedConflicts, ...prev].forEach((c) => {
-          if (c && c.id) map.set(String(c.id), c);
-        });
-        return Array.from(map.values()) as SyncConflictRecord[];
-      });
-    }
-
-    // 7. Normalize Settings (including admin_pin, user profiles, attempts, product_buy_prices, and z_reports_snapshot)
-    const settingsMap = new Map<string, any>();
-    settingsArr.forEach((rawSetting: any, idx: number) => {
-      if (!rawSetting || typeof rawSetting !== "object") return;
-      const payload =
-        rawSetting.data && typeof rawSetting.data === "object" && !Array.isArray(rawSetting.data)
-          ? { ...rawSetting.data, ...rawSetting, id: rawSetting.id || rawSetting.data.id }
-          : rawSetting;
-      const docId = String(payload.id || `setting_${Date.now()}_${idx}`).trim();
-      if (!docId || docId === "latest_full_snapshot") return;
-      const cleaned: Record<string, any> = { ...payload, id: docId };
-      delete cleaned.data;
-      settingsMap.set(docId, cleaned);
-    });
-
-    if (backupObj.adminPin && String(backupObj.adminPin).trim().length === 4) {
-      const pinStr = String(backupObj.adminPin).trim();
-      settingsMap.set("admin_pin", {
-        ...(settingsMap.get("admin_pin") || {}),
-        id: "admin_pin",
-        pin: pinStr,
-      });
-    }
-
-    const adminPinDoc = settingsMap.get("admin_pin");
-    if (adminPinDoc?.pin && String(adminPinDoc.pin).trim().length === 4) {
-      const restoredPin = String(adminPinDoc.pin).trim();
-      localStorage.setItem("adminPin", restoredPin);
-      window.dispatchEvent(new CustomEvent("adminPinUpdated", { detail: restoredPin }));
-    }
-
-    // Persist buy prices map in settings/product_buy_prices as well
-    const buyPricesSettingsItems: Record<string, any> = {};
-    normalizedProducts.forEach((p) => {
-      if (p.id && p.costPrice !== undefined && !isNaN(Number(p.costPrice))) {
-        buyPricesSettingsItems[String(p.id)] = {
-          id: String(p.id),
-          name: String(p.name || ""),
-          costPrice: Number(p.costPrice),
-          ...(Array.isArray(p.costBatches) ? { costBatches: p.costBatches } : {}),
-          updatedAt: Number(p.updatedAt) || Date.now(),
-        };
       }
-    });
-    if (Object.keys(buyPricesSettingsItems).length > 0) {
-      const existingBpDoc = settingsMap.get("product_buy_prices") || {};
-      settingsMap.set("product_buy_prices", {
-        ...existingBpDoc,
-        id: "product_buy_prices",
-        items: { ...(existingBpDoc.items || {}), ...buyPricesSettingsItems },
-        updatedAt: Date.now(),
-      });
-    }
 
-    // Persist Z-Reports snapshot in settings/z_reports_snapshot
-    const computedZReports =
-      rawZReportsArr.length > 0
-        ? rawZReportsArr
-        : buildZReportsSnapshot(normalizedProducts, normalizedBills, normalizedOtherCosts);
-    if (computedZReports.length > 0) {
-      settingsMap.set("z_reports_snapshot", {
-        id: "z_reports_snapshot",
-        reports: computedZReports,
-        updatedAt: Date.now(),
-      });
-    }
+      // 3. Normalize Bills and enrich items with restored Buy Prices (`costPrice`) only when > 0
+      const normalizedBills = normalizeAndDedupeBills(rawBillsArr).map((b: any, idx: number) => ({
+        ...b,
+        id: sanitizeFirestoreDocId(b.id, `bill_${b.date || Date.now()}_${idx}`),
+        items: (Array.isArray(b.items) ? b.items : []).map((it: any) => {
+          if (
+            it?.costPrice !== undefined &&
+            it?.costPrice !== null &&
+            !isNaN(Number(it.costPrice)) &&
+            Number(it.costPrice) > 0
+          ) {
+            return { ...it, costPrice: Number(it.costPrice) };
+          }
+          const matchedCost =
+            buyPriceLookupById.get(String(it?.productId || "").toLowerCase().trim()) ??
+            buyPriceLookupByName.get(String(it?.name || "").toLowerCase().trim());
+          return matchedCost !== undefined && matchedCost > 0
+            ? { ...it, costPrice: matchedCost }
+            : it;
+        }),
+      }));
 
-    const normalizedSettings = Array.from(settingsMap.values());
-    if (normalizedSettings.length > 0) {
-      const restoredAccounts = buildUnifiedAccountsList(normalizedSettings);
-      if (restoredAccounts.length > 0) {
-        setAccounts(restoredAccounts);
+      if (normalizedBills.length > 0 || (replaceExisting && scope.hasBills)) {
+        restoreBillsOptimistic(normalizedBills, replaceExisting && scope.hasBills);
+      }
+
+      // 4. Normalize Other Costs (Store Outlays + Udhar Ledger) and reconcile any active Udhar bills
+      const rawNormalizedCosts = rawOtherCostsArr
+        .filter((c: any) => c && typeof c === "object")
+        .map((rawCost: any, idx: number) =>
+          normalizeOtherCostRecord(rawCost, idx, user?.uid || "")
+        );
+      const normalizedOtherCosts = reconcileUdharOtherCostsWithBills(
+        rawNormalizedCosts,
+        normalizedBills,
+        user?.uid || ""
+      );
+
+      let finalOtherCostsForCache: NormalizedOtherCostRecord[] = normalizedOtherCosts;
+      if (normalizedOtherCosts.length > 0 || (replaceExisting && scope.hasOtherCosts)) {
         try {
-          localStorage.setItem("admin_cached_accounts", JSON.stringify(restoredAccounts));
+          if (replaceExisting && scope.hasOtherCosts) {
+            finalOtherCostsForCache = normalizedOtherCosts;
+          } else {
+            const existingRaw = localStorage.getItem("local_other_costs_fallback");
+            const existingList = existingRaw ? JSON.parse(existingRaw) : [];
+            const costMap = new Map<string, NormalizedOtherCostRecord>();
+            [...(Array.isArray(existingList) ? existingList : []), ...normalizedOtherCosts].forEach(
+              (c: any, idx: number) => {
+                if (c && typeof c === "object") {
+                  const norm = normalizeOtherCostRecord(c, idx, user?.uid || "");
+                  costMap.set(norm.id, norm);
+                }
+              }
+            );
+            finalOtherCostsForCache = Array.from(costMap.values()).sort(
+              (a, b) => (Number(b.date) || 0) - (Number(a.date) || 0)
+            );
+          }
+          localStorage.setItem("local_other_costs_fallback", JSON.stringify(finalOtherCostsForCache));
+          window.dispatchEvent(new CustomEvent("otherCostsUpdated", { detail: finalOtherCostsForCache }));
+          window.dispatchEvent(new CustomEvent("localOtherCostsUpdated", { detail: finalOtherCostsForCache }));
         } catch {}
       }
-    }
 
-    // 8. Resilient batch write to Firestore (with per-document setDoc fallback if any chunk fails)
-    const resilientWriteCollection = async (collName: string, items: any[]) => {
-      let count = 0;
-      for (let i = 0; i < items.length; i += 350) {
-        const chunk = items.slice(i, i + 350);
-        try {
-          const batch = writeBatch(db);
-          chunk.forEach((item, idx) => {
-            if (!item || typeof item !== "object") return;
-            const docId = String(item.id || `${collName}_${Date.now()}_${i + idx}`).trim();
-            if (!docId) return;
-            batch.set(
-              doc(db, collName, docId),
-              sanitizeFirestoreData({ ...item, id: docId }),
-              { merge: true }
-            );
-            count++;
+      // 5. Normalize Activity Logs and hydrate state + local fallback immediately
+      const normalizedLogs = rawActivityLogsArr
+        .filter((item: any) => item && typeof item === "object")
+        .map((item: any, idx: number) => {
+          const payload =
+            item.data && typeof item.data === "object" && !Array.isArray(item.data)
+              ? { ...item.data, ...item, id: item.id || item.data.id }
+              : item;
+          const ts =
+            typeof payload.timestamp === "number"
+              ? payload.timestamp
+              : typeof payload.timestamp === "string" && payload.timestamp.trim() !== ""
+              ? Number(payload.timestamp) || Date.parse(payload.timestamp) || Date.now()
+              : payload.timestamp?.seconds
+              ? payload.timestamp.seconds * 1000
+              : Date.now();
+          const cleaned: Record<string, any> = {
+            ...payload,
+            id: sanitizeFirestoreDocId(payload.id, `log_${ts}_${idx}`),
+            eventType: String(payload.eventType || "system"),
+            description: String(payload.description || ""),
+            userId: String(payload.userId || ""),
+            userName: String(payload.userName || "System"),
+            userEmail: String(payload.userEmail || ""),
+            timestamp: ts,
+          };
+          delete cleaned.data;
+          return sanitizeBackupFirestoreValue(cleaned);
+        });
+
+      if (normalizedLogs.length > 0) {
+        setActivityLogs((prev) => {
+          const map = new Map<string, any>();
+          [...normalizedLogs, ...prev].forEach((l) => {
+            if (l && l.id) map.set(String(l.id), l);
           });
-          await batch.commit();
-        } catch (batchErr) {
-          console.warn(`Batch chunk fallback for ${collName}:`, batchErr);
-          for (let j = 0; j < chunk.length; j++) {
-            const item = chunk[j];
-            if (!item || typeof item !== "object") continue;
-            const docId = String(item.id || `${collName}_${Date.now()}_${i + j}`).trim();
-            if (!docId) continue;
-            try {
-              await setDoc(
-                doc(db, collName, docId),
-                sanitizeFirestoreData({ ...item, id: docId }),
-                { merge: true }
-              );
-              count++;
-            } catch (docErr) {
-              console.warn(`Skipped invalid doc ${collName}/${docId}:`, docErr);
+          const mergedLogs = Array.from(map.values()).sort(
+            (a, b) => (Number(b.timestamp) || 0) - (Number(a.timestamp) || 0)
+          );
+          try {
+            localStorage.setItem("local_activity_logs_fallback", JSON.stringify(mergedLogs.slice(0, 200)));
+          } catch {}
+          return mergedLogs;
+        });
+      }
+
+      // 6. Normalize Sync Conflicts and Security Alerts and hydrate state immediately
+      const normalizedConflicts = rawSyncConflictsArr
+        .filter((item: any) => item && typeof item === "object")
+        .map((item: any, idx: number) => {
+          const payload =
+            item.data && typeof item.data === "object" && !Array.isArray(item.data)
+              ? { ...item.data, ...item, id: item.id || item.data.id }
+              : item;
+          const cleaned: Record<string, any> = {
+            ...payload,
+            id: sanitizeFirestoreDocId(payload.id, `conflict_${Date.now()}_${idx}`),
+          };
+          delete cleaned.data;
+          return sanitizeBackupFirestoreValue(cleaned);
+        });
+
+      if (normalizedConflicts.length > 0 || (replaceExisting && scope.hasSyncConflicts)) {
+        setSyncConflicts((prev) => {
+          if (replaceExisting && scope.hasSyncConflicts) {
+            return normalizedConflicts as SyncConflictRecord[];
+          }
+          const map = new Map<string, any>();
+          [...normalizedConflicts, ...prev].forEach((c) => {
+            if (c && c.id) map.set(String(c.id), c);
+          });
+          return Array.from(map.values()) as SyncConflictRecord[];
+        });
+      }
+
+      const normalizedSecurityAlerts = rawSecurityAlertsArr
+        .filter((item: any) => item && typeof item === "object")
+        .map((item: any, idx: number) => normalizeSecurityAlertRecord(item, idx));
+
+      // 7. Normalize Portable Settings (excluding transient/dangerous docs like security_status & ai_rpc_req_*)
+      const settingsMap = new Map<string, any>();
+      settingsArr.forEach((rawSetting: any, idx: number) => {
+        if (!rawSetting || typeof rawSetting !== "object") return;
+        const payload =
+          rawSetting.data && typeof rawSetting.data === "object" && !Array.isArray(rawSetting.data)
+            ? { ...rawSetting.data, ...rawSetting, id: rawSetting.id || rawSetting.data.id }
+            : rawSetting;
+        const docId = sanitizeFirestoreDocId(payload.id, `setting_${Date.now()}_${idx}`);
+        if (!isPortableSettingDocId(docId)) return;
+        const cleaned: Record<string, any> = { ...payload, id: docId };
+        delete cleaned.data;
+        settingsMap.set(docId, sanitizeBackupFirestoreValue(cleaned));
+      });
+
+      if (backupObj.adminPin && String(backupObj.adminPin).trim().length === 4) {
+        const pinStr = String(backupObj.adminPin).trim();
+        settingsMap.set("admin_pin", {
+          ...(settingsMap.get("admin_pin") || {}),
+          id: "admin_pin",
+          pin: pinStr,
+        });
+      }
+
+      const adminPinDoc = settingsMap.get("admin_pin");
+      if (adminPinDoc?.pin && String(adminPinDoc.pin).trim().length === 4) {
+        const restoredPin = String(adminPinDoc.pin).trim();
+        localStorage.setItem("adminPin", restoredPin);
+        window.dispatchEvent(new CustomEvent("adminPinUpdated", { detail: restoredPin }));
+      }
+
+      // Persist buy prices & FIFO costBatches map in settings/product_buy_prices as well
+      const buyPricesSettingsItems: Record<string, any> = {};
+      normalizedProducts.forEach((p) => {
+        if (
+          p.id &&
+          ((p.costPrice !== undefined && !isNaN(Number(p.costPrice))) ||
+            (Array.isArray(p.costBatches) && p.costBatches.length > 0))
+        ) {
+          buyPricesSettingsItems[String(p.id)] = {
+            id: String(p.id),
+            name: String(p.name || ""),
+            costPrice: Number(p.costPrice) || 0,
+            ...(Array.isArray(p.costBatches) && p.costBatches.length > 0
+              ? { costBatches: p.costBatches }
+              : {}),
+            updatedAt: Number(p.updatedAt) || Date.now(),
+          };
+        }
+      });
+      if (Object.keys(buyPricesSettingsItems).length > 0 || (replaceExisting && scope.hasProducts)) {
+        const existingBpDoc = replaceExisting ? {} : settingsMap.get("product_buy_prices") || {};
+        settingsMap.set("product_buy_prices", {
+          ...existingBpDoc,
+          id: "product_buy_prices",
+          items: { ...(existingBpDoc.items || {}), ...buyPricesSettingsItems },
+          updatedAt: Date.now(),
+        });
+      }
+
+      // Persist Z-Reports snapshot in settings/z_reports_snapshot AND immediately hydrate localStorage + Analytics listener
+      const computedZReports =
+        rawZReportsArr.length > 0
+          ? rawZReportsArr
+          : buildZReportsSnapshot(normalizedProducts, normalizedBills, normalizedOtherCosts);
+      if (computedZReports.length > 0 || (replaceExisting && (scope.hasBills || scope.hasZReports))) {
+        settingsMap.set("z_reports_snapshot", {
+          id: "z_reports_snapshot",
+          reports: computedZReports,
+          updatedAt: Date.now(),
+        });
+        try {
+          localStorage.setItem("local_z_reports_fallback", JSON.stringify(computedZReports));
+          window.dispatchEvent(new CustomEvent("zReportsUpdated", { detail: computedZReports }));
+        } catch {}
+      }
+
+      const normalizedSettings = Array.from(settingsMap.values());
+      if (normalizedSettings.length > 0) {
+        const restoredAccounts = buildUnifiedAccountsList(normalizedSettings);
+        if (restoredAccounts.length > 0) {
+          setAccounts(restoredAccounts);
+          try {
+            localStorage.setItem("admin_cached_accounts", JSON.stringify(restoredAccounts));
+          } catch {}
+        }
+      }
+
+      // 8. Byte-bounded, resilient Firestore batch writer with optional stale-doc pruning
+      const resilientWriteCollection = async (
+        collName: string,
+        items: any[],
+        writeOpts?: { merge?: boolean | ((docId: string) => boolean); pruneStale?: boolean }
+      ) => {
+        let count = 0;
+        const writtenIds = new Set<string>();
+        const prepared = items
+          .filter((item) => item && typeof item === "object")
+          .map((item, idx) => {
+            const docId = sanitizeFirestoreDocId(item.id, `${collName}_${Date.now()}_${idx}`);
+            writtenIds.add(docId);
+            return {
+              docId,
+              payload: sanitizeBackupFirestoreValue({ ...item, id: docId }),
+            };
+          });
+
+        const resolveMerge = (docId: string): boolean => {
+          if (typeof writeOpts?.merge === "function") return writeOpts.merge(docId);
+          return Boolean(writeOpts?.merge);
+        };
+
+        const chunks = chunkDocumentsForFirestoreBatch(prepared, 250, 3_500_000);
+        for (const chunk of chunks) {
+          try {
+            const batch = writeBatch(db);
+            for (const entry of chunk) {
+              const ref = doc(db, collName, entry.docId);
+              if (resolveMerge(entry.docId)) {
+                batch.set(ref, entry.payload, { merge: true });
+              } else {
+                batch.set(ref, entry.payload);
+              }
+            }
+            await batch.commit();
+            count += chunk.length;
+          } catch (batchErr) {
+            console.warn(`Batch chunk fallback for ${collName}:`, batchErr);
+            for (const entry of chunk) {
+              try {
+                const ref = doc(db, collName, entry.docId);
+                if (resolveMerge(entry.docId)) {
+                  await setDoc(ref, entry.payload, { merge: true });
+                } else {
+                  await setDoc(ref, entry.payload);
+                }
+                count += 1;
+              } catch (docErr) {
+                console.warn(`Skipped invalid doc ${collName}/${entry.docId}:`, docErr);
+              }
             }
           }
         }
-      }
-      return count;
-    };
 
-    const [
-      importedProducts,
-      importedBills,
-      importedOtherCosts,
-      importedSettings,
-      importedActivityLogs,
-      importedSyncConflicts,
-    ] = await Promise.all([
-      normalizedProducts.length > 0
-        ? resilientWriteCollection("products", normalizedProducts)
-        : Promise.resolve(0),
-      normalizedBills.length > 0
-        ? resilientWriteCollection("bills", normalizedBills)
-        : Promise.resolve(0),
-      normalizedOtherCosts.length > 0
-        ? resilientWriteCollection("other_costs", normalizedOtherCosts)
-        : Promise.resolve(0),
-      normalizedSettings.length > 0
-        ? resilientWriteCollection("settings", normalizedSettings)
-        : Promise.resolve(0),
-      normalizedLogs.length > 0
-        ? resilientWriteCollection("activity_logs", normalizedLogs)
-        : Promise.resolve(0),
-      normalizedConflicts.length > 0
-        ? resilientWriteCollection("sync_conflicts", normalizedConflicts)
-        : Promise.resolve(0),
-    ]);
+        if (writeOpts?.pruneStale) {
+          try {
+            const existingSnap = await Promise.race([
+              getDocs(collection(db, collName)),
+              new Promise<null>((resolve) => setTimeout(() => resolve(null), 10000)),
+            ]);
+            if (existingSnap) {
+              const staleIds = existingSnap.docs
+                .map((d) => d.id)
+                .filter((id) => !writtenIds.has(id));
+              for (let i = 0; i < staleIds.length; i += 400) {
+                const delBatch = writeBatch(db);
+                staleIds.slice(i, i + 400).forEach((staleId) => {
+                  delBatch.delete(doc(db, collName, staleId));
+                });
+                await delBatch.commit();
+              }
+            }
+          } catch (pruneErr) {
+            console.warn(`Could not prune stale docs in ${collName}:`, pruneErr);
+          }
+        }
 
-    const buyPricesCount = normalizedProducts.filter(
-      (p) => p.costPrice !== undefined && !isNaN(Number(p.costPrice)) && Number(p.costPrice) > 0
-    ).length;
-    const restoredAccountsCount = countUserAccountsFromSettings(normalizedSettings);
+        return count;
+      };
 
-    return {
-      importedProducts,
-      buyPricesCount,
-      importedBills,
-      zReportsCount: computedZReports.length,
-      importedOtherCosts,
-      importedSettings,
-      importedActivityLogs,
-      importedSyncConflicts,
-      restoredAccountsCount,
-    };
+      // Phase A: Write products and bills FIRST so linked Udhar bills exist in Firestore before other_costs commits
+      const [importedProducts, importedBills] = await Promise.all([
+        normalizedProducts.length > 0 || (replaceExisting && scope.hasProducts)
+          ? resilientWriteCollection("products", normalizedProducts, {
+              merge: false,
+              pruneStale: replaceExisting && scope.hasProducts,
+            })
+          : Promise.resolve(0),
+        normalizedBills.length > 0 || (replaceExisting && scope.hasBills)
+          ? resilientWriteCollection("bills", normalizedBills, {
+              merge: false,
+              pruneStale: replaceExisting && scope.hasBills,
+            })
+          : Promise.resolve(0),
+      ]);
+
+      // Phase B: Write other_costs, settings, activity_logs, sync_conflicts, and security_alerts
+      const [
+        importedOtherCosts,
+        importedSettings,
+        importedActivityLogs,
+        importedSyncConflicts,
+        importedSecurityAlerts,
+      ] = await Promise.all([
+        normalizedOtherCosts.length > 0 || (replaceExisting && scope.hasOtherCosts)
+          ? resilientWriteCollection("other_costs", normalizedOtherCosts, {
+              merge: false,
+              pruneStale: replaceExisting && scope.hasOtherCosts,
+            })
+          : Promise.resolve(0),
+        normalizedSettings.length > 0
+          ? resilientWriteCollection("settings", normalizedSettings, {
+              merge: (docId) => shouldMergeSettingOnRestore(docId),
+            })
+          : Promise.resolve(0),
+        normalizedLogs.length > 0
+          ? resilientWriteCollection("activity_logs", normalizedLogs, { merge: false })
+          : Promise.resolve(0),
+        normalizedConflicts.length > 0 || (replaceExisting && scope.hasSyncConflicts)
+          ? resilientWriteCollection("sync_conflicts", normalizedConflicts, {
+              merge: false,
+              pruneStale: replaceExisting && scope.hasSyncConflicts,
+            })
+          : Promise.resolve(0),
+        normalizedSecurityAlerts.length > 0
+          ? resilientWriteCollection("security_alerts", normalizedSecurityAlerts, { merge: false })
+          : Promise.resolve(0),
+      ]);
+
+      // Sync restored products, bills, and other costs to Cloudflare Edge for Buzz AI and 24/7 Worker consistency
+      scheduleStoreSnapshotSyncToEdge({
+        ...(normalizedProducts.length > 0 || (replaceExisting && scope.hasProducts)
+          ? { products: normalizedProducts }
+          : {}),
+        ...(normalizedBills.length > 0 || (replaceExisting && scope.hasBills)
+          ? { bills: normalizedBills }
+          : {}),
+        ...(normalizedOtherCosts.length > 0 || (replaceExisting && scope.hasOtherCosts)
+          ? { otherCosts: finalOtherCostsForCache }
+          : {}),
+      });
+
+      const buyPricesCount = normalizedProducts.filter(
+        (p) => p.costPrice !== undefined && !isNaN(Number(p.costPrice)) && Number(p.costPrice) > 0
+      ).length;
+      const restoredAccountsCount = countUserAccountsFromSettings(normalizedSettings);
+
+      return {
+        importedProducts,
+        buyPricesCount,
+        importedBills,
+        zReportsCount: computedZReports.length,
+        importedOtherCosts,
+        importedSettings,
+        importedActivityLogs,
+        importedSyncConflicts,
+        importedSecurityAlerts,
+        restoredAccountsCount,
+      };
+    } finally {
+      restoreFlagWindow.__buzzRestoreInProgress = false;
+    }
   };
 
   const handleExportJSONBackup = async () => {
@@ -2379,14 +2573,17 @@ export function Admin() {
         !Array.isArray(backupObj.activityLogs) &&
         !Array.isArray(backupObj.sync_conflicts) &&
         !Array.isArray(backupObj.syncConflicts) &&
-        !Array.isArray(backupObj.z_reports)
+        !Array.isArray(backupObj.security_alerts) &&
+        !Array.isArray(backupObj.securityAlerts) &&
+        !Array.isArray(backupObj.z_reports) &&
+        !Array.isArray(backupObj.zReports)
       ) {
         throw new Error(
-          "Invalid backup file format. Expected JSON containing products, buy prices, bills, Z-reports, other_costs, settings, activity_logs, or sync_conflicts."
+          "Invalid backup file format. Expected JSON containing products, buy prices, bills, Z-reports, other_costs, settings, activity_logs, sync_conflicts, or security_alerts."
         );
       }
 
-      const result = await restoreFullSystemData(backupObj);
+      const result = await restoreFullSystemData(backupObj, { replaceExisting: true });
 
       if (user) {
         await logActivity(
