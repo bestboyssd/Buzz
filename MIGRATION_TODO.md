@@ -21,15 +21,10 @@
 > ---
 >
 > > [!IMPORTANT]
-> > ### 🔍 NEXT ACTION FOR GOOGLE AI STUDIO — CODE REVIEW & BACKUP/RESTORE BUG FIX
-> > 1. **What Happened with the Experimental Build (`exp/security` / `Buzz Exp`)**:
-> >    * An isolated experimental version (**Buzz Exp**, `com.smartrooti.billing.exp`, separate `buzz-exp` Firebase + `buzz-ai-exp` Worker) was built locally to test strict role/PIN/8000ms-splash security changes. The owner decided **not** to adopt those other experimental changes or upload the experimental APK to GitHub.
-> >    * **Only ONE cherry-picked fix** from experimental was applied to production `main`: **Offline Conflict Safety** in `src/lib/firestore/offlineBillSyncOps.ts` (`syncOfflinePendingBills` now `await`s writing `sync_conflicts/{conflictId}` before retiring the local offline bill, keeping the bill queued via `offlineSyncDeferred` if saving the conflict fails). The `8000ms` splash change and experimental auth/PIN/rule changes were intentionally **excluded** so `main` keeps its fast `600ms` SQLite-first startup.
-> > 2. **Please Review `main` for Any Bugs**:
-> >    * Review the cherry-picked change in `src/lib/firestore/offlineBillSyncOps.ts` (including Firestore offline-persistence behavior, `break` loop handling, retry queue retention, and event dispatches) and confirm there are no bugs or regressions.
-> > 3. **Known Bug to Fix Next — Incomplete JSON Backup / Restore (`Admin.tsx` & `OtherCosts.tsx`)**:
-> >    * **Problem**: The JSON backup export/restore currently syncs/restores **bills, products, product images, stock, etc.** with the `.json` file, **but it still does NOT restore all store data — specifically `Other Costs` (`other_costs` / Udhar ledger entries) and other remaining records/settings/caches**.
-> >    * **Task for Google AI Studio**: Audit the full JSON backup export & restore flow (`collectFullSystemSnapshot`, `restoreFullSystemSnapshot`, `handleExportJSONBackup`, `handleImportJSONBackup` in `src/pages/Admin.tsx`, plus `src/pages/OtherCosts.tsx`, SQLite/Dexie/localStorage fallbacks, settings/FIFO `costBatches`/Z-reports) and fix it so **all** data types restore reliably and appear immediately in the app after import.
+> > ### 🔍 NEXT ACTION FOR GOOGLE AI STUDIO — INTEGRATE GOOGLE A2UI (AGENT-TO-USER INTERFACE)
+> > * **Completed in `2723764` (`[x]`)**: Offline Conflict Safety hardening (`offlineBillSyncOps.ts`, `offlineConflictUtils.ts`, Udhar `other_costs` retry/force-approve restoration) and JSON Backup/Restore (`backupRestoreUtils.ts`, `Admin.tsx` `replaceExisting` & custom dates in Udhar records).
+> > * **Active Task (`[ ]`) — Implement Google A2UI in Buzz AI**: Follow **Section 7 (`🚀 PRIORITY TASK FOR GOOGLE AI STUDIO: GOOGLE A2UI INTEGRATION`)** at the bottom of this file to let Buzz AI generate and stream interactive A2UI JSON UI components (dialogs, forms, buttons, cards, tables) natively inside our React 19 + TypeScript + Tailwind v4 chat UI while preserving **all** existing POS features, streaming, chat history, theme support, and security guards.
+> > * **Experimental Isolation Reminder**: Local `exp/security` (`Buzz Exp`, `com.smartrooti.billing.exp`, `buzz-exp`, `buzz-ai-exp`) remains local-only on the owner's phone. Keep all A2UI work scoped cleanly on `main` using `buzz-8521` / `tidy-byte-g5xj8` / `https://buzz-ai.dassusuman2009.workers.dev`.
 > 7. **🚀 MANDATORY ANTIGRAVITY CLOUDFLARE SERVER & APK DEPLOYMENT DIRECTIVE (`v1.4.5`)** — *See `/ANTIGRAVITY_PROMPT.md` for the ready-to-paste Antigravity deployment checklist*:
 >    * [x] **Redeploy `cloudflare-worker/buzz-ai.mjs` (`v1.4.5`) to Cloudflare (`https://buzz-ai.dassusuman2009.workers.dev`, Account `004b1e645593363772bd49517a72bd63`)**:
 >      * Includes **Video Attachment Processing & AI Queue Dispatch Fixes (`v1.4.5`)**:
@@ -420,6 +415,135 @@
 
 5. **Instant Cross-Device Account Governance & Security Lockout Enforcement (`GET/POST /api/auth/status`)**:
    * **Why**: When an Admin blocks, locks, or deletes a user account in `Admin.tsx`, or triggers "Force Logout All Staff", mirroring `{ blockedUids, blockedEmails, deletedUids, deletedEmails, forcedLogoutAt }` in Cloudflare KV allows any phone or web client to verify account standing and latest `photoUpdatedAt` hash in `<25ms` at the edge.
+
+---
+
+## 🚀 7. PRIORITY TASK FOR GOOGLE AI STUDIO: GOOGLE A2UI INTEGRATION (GENERATIVE UI IN BUZZ AI)
+
+> **Status**: `[ ] Pending Implementation by Google AI Studio`
+> **Goal**: Integrate **Google's A2UI (Agent-to-User Interface)** protocol so **Buzz AI** can stream declarative JSON specs rendered directly inside the chat interface as interactive React UI components (dialogs, forms, buttons, cards, summaries, interactive workflows) while **100% preserving** all existing POS functionality, streaming latency, chat history, light/dark themes, and admin/database security rules.
+
+---
+
+### 7.1 Official A2UI References, Specifications & Dependencies
+
+* **Official GitHub Repository**: `https://github.com/a2ui-project/a2ui` (check `samples/`, protocol JSON schemas, and renderer packages for full reference implementations and sample agent prompts)
+* **Official Documentation & Protocol Spec**: `https://a2ui.org`
+* **Protocol Architecture**:
+  * A2UI is a declarative agent-to-UI JSON/JSONL streaming protocol (`v0.8`, `v0.9` / `v0.9.1`, and `v1.0`). The LLM **never** emits raw HTML or executable JavaScript; it emits flat declarative wire envelopes mapped exclusively to a client-side **trusted Component Catalog**.
+  * **Core Wire Envelopes**:
+    1. `createSurface` — initializes an isolated UI container (`surfaceId`, `root` component ID, optional `@catalogId` / styles).
+    2. `updateComponents` (or `addComponent` in legacy schemas) — streams/updates flat component definitions keyed by string `id` (`Card`, `Column`, `Row`, `Text`, `Button`, `TextField`, `Modal`/dialog, lists, etc.).
+    3. `updateDataModel` — pushes/updates reactive state bindings consumed by components without regenerating the layout tree.
+    4. `deleteSurface` — removes/closes an active UI surface (such as a temporary wizard or dialog).
+  * **Minimal Wire Payload Example (conceptual)**:
+    ```json
+    [
+      { "createSurface": { "surfaceId": "restock-helper", "root": "card-root" } },
+      {
+        "updateComponents": {
+          "surfaceId": "restock-helper",
+          "components": [
+            { "id": "card-root", "type": "Card", "children": ["title", "qty-input", "apply-btn"] },
+            { "id": "title", "type": "Text", "text": "Quick Restock Order" },
+            { "id": "qty-input", "type": "TextField", "label": "Quantity to order", "bind": "/order/qty" },
+            { "id": "apply-btn", "type": "Button", "label": "Create Stock Update", "action": "submit_restock" }
+          ]
+        }
+      }
+    ]
+    ```
+* **Required npm Packages (Verified Registry Versions Compatible with React `19.0.0`)**:
+  * **`@a2ui/react`** (`^0.17.1`) — React surface renderer (`A2uiSurface`) with verified `peerDependencies`:
+    * `react`: `^17.0.0 || ^18.0.0 || ^19.0.0` (compatible with Buzz's `react@^19.0.0` & `react-dom@^19.0.0`)
+    * `zod`: `^3.25.76`
+  * **`@a2ui/web_core`** (`^0.18.0`) — Framework-agnostic `MessageProcessor`, Zod schema validator, signal-based surface/data-model engine, and catalog helpers (`@a2ui/web_core/catalogs/basic/v1`, `zod-to-json-schema`, `@preact/signals-core`).
+  * **Install command**:
+    ```bash
+    npm install @a2ui/react @a2ui/web_core zod@^3.25.76
+    ```
+    *(Inspect installed `node_modules/@a2ui/react` & `node_modules/@a2ui/web_core` `.d.ts` exports right after installing to match exact TypeScript API signatures for the installed `0.17.x`/`0.18.x` minor release.)*
+
+---
+
+### 7.2 Buzz POS Current Architecture Map (Relevant Files)
+
+Google AI Studio MUST integrate with these exact existing modules cleanly:
+
+1. **Frontend Framework & Styling (`package.json`, `vite.config.ts`, `capacitor.config.ts`)**:
+   * **React `19.0.0`**, **TypeScript `~5.8.2`**, **Vite `^6.2.0`**, **Tailwind CSS v4** (`@tailwindcss/vite` `^4.1.14`), **Motion** (`motion/react` `^12.23.24`), **Lucide React** (`lucide-react` `^0.546.0`), packaged as Web/PWA (`vite-plugin-pwa`, `maximumFileSizeToCacheInBytes: 10 MiB`) and **Capacitor 8 Android APK** (`com.smartrooti.billing`, `Keyboard` resize mode `body`, portrait orientation).
+   * `vite.config.ts` already deduplicates `["react", "react-dom", "react-router-dom"]`.
+2. **AI Client & Streaming Transport (`src/lib/geminiApi.ts`, `src/lib/aiActionParser.ts`)**:
+   * `askGeminiAssistantStream()` (`src/lib/geminiApi.ts`) opens hedged `fetch()` SSE streams to `POST /api/gemini/chat-stream` (primary 24/7 URL: `CLOUDFLARE_EDGE_AI_URL = "https://buzz-ai.dassusuman2009.workers.dev"`, or Express `server.ts` in local preview).
+   * Current SSE frames: `data: {"chunk": "..."}` (progressive text), `data: {"done": true, "fullText": "...", "action": {...}, "thought": "...", "model": "..."}`, `data: {"error": "..."}`.
+   * **Important Conflict Guard**: `stripStreamingJsonTail()` and `extractAndStripAiActions()` in `src/lib/aiActionParser.ts` currently strip *any* fenced/trailing JSON block and try to coerce it into a single legacy `AssistantAction` (`VALID_AI_ACTION_TYPES`).
+3. **Chat Interface & Message Rendering (`src/components/AdminAIAssistant.tsx`, `src/components/ai/AiMarkdownContent.tsx`)**:
+   * `ChatMessage` (`src/lib/geminiApi.ts`) stores `{ id, role, content, timestamp, quotedText?, action?, actionApplied?, isStreaming?, thought?, thoughtDuration?, mediaAnalysis?, attachments? }`.
+   * `AdminAIAssistant.tsx` renders prose via custom `<MarkdownContent text={msg.content} isStreaming={...} />` (`AiMarkdownContent.tsx`), and renders hardcoded Tailwind JSX confirmation cards beneath prose when `!msg.isStreaming && isRealAdmin && msg.action`.
+   * History keeps the latest **30 messages** synced across `localStorage`, SQLite (`sqliteSaveAiChatHistory` in `src/lib/sqliteAdapter.ts`), and Cloudflare KV (`GET/POST /api/chat/history` via `src/lib/cloudflareEvents.ts`).
+4. **LLM Backends (`cloudflare-worker/buzz-ai.mjs`, `server.ts`)**:
+   * **Cloudflare Worker (`cloudflare-worker/buzz-ai.mjs`)**: Calls `generativelanguage.googleapis.com/v1beta/models` with secret `env.GEMINI_API_KEY`. **Mandatory single chat model policy**: `CLOUDFLARE_GEMINI_MODEL = "gemini-3.5-flash-lite"` (`maxOutputTokens: 1536`, `thinkingConfig: { thinkingLevel: "MINIMAL" }`, 1,300ms tail-latency hedging, and `isTruncatedWorkerReply()` recovery); TTS uses `gemini-3.8-flash-lite-tts`.
+   * **Express Server (`server.ts`)**: Uses `@google/genai` (`^3.0.0`) or proxies to Cloudflare.
+
+---
+
+### 7.3 Architectural Requirements & Constraints
+
+1. **Custom Tailwind v4 Buzz Component Catalog (Light & Dark Theme Parity)**:
+   * Do **NOT** import heavy third-party component libraries (e.g., MUI) or rely on unstyled default HTML.
+   * Create a dedicated Buzz A2UI catalog module (e.g., `src/components/ai/a2uiCatalog.tsx`) mapping standard A2UI components (`Card`, `Column`, `Row`, `Text`, `Heading`, `Button`, `TextField`, `NumberField`, `Select`, `CheckBox`, `Badge`, `Divider`, `Modal` / dialog, `List`) to native React components styled with Buzz's Tailwind v4 design tokens (`bg-white dark:bg-slate-900`, `border-slate-200/80 dark:border-slate-800`, glassmorphism accents, `tabular-nums` for numbers/₹ currency, `overflow-wrap: anywhere` so long text never overflows mobile widths, and `Keyboard`-safe mobile scrolling/padding inside Android WebView).
+   * Respect `performanceMode` (`reducedMotion`) when animating new A2UI surfaces/dialogs.
+2. **Gemini SSE Streaming Integration (Zero Raw JSON Leakage)**:
+   * Update `cloudflare-worker/buzz-ai.mjs` (and keep `server.ts` `/api/gemini/chat-stream` in parity):
+     * Teach `buildStoreSystemPrompt()` and payload schema to allow Gemini to emit structured A2UI JSONL blocks (e.g., inside fenced ```` ```a2ui ```` blocks or a dedicated structured field) **only when an interactive UI (dialog, multi-field form, structured comparison card, interactive restock calculator, action wizard, etc.) adds genuine value**, while keeping plain conversational answers fast and compact.
+     * Raise `maxOutputTokens` in `buildGeminiChatPayload()` appropriately (e.g., `1536` -> `3072` or `4096`) so A2UI JSON specs do not truncate mid-generation, and update `isTruncatedWorkerReply()` / `isTruncatedOrIncompleteAiReply()` so open A2UI JSON streams never trigger false cutoff retries or corrupt prose recovery.
+     * Parse and validate A2UI wire messages in `handleChatStream()` (`cloudflare-worker/buzz-ai.mjs`) and emit explicit SSE frames:
+       `data: {"a2ui": <validated_a2ui_message_or_batch>}\n\n`
+       while keeping prose streaming in `data: {"chunk": "..."}` and final metadata in `data: {"done": true, ...}`.
+   * Update `stripStreamingJsonTail()` & `extractAndStripAiActions()` in `src/lib/aiActionParser.ts` (and Worker `parseAssistantOutput()`) so ```` ```a2ui ```` / A2UI JSON envelopes are **stripped cleanly** from markdown text and **never misclassified** as a legacy `AssistantAction`.
+   * Update `askGeminiAssistantStream()` in `src/lib/geminiApi.ts` to accept `onA2uiMessage?: (envelope: unknown) => void`, feed `data.a2ui` frames immediately while streaming, and keep legacy Firestore RPC (`settings/ai_rpc_req_*`) isolated from A2UI streaming (degrading cleanly to text/action if an offline/legacy fallback hits Firestore).
+3. **Chat History Persistence & Replay**:
+   * Extend `ChatMessage` in `src/lib/geminiApi.ts` with optional `a2uiMessages?: unknown[]` and `a2uiSurfaceId?: string`.
+   * Persist those compact wire envelopes inside existing `localStorage`, SQLite (`sqliteSaveAiChatHistory`), and Cloudflare KV (`/api/chat/history` — staying well within the 30-message cap and KV limits) so when the user closes and reopens `AdminAIAssistant` or switches devices, historical messages replay their `a2uiMessages` through `MessageProcessor` and render the saved interactive surfaces identically.
+4. **POS Action Security, Role Enforcement & Existing Feature Preservation**:
+   * **Never** allow an LLM-generated A2UI `onAction` payload to mutate Firestore directly or bypass `isRealAdmin`, `isRoleModificationPrompt()` refusals, `validateClientAction()`, `MAX_PRODUCT_STOCK` (`10,000`), or `MAX_BILL_AMOUNT` (`₹10,000`).
+   * Route A2UI `onAction` callbacks into two strict channels:
+     * **Store Mutation Actions** (stock/price/product/bill/expense writes): map/validate through `validateClientAction()` and execute only through existing `handleExecuteAction()` in `AdminAIAssistant.tsx` (updating `actionApplied` / `updateDataModel` so buttons disable/show `"Applied"` after execution and cannot double-submit).
+     * **Interactive UI / Conversational Actions** (form submissions, dialog confirm/cancel, multi-step filters, follow-up selections): dispatch back into the AI conversation (`updateDataModel` / `deleteSurface` locally, or send structured user-action context to `/api/gemini/chat-stream`).
+   * Keep **all** existing Buzz AI capabilities intact: all 11 hardcoded `AssistantAction` cards (`ADD_PRODUCT`, `UPDATE_STOCK`, `UPDATE_PRICE`, `UPDATE_PRODUCT_IMAGE`, `ADD_EXPENSE`, etc.), continuous `MediaRecorder` voice transcription (`/api/gemini/transcribe`), Gemini neural TTS "Listen" button (`/api/gemini/tts`), image/video attachment upload + black-canvas guard, message queueing, quote-reply, and existing notification/POS screens.
+
+---
+
+### 7.4 Step-by-Step Implementation Plan for Google AI Studio
+
+1. **Dependencies & Type Setup**:
+   * Install `@a2ui/react`, `@a2ui/web_core`, and `zod@^3.25.76` (verify zero React 19 peer conflicts with `npm run lint` / `tsc --noEmit` and `npm run build`).
+2. **Build Buzz A2UI Catalog & Surface Wrapper**:
+   * Inspect `@a2ui/react` and `@a2ui/web_core` TypeScript definitions; build `src/components/ai/a2uiCatalog.tsx` (Tailwind v4 light/dark components including `Card`, `Column`, `Row`, `Text`, `Button`, `TextField`, `Modal`/dialog, badges/lists) and a thin wrapper component (e.g., `src/components/ai/BuzzA2uiMessageSurface.tsx`) managing `MessageProcessor` lifecycle, replay of persisted `a2uiMessages`, and `onAction` dispatch.
+3. **Update Parser & Streaming Client**:
+   * Update `src/lib/aiActionParser.ts` so `stripStreamingJsonTail()` and `extractAndStripAiActions()` cleanly isolate ```` ```a2ui ```` / A2UI JSON envelopes without leaking JSON into `<MarkdownContent>` or breaking existing `VALID_AI_ACTION_TYPES`.
+   * Extend `ChatMessage` and `askGeminiAssistantStream()` in `src/lib/geminiApi.ts` with `a2uiMessages` / `a2uiSurfaceId` and live `onA2uiMessage` streaming frame handling.
+4. **Update Backend Prompt & SSE Streams (`cloudflare-worker/buzz-ai.mjs` & `server.ts`)**:
+   * Document our compact A2UI catalog schema inside `buildStoreSystemPrompt()` (only emitting A2UI when rich UI like forms/dialogs/interactive cards helps), raise `maxOutputTokens` (`3072`–`4096`), adapt `isTruncatedWorkerReply()`, and emit validated `data: {"a2ui": ...}` SSE frames alongside `chunk` and `done`.
+   * Update `ANTIGRAVITY_PROMPT.md` with clear Cloudflare Worker redeploy + verification steps for `buzz-ai` when `cloudflare-worker/buzz-ai.mjs` changes!
+5. **Integrate into `AdminAIAssistant.tsx` & Persistence**:
+   * Wire `onA2uiMessage` inside `askGeminiAssistantStream` call (`AdminAIAssistant.tsx`), render `<BuzzA2uiMessageSurface>` inside assistant message bubbles (and modal/dialog portal when a surface declares a dialog/modal), persist `a2uiMessages` across SQLite/KV/`localStorage`, and connect `onAction` to both local UI updates / follow-up turns and secured `handleExecuteAction()` POS mutations.
+6. **Add Unit Tests & Run All Verification Checks**:
+   * Add unit tests in `src/lib/` covering: (a) A2UI JSONL/fence stripping vs legacy `AssistantAction` parsing (`aiActionParser.ts`), (b) SSE `data: {"a2ui": ...}` parsing + history persistence shape, and (c) A2UI `onAction` security validation (blocking role changes and enforcing `10,000` caps).
+   * Verify `npm run lint` (`tsc --noEmit`), `npx tsx --test --test-force-exit src/lib/*.test.ts`, and `npm run build` all pass with zero failures.
+
+---
+
+### 7.5 Acceptance Criteria
+
+* [ ] **Dependencies cleanly installed**: `@a2ui/react`, `@a2ui/web_core`, and `zod` work cleanly with React `19.0.0`, TypeScript `~5.8.2`, Vite `6.2.0`, and Tailwind v4 (`tsc --noEmit` & `vite build` exit `0`).
+* [ ] **Interactive A2UI Components Render**: Buzz AI can dynamically generate and stream A2UI dialogs, forms, buttons, and cards directly inside `AdminAIAssistant` chat bubbles without raw JSON ever appearing in text.
+* [ ] **Streaming Preserved**: Progressive text (`chunk`) and incremental A2UI envelopes (`a2ui`) render smoothly in real time via `/api/gemini/chat-stream` (and `gemini-3.5-flash-lite` single-model Worker policy + TTS/ASR remain intact).
+* [ ] **Theme & Mobile Android WebView Fidelity**: All A2UI catalog components adapt cleanly to both **Light** and **Dark** themes, keep strict horizontal containment (no clipping on mobile widths), and handle the Android soft keyboard cleanly.
+* [ ] **Chat History Persistence**: Closing and reopening Buzz AI (or switching devices via `/api/chat/history` + SQLite) rehydrates previously generated A2UI surfaces accurately.
+* [ ] **Zero Security or POS Regressions**: Existing 11 POS confirmation cards, voice transcription, TTS, image/video analysis, and admin/role/cap security checks (`isRealAdmin`, `10,000` max stock/bill limits) continue passing all existing and newly added tests.
+* [ ] **Deployment Handoff Updated**: Any Cloudflare Worker updates in `cloudflare-worker/buzz-ai.mjs` are clearly listed in `ANTIGRAVITY_PROMPT.md` for Antigravity deployment.
+
 
 
 
