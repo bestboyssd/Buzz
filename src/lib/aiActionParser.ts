@@ -12,6 +12,12 @@
  *     confirmation prompts whenever an unconfirmed action card is attached.
  */
 
+import {
+  extractA2uiFromText,
+  looksLikeA2uiJsonText,
+  type A2uiEnvelope,
+} from "./a2uiProtocol";
+
 export const VALID_AI_ACTION_TYPES = new Set([
   "ADD_EXPENSE",
   "DELETE_EXPENSE",
@@ -308,6 +314,45 @@ function stripBalancedBareJsonActions(text: string): {
 }
 
 /**
+ * Parses and strips bracketed pseudo-action syntax that LLMs occasionally emit,
+ * e.g. `[ADD_PRODUCT: name="Duck", price=10, stock=10]`, converting it into a
+ * normalized action object so raw brackets never leak into chat bubbles.
+ */
+function stripBracketPseudoActions(text: string): {
+  cleaned: string;
+  extracted: Record<string, any> | null;
+} {
+  let extracted: Record<string, any> | null = null;
+  const bracketRegex =
+    /\[\s*(ADD_PRODUCT|CREATE_PRODUCT|NEW_PRODUCT|ADD_ITEM|UPDATE_STOCK|UPDATE_PRICE|DELETE_PRODUCT|ADD_EXPENSE|CREATE_EXPENSE|DELETE_EXPENSE|UPDATE_BILL|DELETE_BILL|UPDATE_PRODUCT_IMAGE|PURGE_STORE_DATA)\s*:\s*([^\]]+)\]/gi;
+
+  const cleaned = text.replace(bracketRegex, (_full, rawType: string, body: string) => {
+    const obj: Record<string, any> = { type: rawType };
+    const pairRegex = /([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^,\]]+))/g;
+    let m: RegExpExecArray | null;
+    while ((m = pairRegex.exec(body)) !== null) {
+      const key = m[1].trim();
+      const rawVal = (m[2] ?? m[3] ?? m[4] ?? "").trim();
+      if (!key) continue;
+      if (/^-?\d+(?:\.\d+)?$/.test(rawVal)) {
+        obj[key] = Number(rawVal);
+      } else if (/^(?:true|false)$/i.test(rawVal)) {
+        obj[key] = rawVal.toLowerCase() === "true";
+      } else {
+        obj[key] = rawVal;
+      }
+    }
+    const normalized = normalizeActionCandidate(obj);
+    if (normalized && !extracted) {
+      extracted = normalized;
+    }
+    return "";
+  });
+
+  return { cleaned, extracted };
+}
+
+/**
  * Extracts any structured AI action from fenced or unfenced JSON and guarantees
  * zero raw JSON code remains in the displayed message text.
  */
@@ -315,6 +360,7 @@ export function extractAndStripAiActions(rawText: string): {
   cleanText: string;
   action: Record<string, any> | null;
   thought: string;
+  a2uiMessages?: A2uiEnvelope[];
 } {
   const raw = String(rawText || "");
   let thought = "";
@@ -328,8 +374,17 @@ export function extractAndStripAiActions(rawText: string): {
     .replace(/<thought>[\s\S]*?<\/thought>/gi, "")
     .replace(/<thought>[\s\S]*$/gi, "");
 
+  // 0. Extract and strip any A2UI blocks BEFORE legacy POS action parsing so A2UI JSON never
+  // collides with legacy AssistantAction extraction or leaks into rendered markdown.
+  const a2uiExtracted = extractA2uiFromText(cleaned);
+  const a2uiMessages = a2uiExtracted.a2uiMessages;
+  cleaned = a2uiExtracted.cleanText;
+
   // 1. Strip fenced ```action / ```json / ``` blocks that contain action or product JSON
   cleaned = cleaned.replace(/```(?:[a-zA-Z0-9_-]+)?\s*([\s\S]*?)\s*```/gi, (fullMatch, inner) => {
+    if (looksLikeA2uiJsonText(inner)) {
+      return "";
+    }
     const parsed = parseLooseJsonObject(inner);
     if (isLikelyStoreJsonObject(parsed)) {
       const normalized = normalizeActionCandidate(parsed);
@@ -341,13 +396,15 @@ export function extractAndStripAiActions(rawText: string): {
     return fullMatch;
   });
 
-  // 2. Strip any unclosed trailing ```action or ```json fence (e.g., truncated stream)
-  cleaned = cleaned.replace(/```(?:action|json)\s*[\s\S]*$/gi, (fullMatch) => {
-    const inner = fullMatch.replace(/^```(?:action|json)\s*/i, "");
-    const parsed = parseLooseJsonObject(inner);
-    const normalized = normalizeActionCandidate(parsed);
-    if (normalized && !action) {
-      action = normalized;
+  // 2. Strip any unclosed trailing ```action, ```a2ui, or ```json fence (e.g., truncated stream)
+  cleaned = cleaned.replace(/```(?:a2ui|a2ui-jsonl|action|json)\s*[\s\S]*$/gi, (fullMatch) => {
+    const inner = fullMatch.replace(/^```(?:a2ui|a2ui-jsonl|action|json)\s*/i, "");
+    if (!looksLikeA2uiJsonText(inner)) {
+      const parsed = parseLooseJsonObject(inner);
+      const normalized = normalizeActionCandidate(parsed);
+      if (normalized && !action) {
+        action = normalized;
+      }
     }
     return "";
   });
@@ -359,24 +416,43 @@ export function extractAndStripAiActions(rawText: string): {
     action = bareRes.extracted;
   }
 
+  // 3.5 Strip bracketed pseudo-action tags like [ADD_PRODUCT: name="Duck", price=10, stock=10]
+  const bracketRes = stripBracketPseudoActions(cleaned);
+  cleaned = bracketRes.cleaned;
+  if (!action && bracketRes.extracted) {
+    action = bracketRes.extracted;
+  }
+
   // 4. Clean dangling intro lines like "Here is the JSON:" or trailing empty bullets
   cleaned = cleaned
     .replace(/(?:^|\n)\s*(?:here\s+is\s+the\s+(?:json|action(?:\s+block)?)|json\s+code|action\s+json)\s*:?\s*$/gi, "")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 
-  return { cleanText: cleaned, action, thought };
+  return {
+    cleanText: cleaned,
+    action,
+    thought,
+    ...(a2uiMessages.length > 0 ? { a2uiMessages } : {}),
+  };
 }
 
 /**
- * Strips partial/in-progress JSON or action blocks during live SSE streaming
+ * Strips partial/in-progress JSON, A2UI, or action blocks during live SSE streaming
  * so users never see raw JSON flash on screen while tokens arrive.
  */
 export function stripStreamingJsonTail(accumulatedRaw: string): string {
   const { cleanText } = extractAndStripAiActions(accumulatedRaw);
   return cleanText
-    .replace(/```(?:action|json)?\s*[\s\S]*$/gi, "")
-    .replace(/\{\s*"(?:type|actionType|name|productName|products|title)"[\s\S]*$/gi, "")
+    .replace(/```(?:a2ui|a2ui-jsonl|action|json)?\s*[\s\S]*$/gi, "")
+    .replace(
+      /\{\s*"(?:createSurface|updateComponents|updateDataModel|deleteSurface|type|actionType|name|productName|products|title)"[\s\S]*$/gi,
+      ""
+    )
+    .replace(
+      /\[\s*(?:ADD_PRODUCT|CREATE_PRODUCT|NEW_PRODUCT|ADD_ITEM|UPDATE_STOCK|UPDATE_PRICE|DELETE_PRODUCT|ADD_EXPENSE|CREATE_EXPENSE|DELETE_EXPENSE|UPDATE_BILL|DELETE_BILL|UPDATE_PRODUCT_IMAGE|PURGE_STORE_DATA)\s*:[\s\S]*$/gi,
+      ""
+    )
     .trim();
 }
 

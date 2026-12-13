@@ -4,6 +4,15 @@ import { motion, AnimatePresence } from "motion/react";
 import { computeLiveThinkingSeconds, computeFinalThoughtSeconds } from "../lib/thinkingTimer";
 import { extractAndStripAiActions, rewriteFalseSuccessActionReply } from "../lib/aiActionParser";
 import {
+  classifyAndValidateA2uiAction,
+  compactA2uiMessagesForPersistence,
+  getPrimaryA2uiSurfaceId,
+  normalizeA2uiEnvelopes,
+  synthesizeA2uiQuickPickFromReply,
+  type A2uiActionEventPayload,
+} from "../lib/a2uiProtocol";
+import { BuzzA2uiMessageSurface } from "./ai/BuzzA2uiMessageSurface";
+import {
   Send,
   X,
   Trash2,
@@ -189,13 +198,21 @@ function mergeChatMessageLists(
       if (!existing) {
         byId.set(msg.id, msg);
       } else {
-        // Keep whichever copy has rich local attachments or newer action execution state
+        // Keep whichever copy has rich local attachments, A2UI surfaces, or newer action execution state
         const existingHasAtts = Array.isArray(existing.attachments) && existing.attachments.length > 0;
         const incomingHasAtts = Array.isArray(msg.attachments) && msg.attachments.length > 0;
+        const existingHasA2ui = Array.isArray(existing.a2uiMessages) && existing.a2uiMessages.length > 0;
+        const incomingHasA2ui = Array.isArray(msg.a2uiMessages) && msg.a2uiMessages.length > 0;
         byId.set(msg.id, {
           ...existing,
           ...msg,
           attachments: incomingHasAtts ? msg.attachments : existingHasAtts ? existing.attachments : undefined,
+          a2uiMessages: incomingHasA2ui
+            ? msg.a2uiMessages
+            : existingHasA2ui
+              ? existing.a2uiMessages
+              : undefined,
+          a2uiSurfaceId: msg.a2uiSurfaceId || existing.a2uiSurfaceId,
           ...((existing as any).actionExecuted || (msg as any).actionExecuted
             ? { actionExecuted: true, actionStatus: (msg as any).actionStatus || (existing as any).actionStatus || "executed" }
             : {}),
@@ -244,6 +261,9 @@ export function AdminAIAssistant({
   }, [user?.uid]);
 
   const [clearToastMessage, setClearToastMessage] = useState("");
+  const [a2uiStatusByMessage, setA2uiStatusByMessage] = useState<
+    Record<string, { tone: "success" | "error" | "info"; text: string }>
+  >({});
 
   const sanitizeCachedMessages = (rawList: any[]): ChatMessage[] => {
     const filtered: ChatMessage[] = [];
@@ -296,13 +316,20 @@ export function AdminAIAssistant({
             .filter((a: any) => a.previewUrl && !a.previewUrl.startsWith("blob:"))
         : undefined;
 
-      if (!text && (!validAtts || validAtts.length === 0)) {
+      const compactA2ui = compactA2uiMessagesForPersistence(m?.a2uiMessages);
+      if (!text && (!validAtts || validAtts.length === 0) && (!compactA2ui || compactA2ui.length === 0)) {
         continue;
       }
 
       filtered.push({
         ...m,
         ...(validAtts && validAtts.length > 0 ? { attachments: validAtts } : { attachments: undefined }),
+        ...(compactA2ui && compactA2ui.length > 0
+          ? {
+              a2uiMessages: compactA2ui,
+              a2uiSurfaceId: m?.a2uiSurfaceId || getPrimaryA2uiSurfaceId(compactA2ui),
+            }
+          : { a2uiMessages: undefined, a2uiSurfaceId: undefined }),
         action:
           m.action && !isAiRefusalReply(text)
             ? validateClientAction(m.action, "", text)
@@ -464,14 +491,14 @@ export function AdminAIAssistant({
         // Merge local & remote messages by ID so messages sent on either PC or Phone are combined seamlessly
         const combined = mergeChatMessageLists([prev, mergedRemote], maxClearedAt);
         const combinedSig = JSON.stringify(
-          combined.map((m) => `${m.id}:${m.role}:${(m.content || "").length}`)
+          combined.map((m) => `${m.id}:${m.role}:${(m.content || "").length}:${m.a2uiMessages?.length || 0}`)
         );
         const prevSig = JSON.stringify(
-          prev.map((m) => `${m.id}:${m.role}:${(m.content || "").length}`)
+          prev.map((m) => `${m.id}:${m.role}:${(m.content || "").length}:${m.a2uiMessages?.length || 0}`)
         );
         const primaryRemoteList = remoteListsByDoc.get(cloudChatDocId) || [];
         const primaryRemoteSig = JSON.stringify(
-          primaryRemoteList.map((m) => `${m.id}:${m.role}:${(m.content || "").length}`)
+          primaryRemoteList.map((m) => `${m.id}:${m.role}:${(m.content || "").length}:${m.a2uiMessages?.length || 0}`)
         );
         // Only mark lastRemoteSignatureRef as synced if the primary email doc already has the full combined list;
         // otherwise let the persist effect write the merged history back to the unified email doc!
@@ -669,7 +696,7 @@ export function AdminAIAssistant({
         // Sync to Firestore & Cloudflare Edge once initial cloud snapshot has hydrated
         if (cloudChatDocId && cloudHydratedAccountKeyRef.current === currentAccountKey) {
           const currentSig = JSON.stringify(
-            nonStreaming.map((m) => `${m.id}:${m.role}:${(m.content || "").length}`)
+            nonStreaming.map((m) => `${m.id}:${m.role}:${(m.content || "").length}:${m.a2uiMessages?.length || 0}`)
           );
           if (currentSig !== lastRemoteSignatureRef.current) {
             lastRemoteSignatureRef.current = currentSig;
@@ -687,6 +714,13 @@ export function AdminAIAssistant({
               if (m.action) cleanMsg.action = m.action;
               if (rawMsg.actionStatus) cleanMsg.actionStatus = rawMsg.actionStatus;
               if (rawMsg.actionExecuted) cleanMsg.actionExecuted = rawMsg.actionExecuted;
+              if (m.actionApplied) cleanMsg.actionApplied = true;
+              const compactA2ui = compactA2uiMessagesForPersistence(m.a2uiMessages);
+              if (compactA2ui && compactA2ui.length > 0) {
+                cleanMsg.a2uiMessages = compactA2ui;
+                cleanMsg.a2uiSurfaceId =
+                  m.a2uiSurfaceId || getPrimaryA2uiSurfaceId(compactA2ui);
+              }
               if (rawMsg.quotedText) cleanMsg.quotedText = rawMsg.quotedText;
               if (rawMsg.replyTo) {
                 cleanMsg.replyTo = {
@@ -2918,29 +2952,97 @@ export function AdminAIAssistant({
             finalPayload.thought ||
             generateDynamicThought(promptText, effectiveReply, storeContext);
 
+          const rawFinalA2ui = [
+            ...(Array.isArray(finalPayload.a2uiMessages) ? finalPayload.a2uiMessages : []),
+            ...(Array.isArray(parsedFinalBubble.a2uiMessages)
+              ? parsedFinalBubble.a2uiMessages
+              : []),
+          ];
+          const synthesizedA2ui =
+            !effectiveAction &&
+            rawFinalA2ui.length === 0 &&
+            !isAiRefusalReply(effectiveReply)
+              ? synthesizeA2uiQuickPickFromReply(
+                  effectiveReply,
+                  promptText,
+                  storeContext,
+                  `buzz_${assistantMsgId}`
+                )
+              : undefined;
+          const finalA2ui = !effectiveAction
+            ? compactA2uiMessagesForPersistence(
+                rawFinalA2ui.length > 0 ? rawFinalA2ui : synthesizedA2ui
+              )
+            : undefined;
+
           setMessages((prev) =>
-            prev.map((msg) =>
-              msg.id === assistantMsgId
-                ? {
-                    ...msg,
-                    content:
-                      effectiveReply ||
-                      msg.content?.trim() ||
-                      (effectiveAction ? "Prepared your requested store update:" : ""),
-                    action: effectiveAction,
-                    isStreaming: false,
-                    thought: authenticThought,
-                    thoughtDuration: Math.max(msg.thoughtDuration || 1, elapsedSec),
-                  }
-                : msg
-            )
+            prev.map((msg) => {
+              if (msg.id !== assistantMsgId) return msg;
+              const mergedA2ui = !effectiveAction
+                ? finalA2ui && finalA2ui.length > 0
+                  ? finalA2ui
+                  : compactA2uiMessagesForPersistence(msg.a2uiMessages)
+                : undefined;
+              return {
+                ...msg,
+                content:
+                  effectiveReply ||
+                  msg.content?.trim() ||
+                  (effectiveAction
+                    ? "Prepared your requested store update:"
+                    : mergedA2ui && mergedA2ui.length > 0
+                      ? ""
+                      : ""),
+                action: effectiveAction,
+                a2uiMessages: mergedA2ui && mergedA2ui.length > 0 ? mergedA2ui : undefined,
+                a2uiSurfaceId:
+                  mergedA2ui && mergedA2ui.length > 0
+                    ? getPrimaryA2uiSurfaceId(mergedA2ui)
+                    : undefined,
+                isStreaming: false,
+                thought: authenticThought,
+                thoughtDuration: Math.max(msg.thoughtDuration || 1, elapsedSec),
+              };
+            })
           );
           setLoading(false);
           triggerHaptic("light");
           scrollToBottom(false);
         },
         abortController.signal,
-        attachmentsToSend
+        attachmentsToSend,
+        (incomingEnvelopes) => {
+          if (watchdogSettled || abortController.signal.aborted) return;
+          const normalizedBatch = normalizeA2uiEnvelopes(
+            incomingEnvelopes,
+            `buzz_${assistantMsgId}`
+          );
+          if (normalizedBatch.length === 0) return;
+          window.clearTimeout(watchdogTimer);
+          watchdogTimer = window.setTimeout(handleWatchdogExpire, watchdogMs);
+          activeWatchdogRef.current = watchdogTimer;
+          if (!firstTokenTime) {
+            firstTokenTime = Date.now();
+            window.clearInterval(stopwatchTimer);
+          }
+          setMessages((prev) =>
+            prev.map((msg) => {
+              if (msg.id !== assistantMsgId) return msg;
+              const nextEnvelopes = [
+                ...(Array.isArray(msg.a2uiMessages) ? msg.a2uiMessages : []),
+                ...normalizedBatch,
+              ];
+              return {
+                ...msg,
+                a2uiMessages: nextEnvelopes,
+                a2uiSurfaceId:
+                  msg.a2uiSurfaceId || getPrimaryA2uiSurfaceId(nextEnvelopes),
+                isStreaming: true,
+              };
+            })
+          );
+          scrollToBottom(false);
+        }
       );
 
       // Safeguard: if askGeminiAssistantStream resolved without triggering onComplete, finalize any streamed content
@@ -2955,7 +3057,10 @@ export function AdminAIAssistant({
         let hadFinalContent = false;
         setMessages((prev) => {
           const target = prev.find((msg) => msg.id === assistantMsgId);
-          if (target?.content?.trim()) {
+          if (
+            target?.content?.trim() ||
+            (Array.isArray(target?.a2uiMessages) && target.a2uiMessages.length > 0)
+          ) {
             hadFinalContent = true;
             return prev.map((msg) =>
               msg.id === assistantMsgId
@@ -3756,6 +3861,68 @@ export function AdminAIAssistant({
     }
   };
 
+  // Route interactive A2UI component actions through Buzz POS security, caps, and validation guards
+  const handleA2uiAction = async (
+    messageId: string,
+    actionPayload: A2uiActionEventPayload
+  ) => {
+    const targetMsg = messages.find((m) => m.id === messageId);
+    const liveContext = {
+      products,
+      recentBills: bills,
+      otherCosts,
+      totalRevenueToday: 0,
+      billsCountToday: bills.length,
+    };
+
+    const route = classifyAndValidateA2uiAction(actionPayload, {
+      isRealAdmin: Boolean(isRealAdmin),
+      storeContext: liveContext,
+      alreadyApplied: Boolean(targetMsg?.actionApplied),
+      validateAction: (cand, p, r) =>
+        validateClientAction(cand, p, r, liveContext as any) as any,
+    });
+
+    if (route.kind === "local_ui") {
+      triggerHaptic("light");
+      return;
+    }
+
+    if (route.kind === "blocked") {
+      triggerHaptic("error");
+      setA2uiStatusByMessage((prev) => ({
+        ...prev,
+        [messageId]: { tone: "error", text: route.reason },
+      }));
+      return;
+    }
+
+    if (route.kind === "pos_mutation") {
+      setA2uiStatusByMessage((prev) => {
+        const next = { ...prev };
+        delete next[messageId];
+        return next;
+      });
+      await handleExecuteAction(messageId, route.action as unknown as AssistantAction);
+      setA2uiStatusByMessage((prev) => ({
+        ...prev,
+        [messageId]: { tone: "success", text: route.summary },
+      }));
+      return;
+    }
+
+    // Structured agent follow-up turn with interactive form / choice context
+    triggerHaptic("light");
+    setA2uiStatusByMessage((prev) => ({
+      ...prev,
+      [messageId]: {
+        tone: "info",
+        text: `Confirmed · ${route.displayLabel}`,
+      },
+    }));
+    handleSendMessage(route.prompt);
+  };
+
   const handleClearHistory = () => {
     triggerHaptic("medium");
     stopAllSpeechPlayback();
@@ -4398,6 +4565,40 @@ export function AdminAIAssistant({
                         isStreaming={Boolean(msg.isStreaming)}
                       />
                     </div>
+
+                    {/* Google A2UI Generative Interactive UI Surface — strictly ONE active card at a time */}
+                    {Array.isArray(msg.a2uiMessages) &&
+                      msg.a2uiMessages.length > 0 &&
+                      !msg.action &&
+                      !isAiRefusalReply(msg.content) && (() => {
+                        const isLatestMessage = messages[messages.length - 1]?.id === msg.id;
+                        const status = a2uiStatusByMessage[msg.id] || null;
+                        const isAlreadyConfirmed =
+                          Boolean(msg.actionApplied) ||
+                          status?.tone === "info" ||
+                          status?.tone === "success";
+
+                        if (!isLatestMessage || isAlreadyConfirmed) {
+                          return status && status.tone !== "error" ? (
+                            <div className="mt-2.5 flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+                              <CheckCircle2 size={13} className="text-emerald-500 shrink-0" />
+                              <span>{status.text}</span>
+                            </div>
+                          ) : null;
+                        }
+
+                        return (
+                          <BuzzA2uiMessageSurface
+                            messageId={msg.id}
+                            a2uiMessages={msg.a2uiMessages}
+                            isStreaming={Boolean(msg.isStreaming)}
+                            isExecuting={executingActionId === msg.id}
+                            actionApplied={Boolean(msg.actionApplied)}
+                            statusNotice={status}
+                            onAction={(payload) => handleA2uiAction(msg.id, payload)}
+                          />
+                        );
+                      })()}
 
                     {/* Interactive Action Confirmation Card (animates and fills in once words complete) */}
                     {!msg.isStreaming && isRealAdmin && msg.action && !isAiRefusalReply(msg.content) && (

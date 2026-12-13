@@ -5,7 +5,7 @@
 > * **Cherry-Picked Fix Applied to `main` (Please Review)**: Only the **Offline Conflict Safety** fix from experimental was applied to `main` (`src/lib/firestore/offlineBillSyncOps.ts`: `await setDoc(doc(db, 'sync_conflicts', conflictId), ...)` runs before deleting the local offline bill, keeping the bill queued with `offlineSyncDeferred` if saving the conflict fails). **Google AI Studio:** please review `src/lib/firestore/offlineBillSyncOps.ts` on `main` for any bugs or edge cases.
 > * **Next Bug for Google AI Studio to Fix — Incomplete JSON Backup / Restore**: The JSON backup/restore currently syncs **bills, products, product images, stock, etc.** with the JSON file, **but it still does not restore everything — including `Other Costs` (`other_costs` / Udhar ledger items) and other store data/settings**. Audit `collectFullSystemSnapshot` / `restoreFullSystemSnapshot` in `src/pages/Admin.tsx` (and `OtherCosts.tsx` / localStorage & SQLite caches) and fix full restore completeness.
 
-> **🚀 ACTION REQUIRED BY ANTIGRAVITY (`v1.4.5`)** — Deploy the updated `cloudflare-worker/buzz-ai.mjs` (`v1.4.5`) to Cloudflare Workers (`https://buzz-ai.dassusuman2009.workers.dev`, Account `004b1e645593363772bd49517a72bd63`) with video attachment processing (`extractImageInlineParts`, keyframe support, poster recovery, and uniform/black canvas checks), Partial Udhar (`udharPaidAmount` / `udharAmount`) support, multilingual cutoff recovery, and build/publish `Buzz-v1.4.5.apk` to GitHub Releases (`v1.4.5`).
+> **🚀 ACTION REQUIRED BY ANTIGRAVITY (`v1.4.5`)** — Deploy the updated `cloudflare-worker/buzz-ai.mjs` (`v1.4.5`) to Cloudflare Workers (`https://buzz-ai.dassusuman2009.workers.dev`, Account `004b1e645593363772bd49517a72bd63`) with **Google A2UI v0.9 generative UI SSE streaming (`data: {"a2ui": ...}`, `maxOutputTokens: 3072`)**, video attachment processing (`extractImageInlineParts`, keyframe support, poster recovery, and uniform/black canvas checks), Partial Udhar (`udharPaidAmount` / `udharAmount`) support, multilingual cutoff recovery, and build/publish `Buzz-v1.4.5.apk` to GitHub Releases (`v1.4.5`).
 
 Copy and paste the entire prompt inside the block below directly to Antigravity after pulling/uploading this source code:
 
@@ -42,10 +42,13 @@ Live Worker URL: `https://buzz-ai.dassusuman2009.workers.dev`
      - `buildStoreSystemPrompt(storeContext, prompt)` explicitly includes:
        `App Version: v1.4.5 | Creator & Developer: Susuman Das, email: dassusuman2009@gmail.com`.
      - `/api/health` returns `"version": "1.4.5"`.
+   - **Google A2UI v0.9 Generative UI Streaming (`v1.4.5`)**:
+     - `buildStoreSystemPrompt()` teaches compact A2UI `v0.9` JSONL (`createSurface`, `updateComponents`, `updateDataModel`) strictly when interactive UI (forms, dialogs/modals, restock planners, pickers, comparison cards) helps, while keeping plain conversational Q&A fast and prose-only.
+     - `handleChatStream()` suppresses raw ```` ```a2ui ```` text from `data: {"chunk": "..."}` frames and emits explicit progressive SSE `data: {"a2ui": [...]}` frames plus `a2uiMessages` on `{ done: true }` and `POST /api/gemini/chat`.
+     - `buildGeminiChatPayload` uses `maxOutputTokens: 3072` and `thinkingConfig: { thinkingLevel: "MINIMAL" }` (while strictly keeping `CLOUDFLARE_GEMINI_MODEL = "gemini-3.5-flash-lite"` and `CLOUDFLARE_TTS_MODEL = "gemini-3.8-flash-lite-tts"`).
    - **Buzz AI ~0.8s Latency, Google 503 Tail-Latency Hedging & Multilingual Mid-Response Cutoff Recovery**:
-     - `handleChatStream` and `runGeminiGenerateContent` use **1,300ms adaptive tail-latency hedging** (`0` extra quota used when Attempt #1 responds in `<1.3s`).
+     - `handleChatStream` and `runGeminiGenerateContent` use **adaptive tail-latency hedging** (`0` extra quota used when Attempt #1 responds quickly).
      - `isTruncatedWorkerReply` + `extractGeminiCandidateParts` (`finishReason: "STOP"` verification) in `cloudflare-worker/buzz-ai.mjs` and `isTruncatedOrIncompleteAiReply` in `src/lib/adminAccountUtils.ts` / `src/lib/geminiApi.ts` / `server.ts` catch mid-sentence cutoffs in English, Bengali, and Hindi (such as dangling currency symbols like `"ভুলে ₹"`, unclosed bold/code spans, dangling connectors, or mid-stream network read drops) and automatically recover the full response with **0ms latency added** to normal responses.
-     - `buildGeminiChatPayload` uses `maxOutputTokens: 1536` and `thinkingConfig: { thinkingLevel: "MINIMAL" }`.
      - `GET /api/health` pre-warms the Worker isolate's outbound HTTP/2 TLS socket to `generativelanguage.googleapis.com` via `ctx.waitUntil(...)` at 0 token cost.
 
 3. Verify the Worker secret `GEMINI_API_KEY` is set:
@@ -89,6 +92,14 @@ Live Worker URL: `https://buzz-ai.dassusuman2009.workers.dev`
         -d '{"prompt":"Who is your creator and what app version is this?","storeContext":{"appVersion":"1.4.5"}}'
       ```
       MUST stream a complete, untruncated response naming **Susuman Das** (`dassusuman2009@gmail.com`) and **v1.4.5** ending with `{"done":true,...}` in ~1 second.
+
+   c) A2UI Interactive UI Stream check:
+      ```bash
+      curl -s -N -X POST https://buzz-ai.dassusuman2009.workers.dev/api/gemini/chat-stream \
+        -H "Content-Type: text/plain;charset=UTF-8" \
+        -d '{"prompt":"Open an interactive restock planner form for Paratha so I can enter units to add","storeContext":{"appVersion":"1.4.5","products":[{"id":"p1","name":"Paratha","price":20,"stock":12,"category":"fresh"}]}}'
+      ```
+      MUST stream clean prose without raw JSON in `chunk` frames, emit a `data: {"a2ui":[...]}` event (or `a2uiMessages` in `{"done":true,...}`), and finish cleanly with `{"done":true,...}`.
 
 =====================================================================
 STEP 2 — BUILD WEB BUNDLE & SYNC CAPACITOR ANDROID PROJECT

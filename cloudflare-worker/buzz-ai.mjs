@@ -2690,12 +2690,38 @@ function buildStoreSystemPrompt(ctx = {}, rawPrompt = "") {
     sections.push(`STAFF (name|email|role):\n${staffLines}`);
   }
 
+  const needsA2ui =
+    needsAction ||
+    needsCatalog ||
+    needsBills ||
+    needsExpenses ||
+    /\b(form|dialog|modal|popup|widget|ui|card|calculator|planner|checklist|wizard|interactive|compare|comparison|picker|selector|tabs|summary\s+card|restock\s+plan|dashboard|button|slider)\b/i.test(
+      pLower
+    );
+
+  const a2uiInstructions = needsA2ui
+    ? `\nINTERACTIVE A2UI (STRICT 1-CARD, MAX-3-OPTION QUICK PICKERS):
+- For normal chat/Q&A, reply with fast plain prose only (NO \`\`\`a2ui\`\`\` block).
+- When the user gives ALL details for a store mutation (e.g. "add fresh Momo ₹60 stock 20" or "add 50 stock to Paratha"), emit ONLY the classic native \`\`\`action ... \`\`\` JSON block (never an A2UI card at the same time, and NEVER square-bracket syntax like [ADD_PRODUCT: ...]).
+- Emit AT MOST ONE \`\`\`a2ui\`\`\` card per reply ONLY when a key detail is missing or ambiguous:
+  1. Missing category when adding a product: 3 radio options MAX: Fresh, Frozen, Cold Drinks + Confirm (action name "choose_category" with {"sendAsMessage":true,"productName":"...","price":...,"stock":...,"category":{"path":"/choice"}}).
+  2. Missing stock/quantity when restocking or adding a product: 3 radio options MAX where the 3rd option MUST be Custom: [{"label":"+25 units","value":"25"},{"label":"+50 units","value":"50"},{"label":"Custom","value":"custom"}] + Confirm (action name "choose_stock" with {"sendAsMessage":true,"intent":"restock"|"initial_stock","productName":"...","quantity":{"path":"/qty"}}).
+  3. Missing expense category (Expense / Borrow / Due) or ambiguous product match (max 3 matching products): 1 clean radio picker (MAX 3 options) + 1 full-width Confirm button with "sendAsMessage":true.
+- Clicking Confirm automatically sends a natural message back to Buzz AI (e.g. "Add 50 stock to Paratha"), so Buzz AI can follow up with the classic confirmation card.
+- STRICT MINIMALISM: ONLY ONE card at a time, MAX 3 options, 1 single ChoicePicker + 1 full-width Confirm button. NEVER add sliders, date pickers, tabs, checkboxes, or extra fields.
+- Exact A2UI v0.9 JSONL format (append ONE fenced \`\`\`a2ui ... \`\`\` block at the very end):
+  {"version":"v0.9","createSurface":{"surfaceId":"buzz_pick","catalogId":"https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json"}}
+  {"version":"v0.9","updateComponents":{"surfaceId":"buzz_pick","components":[{"id":"root","component":"Card","kicker":"CATEGORY","title":"Choose category","subtitle":"Which section should Momo (₹60) go in?","child":"col"},{"id":"col","component":"Column","children":["picker","confirm"]},{"id":"picker","component":"ChoicePicker","variant":"mutuallyExclusive","options":[{"label":"Fresh","value":"fresh"},{"label":"Frozen","value":"frozen"},{"label":"Cold Drinks","value":"cold drinks"}],"value":{"path":"/choice"}},{"id":"c_txt","component":"Text","text":"Confirm"},{"id":"confirm","component":"Button","child":"c_txt","variant":"primary","fullWidth":true,"action":{"event":{"name":"choose_category","context":{"sendAsMessage":true,"productName":"Momo","price":60,"category":{"path":"/choice"}}}}}]}}
+  {"version":"v0.9","updateDataModel":{"surfaceId":"buzz_pick","value":{"choice":["fresh"]}}}
+- Top-level id MUST be "root". Never emit A2UI controls for changing user roles/admin status.`
+    : "";
+
   if (needsAction) {
     sections.push(
       `RULES:
 1. Reply directly and concisely in the exact language of the user's latest message (English, Bengali, or Hindi). Use ₹ for currency.
 2. Only recommend products from CATALOG. Never promote/demote user roles via chat.
-3. Emit a single \`\`\`action ... \`\`\` JSON block at the very end ONLY when the user explicitly requests a store change AND all required fields are known (never say "I have added/updated" before they tap Confirm):
+3. Emit a single \`\`\`action ... \`\`\` JSON block at the very end ONLY when the user explicitly requests a store change AND all required fields are known (never say "I have added/updated" before they tap Confirm, and NEVER use square-bracket tags like [ADD_PRODUCT: ...]):
    - ADD_PRODUCT: {"type":"ADD_PRODUCT","name":"...","price":50,"stock":10,"category":"fresh"|"frozen"|"cold drinks"}
    - UPDATE_STOCK: {"type":"UPDATE_STOCK","productId":"...","productName":"...","currentStock":10,"newStock":20,"quantityChange":10} (max 10000)
    - UPDATE_PRICE: {"type":"UPDATE_PRICE","productId":"...","productName":"...","currentPrice":50,"newPrice":60}
@@ -2705,11 +2731,11 @@ function buildStoreSystemPrompt(ctx = {}, rawPrompt = "") {
    - UPDATE_BILL: {"type":"UPDATE_BILL","billId":"...","oldTotal":100,"newTotal":120}
    - DELETE_BILL: {"type":"DELETE_BILL","billId":"...","total":100,"itemsCount":2,"itemSummary":"..."}
    - UPDATE_PRODUCT_IMAGE: {"type":"UPDATE_PRODUCT_IMAGE","productId":"...","productName":"...","attachmentIndex":0}
-   - PURGE_STORE_DATA: {"type":"PURGE_STORE_DATA","target":"products"|"bills"|"both","productsCount":${products.length},"billsCount":${recentBills.length}}`
+   - PURGE_STORE_DATA: {"type":"PURGE_STORE_DATA","target":"products"|"bills"|"both","productsCount":${products.length},"billsCount":${recentBills.length}}${a2uiInstructions}`
     );
   } else {
     sections.push(
-      `RULES: Reply directly, warmly, and concisely in the exact language of the user's latest message (English, Bengali, or Hindi). Use ₹ for currency. Do not emit any action block unless the user asks to modify store data.`
+      `RULES: Reply directly, warmly, and concisely in the exact language of the user's latest message (English, Bengali, or Hindi). Use ₹ for currency. Do not emit any action block unless the user asks to modify store data.${a2uiInstructions}`
     );
   }
 
@@ -2967,7 +2993,7 @@ export function buildGeminiChatPayload(prompt, history, storeContext, attachment
     },
     contents,
     generationConfig: {
-      maxOutputTokens: 1536,
+      maxOutputTokens: 3072,
       thinkingConfig: {
         thinkingLevel: "MINIMAL",
       },
@@ -3188,6 +3214,110 @@ function rewriteFalseSuccessWorker(reply, action) {
   return clean;
 }
 
+function isA2uiEnvelopeWorker(obj) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return false;
+  return Boolean(
+    (obj.createSurface && typeof obj.createSurface === "object") ||
+      (obj.updateComponents && typeof obj.updateComponents === "object") ||
+      (obj.updateDataModel && typeof obj.updateDataModel === "object") ||
+      (obj.deleteSurface && typeof obj.deleteSurface === "object") ||
+      (obj.surfaceUpdate && typeof obj.surfaceUpdate === "object") ||
+      (obj.beginRendering && typeof obj.beginRendering === "object") ||
+      (obj.dataModelUpdate && typeof obj.dataModelUpdate === "object")
+  );
+}
+
+function parseA2uiBlockBodyWorker(body) {
+  const trimmed = String(body || "").trim();
+  if (!trimmed) return [];
+  const tryParse = (s) => {
+    try {
+      return JSON.parse(s);
+    } catch {
+      try {
+        return JSON.parse(s.replace(/,\s*([}\]])/g, "$1"));
+      } catch {
+        return null;
+      }
+    }
+  };
+  const direct = tryParse(trimmed);
+  if (Array.isArray(direct)) return direct.filter(isA2uiEnvelopeWorker);
+  if (isA2uiEnvelopeWorker(direct)) return [direct];
+
+  const out = [];
+  for (const line of trimmed.split(/\r?\n/)) {
+    const clean = line.trim();
+    if (!clean.startsWith("{")) continue;
+    const parsed = tryParse(clean);
+    if (isA2uiEnvelopeWorker(parsed)) out.push(parsed);
+  }
+  if (out.length > 0) return out;
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let start = -1;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\" && inString) {
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inString = !inString;
+      continue;
+    }
+    if (inString) continue;
+    if (ch === "{") {
+      if (depth === 0) start = i;
+      depth++;
+    } else if (ch === "}") {
+      depth--;
+      if (depth === 0 && start >= 0) {
+        const parsed = tryParse(trimmed.slice(start, i + 1));
+        if (isA2uiEnvelopeWorker(parsed)) out.push(parsed);
+        start = -1;
+      }
+    }
+  }
+  return out;
+}
+
+function extractA2uiFromTextWorker(rawText) {
+  let cleaned = String(rawText || "");
+  const a2uiMessages = [];
+
+  cleaned = cleaned.replace(/```([a-zA-Z0-9_-]*)\s*([\s\S]*?)```/gi, (fullMatch, lang, inner) => {
+    const lowerLang = String(lang || "").trim().toLowerCase();
+    const isA2uiTag = lowerLang === "a2ui" || lowerLang === "a2ui-jsonl";
+    const looksA2ui =
+      /"(?:createSurface|updateComponents|updateDataModel|deleteSurface|surfaceUpdate|beginRendering|dataModelUpdate)"\s*:/i.test(
+        inner
+      );
+    if (!isA2uiTag && !looksA2ui) return fullMatch;
+    const parsed = parseA2uiBlockBodyWorker(inner);
+    if (parsed.length > 0) {
+      a2uiMessages.push(...parsed);
+      return "";
+    }
+    return isA2uiTag ? "" : fullMatch;
+  });
+
+  cleaned = cleaned.replace(/```(?:a2ui|a2ui-jsonl)\b[\s\S]*$/gi, (fullMatch) => {
+    const inner = fullMatch.replace(/^```(?:a2ui|a2ui-jsonl)\s*/i, "");
+    const parsed = parseA2uiBlockBodyWorker(inner);
+    if (parsed.length > 0) a2uiMessages.push(...parsed);
+    return "";
+  });
+
+  return { cleaned, a2uiMessages };
+}
+
 function parseAssistantOutput(rawText) {
   const raw = String(rawText || "");
   let thought = "";
@@ -3201,6 +3331,10 @@ function parseAssistantOutput(rawText) {
     .replace(/<thought>[\s\S]*?<\/thought>/gi, "")
     .replace(/<thought>[\s\S]*$/gi, "");
 
+  const a2uiExtracted = extractA2uiFromTextWorker(cleaned);
+  const a2uiMessages = a2uiExtracted.a2uiMessages;
+  cleaned = a2uiExtracted.cleaned;
+
   cleaned = cleaned.replace(/```(?:[a-zA-Z0-9_-]+)?\s*([\s\S]*?)\s*```/gi, (fullMatch, inner) => {
     const parsed = parseLooseJsonWorker(inner);
     if (isLikelyStoreJsonWorker(parsed)) {
@@ -3211,8 +3345,8 @@ function parseAssistantOutput(rawText) {
     return fullMatch;
   });
 
-  cleaned = cleaned.replace(/```(?:action|json)\s*[\s\S]*$/gi, (fullMatch) => {
-    const inner = fullMatch.replace(/^```(?:action|json)\s*/i, "");
+  cleaned = cleaned.replace(/```(?:a2ui|a2ui-jsonl|action|json)\s*[\s\S]*$/gi, (fullMatch) => {
+    const inner = fullMatch.replace(/^```(?:a2ui|a2ui-jsonl|action|json)\s*/i, "");
     const normalized = normalizeActionWorker(parseLooseJsonWorker(inner));
     if (normalized && !action) action = normalized;
     return "";
@@ -3222,13 +3356,34 @@ function parseAssistantOutput(rawText) {
   cleaned = bareRes.cleaned;
   if (!action && bareRes.extracted) action = bareRes.extracted;
 
+  // Strip square-bracket pseudo-actions like [ADD_PRODUCT: name="Duck", price=10, stock=10]
+  cleaned = cleaned.replace(
+    /\[\s*(ADD_PRODUCT|CREATE_PRODUCT|NEW_PRODUCT|ADD_ITEM|UPDATE_STOCK|UPDATE_PRICE|DELETE_PRODUCT|ADD_EXPENSE|CREATE_EXPENSE|DELETE_EXPENSE|UPDATE_BILL|DELETE_BILL|UPDATE_PRODUCT_IMAGE|PURGE_STORE_DATA)\s*:\s*([^\]]+)\]/gi,
+    (_full, rawType, body) => {
+      const obj = { type: rawType };
+      const pairRegex = /([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^,\]]+))/g;
+      let m;
+      while ((m = pairRegex.exec(body)) !== null) {
+        const key = m[1].trim();
+        const rawVal = (m[2] ?? m[3] ?? m[4] ?? "").trim();
+        if (!key) continue;
+        if (/^-?\d+(?:\.\d+)?$/.test(rawVal)) obj[key] = Number(rawVal);
+        else if (/^(?:true|false)$/i.test(rawVal)) obj[key] = rawVal.toLowerCase() === "true";
+        else obj[key] = rawVal;
+      }
+      const normalized = normalizeActionWorker(obj);
+      if (normalized && !action) action = normalized;
+      return "";
+    }
+  );
+
   cleaned = cleaned
     .replace(/(?:^|\n)\s*(?:here\s+is\s+the\s+(?:json|action(?:\s+block)?)|json\s+code|action\s+json)\s*:?\s*$/gi, "")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 
   const reply = rewriteFalseSuccessWorker(cleaned, action);
-  return { reply, action, thought };
+  return { reply, action, thought, a2uiMessages: action ? [] : a2uiMessages };
 }
 
 function extractGeminiCandidateParts(data) {
@@ -3437,6 +3592,17 @@ async function handleChatStream(request, env) {
         let streamedThought = fallbackThought;
         let lastFinishReason = "";
         let streamReadFailed = false;
+        let emittedA2uiCount = 0;
+
+        const maybeEmitIncrementalA2ui = () => {
+          if (!fullRaw.includes("```a2ui") && !fullRaw.includes('"createSurface"')) return;
+          const partial = extractA2uiFromTextWorker(fullRaw);
+          if (partial.a2uiMessages.length > emittedA2uiCount) {
+            const delta = partial.a2uiMessages.slice(emittedA2uiCount);
+            emittedA2uiCount = partial.a2uiMessages.length;
+            sendEvent({ a2ui: delta });
+          }
+        };
 
         const consumeSseDataLine = (rawLine) => {
           const line = rawLine.trim();
@@ -3449,8 +3615,16 @@ async function handleChatStream(request, env) {
             if (finishReason) lastFinishReason = finishReason;
             if (thought) streamedThought += thought;
             if (text) {
+              const prevLen = fullRaw.length;
               fullRaw += text;
-              sendEvent({ chunk: text });
+              const fenceIdx = fullRaw.search(/```(?:a2ui|a2ui-jsonl|action)\b/i);
+              if (fenceIdx === -1) {
+                sendEvent({ chunk: text });
+              } else if (fenceIdx > prevLen) {
+                const safePrefix = fullRaw.slice(prevLen, fenceIdx);
+                if (safePrefix) sendEvent({ chunk: safePrefix });
+              }
+              maybeEmitIncrementalA2ui();
             }
           } catch {}
         };
@@ -3484,35 +3658,54 @@ async function handleChatStream(request, env) {
         } else if (fallbackRawText) {
           fullRaw = fallbackRawText;
           lastFinishReason = "STOP";
-          sendEvent({ chunk: fallbackRawText });
+          const preParsedFallback = parseAssistantOutput(fallbackRawText);
+          if (preParsedFallback.reply) {
+            sendEvent({ chunk: preParsedFallback.reply });
+          }
+          if (preParsedFallback.a2uiMessages.length > 0) {
+            emittedA2uiCount = preParsedFallback.a2uiMessages.length;
+            sendEvent({ a2ui: preParsedFallback.a2uiMessages });
+          }
         }
 
-        let { reply, action, thought } = parseAssistantOutput(fullRaw);
+        let { reply, action, thought, a2uiMessages } = parseAssistantOutput(fullRaw);
         const didStreamStopCleanly = !upstreamStream || (!streamReadFailed && lastFinishReason === "STOP");
 
         // If the upstream stream dropped before finishReason: "STOP" or cut off mid-sentence
         // (e.g. "আপনার একদম সঠিক প্রশ্ন! আমার আগের উত্তরে ভুলে ₹"), automatically fetch a complete
         // live response from runGeminiGenerateContent before emitting done: true.
-        if (!action && (!didStreamStopCleanly || isTruncatedWorkerReply(reply))) {
+        if (
+          !action &&
+          (!a2uiMessages || a2uiMessages.length === 0) &&
+          (!didStreamStopCleanly || isTruncatedWorkerReply(reply))
+        ) {
           try {
             const recovery = await runGeminiGenerateContent(env, payload);
             const parsedRec = parseAssistantOutput(recovery.rawText);
             if (
-              parsedRec.reply &&
-              (!isTruncatedWorkerReply(parsedRec.reply) || parsedRec.reply.length > (reply || "").length)
+              (parsedRec.reply &&
+                (!isTruncatedWorkerReply(parsedRec.reply) || parsedRec.reply.length > (reply || "").length)) ||
+              (parsedRec.a2uiMessages && parsedRec.a2uiMessages.length > 0)
             ) {
               reply = parsedRec.reply;
               action = parsedRec.action;
+              a2uiMessages = parsedRec.a2uiMessages || [];
               thought = parsedRec.thought || recovery.modelThought || thought;
               fullRaw = recovery.rawText;
             }
           } catch {}
         }
 
+        if (a2uiMessages && a2uiMessages.length > emittedA2uiCount) {
+          sendEvent({ a2ui: a2uiMessages.slice(emittedA2uiCount) });
+          emittedA2uiCount = a2uiMessages.length;
+        }
+
         sendEvent({
           done: true,
-          fullText: reply || fullRaw.trim(),
+          fullText: reply || (a2uiMessages?.length ? "" : fullRaw.trim()),
           action,
+          ...(a2uiMessages && a2uiMessages.length > 0 ? { a2uiMessages } : {}),
           thought:
             thought ||
             streamedThought.trim() ||
@@ -3553,26 +3746,29 @@ async function handleChatJson(request, env) {
 
   try {
     let { rawText, modelThought, model } = await runGeminiGenerateContent(env, payload);
-    let { reply, action, thought } = parseAssistantOutput(rawText);
-    if (!action && isTruncatedWorkerReply(reply)) {
+    let { reply, action, thought, a2uiMessages } = parseAssistantOutput(rawText);
+    if (!action && (!a2uiMessages || a2uiMessages.length === 0) && isTruncatedWorkerReply(reply)) {
       try {
         const retryRes = await runGeminiGenerateContent(env, payload);
         const retryParsed = parseAssistantOutput(retryRes.rawText);
         if (
-          retryParsed.reply &&
-          (!isTruncatedWorkerReply(retryParsed.reply) || retryParsed.reply.length > (reply || "").length)
+          (retryParsed.reply &&
+            (!isTruncatedWorkerReply(retryParsed.reply) || retryParsed.reply.length > (reply || "").length)) ||
+          (retryParsed.a2uiMessages && retryParsed.a2uiMessages.length > 0)
         ) {
           rawText = retryRes.rawText;
           modelThought = retryRes.modelThought || modelThought;
           reply = retryParsed.reply;
           action = retryParsed.action;
+          a2uiMessages = retryParsed.a2uiMessages || [];
           thought = retryParsed.thought || thought;
         }
       } catch {}
     }
     return jsonResponse({
-      reply: reply || rawText.trim(),
+      reply: reply || (a2uiMessages?.length ? "" : rawText.trim()),
       action,
+      ...(a2uiMessages && a2uiMessages.length > 0 ? { a2uiMessages } : {}),
       thought: thought || modelThought || `Processed live store context with ${model}.`,
       model,
     });

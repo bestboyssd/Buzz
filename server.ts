@@ -2290,7 +2290,7 @@ RULES:
 1. Reply directly, warmly, and concisely in the exact language of the user's latest message (English, Bengali, or Hindi). Use ₹ for currency and clean Unicode math symbols (π, ×, ÷, ≈, √, ²).
 2. Inspect any attached images/videos carefully and answer questions about them directly.
 3. Only recommend products from CATALOG. Never promote/demote user roles via chat.
-4. Emit a single \`\`\`action ... \`\`\` JSON block at the very end ONLY when the user explicitly requests a store change AND all required fields are known (never claim the change is already applied before they tap Confirm):
+4. Emit a single \`\`\`action ... \`\`\` JSON block at the very end ONLY when the user explicitly requests a store change AND all required fields are known (never claim the change is already applied before they tap Confirm, and NEVER emit square-bracket tags like [ADD_PRODUCT: ...]):
    - ADD_PRODUCT: {"type":"ADD_PRODUCT","name":"...","price":50,"stock":10,"category":"fresh"|"frozen"|"cold drinks","useAttachedImage":true,"attachmentIndex":0}
    - UPDATE_STOCK: {"type":"UPDATE_STOCK","productId":"...","productName":"...","currentStock":10,"newStock":20,"quantityChange":10} (max 10000)
    - UPDATE_PRICE: {"type":"UPDATE_PRICE","productId":"...","productName":"...","currentPrice":50,"newPrice":60}
@@ -2300,7 +2300,8 @@ RULES:
    - DELETE_EXPENSE: {"type":"DELETE_EXPENSE","expenseId":"...","title":"...","amount":100}
    - UPDATE_BILL: {"type":"UPDATE_BILL","billId":"...","oldTotal":100,"newTotal":120}
    - DELETE_BILL: {"type":"DELETE_BILL","billId":"...","total":100,"itemsCount":2,"itemSummary":"..."}
-   - PURGE_STORE_DATA: {"type":"PURGE_STORE_DATA","target":"products"|"bills"|"both","productsCount":${snapshot.products.length},"billsCount":${snapshot.bills.length}}`;
+   - PURGE_STORE_DATA: {"type":"PURGE_STORE_DATA","target":"products"|"bills"|"both","productsCount":${snapshot.products.length},"billsCount":${snapshot.bills.length}}
+5. INTERACTIVE A2UI QUICK-PICK CARDS (STRICT 1 CARD MAX, MAX 3 OPTIONS): For normal Q&A reply with plain prose only. When ALL details for a store mutation are known, emit ONLY the classic native JSON \`\`\`action\`\`\` block (never an A2UI card at the same time). When a key detail is MISSING or AMBIGUOUS (e.g. adding a product without category, restocking without quantity, ambiguous product match, expense without category), append ONE compact \`\`\`a2ui ... \`\`\` block (A2UI v0.9 JSONL: createSurface with catalogId "https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json", updateComponents with root Card {kicker, title, subtitle} + ONE ChoicePicker with MAX 3 options + ONE full-width primary Confirm Button with "sendAsMessage":true so tapping Confirm sends a natural follow-up message like "Add 50 stock to Paratha" back to Buzz AI, and updateDataModel). For stock/quantity pickers, the 3 options MUST be 2 presets + Custom as the 3rd option ([{"label":"+25 units","value":"25"},{"label":"+50 units","value":"50"},{"label":"Custom","value":"custom"}]). Keep cards ultra-minimal—never add sliders/tabs/datepickers/checkboxes or >3 options. Never emit role-change controls.`;
 }
 
 function normalizeServerProductCategory(
@@ -3767,8 +3768,9 @@ async function streamCloudflareEdgeAiChat(
   conversationHistory: any[] = [],
   attachments: any[] = [],
   onChunk: (chunkText: string) => void,
-  externalSignal?: AbortSignal
-): Promise<{ text: string; modelUsed: string; action?: any; thought?: string }> {
+  externalSignal?: AbortSignal,
+  onA2ui?: (envelopes: unknown[]) => void
+): Promise<{ text: string; modelUsed: string; action?: any; thought?: string; a2uiMessages?: unknown[] }> {
   const controller = new AbortController();
   const onExternalAbort = () => {
     try {
@@ -3812,6 +3814,7 @@ async function streamCloudflareEdgeAiChat(
     let doneText = "";
     let doneAction: any = null;
     let doneThought = "";
+    let doneA2uiMessages: unknown[] = [];
     let receivedDone = false;
     let modelUsed = "gemini-3.5-flash-lite";
 
@@ -3822,9 +3825,16 @@ async function streamCloudflareEdgeAiChat(
       if (!payloadStr || payloadStr === "[DONE]") return;
       try {
         const parsed = JSON.parse(payloadStr);
+        if (parsed.a2ui) {
+          const batch = Array.isArray(parsed.a2ui) ? parsed.a2ui : [parsed.a2ui];
+          if (batch.length > 0) {
+            doneA2uiMessages = [...doneA2uiMessages, ...batch];
+            if (onA2ui) onA2ui(batch);
+          }
+        }
         if (parsed.chunk && typeof parsed.chunk === "string") {
           fullOutput += parsed.chunk;
-          if (!fullOutput.includes("```action")) {
+          if (!fullOutput.includes("```action") && !fullOutput.includes("```a2ui")) {
             onChunk(parsed.chunk);
           }
         }
@@ -3835,6 +3845,9 @@ async function streamCloudflareEdgeAiChat(
           }
           if (parsed.action && typeof parsed.action === "object") {
             doneAction = parsed.action;
+          }
+          if (Array.isArray(parsed.a2uiMessages) && parsed.a2uiMessages.length > 0) {
+            doneA2uiMessages = parsed.a2uiMessages;
           }
           if (typeof parsed.thought === "string" && parsed.thought.trim()) {
             doneThought = parsed.thought.trim();
@@ -3869,7 +3882,7 @@ async function streamCloudflareEdgeAiChat(
     }
 
     const baseText = (doneText || fullOutput).trim();
-    if ((!baseText && !doneAction) || (!receivedDone && !externalSignal?.aborted)) {
+    if ((!baseText && !doneAction && doneA2uiMessages.length === 0) || (!receivedDone && !externalSignal?.aborted)) {
       return await callCloudflareEdgeAiChat(
         prompt,
         snapshot,
@@ -3887,6 +3900,7 @@ async function streamCloudflareEdgeAiChat(
       modelUsed,
       action: doneAction,
       thought: doneThought,
+      ...(doneA2uiMessages.length > 0 ? { a2uiMessages: doneA2uiMessages } : {}),
     };
   } finally {
     clearTimeout(timeout);
@@ -4480,6 +4494,7 @@ app.post("/api/gemini/chat", async (req, res) => {
     replyText = aiResult.text;
     activeModel = aiResult.modelUsed;
 
+    const parsedA2ui = extractAndStripAiActions(replyText).a2uiMessages;
     const extracted = extractOrInferServerAction(
       replyText,
       cleanPrompt,
@@ -4499,6 +4514,7 @@ app.post("/api/gemini/chat", async (req, res) => {
     res.json({
       reply: replyText,
       action: actionData,
+      ...(parsedA2ui && parsedA2ui.length > 0 ? { a2uiMessages: parsedA2ui } : {}),
       thought: richThought,
       modelUsed: activeModel,
     });
@@ -4608,6 +4624,7 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
     let streamSucceeded = false;
     let fullOutput = "";
     let activeModel = PRIMARY_AI_MODEL;
+    let forwardedA2uiMessages: unknown[] = [];
 
     // When no local GEMINI_API_KEY is configured, stream tokens progressively from Cloudflare Edge AI SSE (<0.8s TTFT)
     if (!streamSucceeded && !getServerGeminiKey()) {
@@ -4625,16 +4642,24 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
             res.write(`data: ${JSON.stringify({ chunk: sanitizedChunk })}\n\n`);
           }
         },
-        clientDisconnectController.signal
+        clientDisconnectController.signal,
+        (a2uiBatch) => {
+          if (clientAborted || res.writableEnded || !Array.isArray(a2uiBatch) || a2uiBatch.length === 0) return;
+          forwardedA2uiMessages = [...forwardedA2uiMessages, ...a2uiBatch];
+          res.write(`data: ${JSON.stringify({ a2ui: a2uiBatch })}\n\n`);
+        }
       );
       fullOutput = edgeRes.text;
       activeModel = edgeRes.modelUsed;
-      streamSucceeded = Boolean(fullOutput.trim());
+      if (Array.isArray(edgeRes.a2uiMessages) && edgeRes.a2uiMessages.length > 0) {
+        forwardedA2uiMessages = edgeRes.a2uiMessages;
+      }
+      streamSucceeded = Boolean(fullOutput.trim() || forwardedA2uiMessages.length > 0);
       if (!streamedAnyChunk && fullOutput.trim() && !clientAborted && !res.writableEnded) {
         const previewClean = sanitizeLatexAndMathFormatting(
           fullOutput
             .replace(/<thought>[\s\S]*?<\/thought>/g, "")
-            .replace(/```action[\s\S]*?```/gi, "")
+            .replace(/```(?:a2ui|a2ui-jsonl|action)[\s\S]*?```/gi, "")
             .replace(/```(?:json)?\s*\{[\s\S]*?"type"\s*:\s*"[A-Z_]+"[\s\S]*?\}\s*```/gi, "")
             .trim()
         );
@@ -4668,7 +4693,7 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
                   contents,
                   config: {
                     systemInstruction,
-                    maxOutputTokens: 1536,
+                    maxOutputTokens: 3072,
                     ...(model === "gemini-3.1-flash-lite"
                       ? {
                           thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
@@ -4687,7 +4712,7 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
                   const chunkText = chunk.text || "";
                   if (chunkText) {
                     fullOutput += chunkText;
-                    if (!fullOutput.includes("```action")) {
+                    if (!fullOutput.includes("```action") && !fullOutput.includes("```a2ui")) {
                       const sanitizedChunk = sanitizeLatexAndMathFormatting(chunkText);
                       res.write(`data: ${JSON.stringify({ chunk: sanitizedChunk })}\n\n`);
                     }
@@ -4773,6 +4798,23 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
       return;
     }
 
+    const parsedStreamA2ui = extractAndStripAiActions(fullOutput).a2uiMessages;
+    const finalA2uiMessages =
+      forwardedA2uiMessages.length > 0
+        ? forwardedA2uiMessages
+        : Array.isArray(parsedStreamA2ui) && parsedStreamA2ui.length > 0
+          ? parsedStreamA2ui
+          : [];
+
+    if (
+      finalA2uiMessages.length > 0 &&
+      forwardedA2uiMessages.length === 0 &&
+      !clientAborted &&
+      !res.writableEnded
+    ) {
+      res.write(`data: ${JSON.stringify({ a2ui: finalA2uiMessages })}\n\n`);
+    }
+
     const extracted = extractOrInferServerAction(
       fullOutput,
       cleanPrompt,
@@ -4793,8 +4835,11 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
       res.write(
         `data: ${JSON.stringify({
           done: true,
-          fullText: cleanDisplayText || sanitizeLatexAndMathFormatting(fullOutput),
+          fullText:
+            cleanDisplayText ||
+            (finalA2uiMessages.length > 0 ? "" : sanitizeLatexAndMathFormatting(fullOutput)),
           action: actionData,
+          ...(finalA2uiMessages.length > 0 ? { a2uiMessages: finalA2uiMessages } : {}),
           thought: richThought,
           modelUsed: activeModel,
         })}\n\n`

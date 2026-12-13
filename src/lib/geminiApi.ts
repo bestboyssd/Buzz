@@ -15,6 +15,7 @@ import {
   normalizeAudioMimeType,
   sanitizeTranscriptText,
 } from "./aiActionParser";
+import { normalizeA2uiEnvelopes } from "./a2uiProtocol";
 
 export interface BatchProductItem {
   name: string;
@@ -135,6 +136,8 @@ export interface ChatMessage {
   thoughtDuration?: number;
   mediaAnalysis?: MediaAnalysisResult | null;
   attachments?: ChatAttachment[];
+  a2uiMessages?: unknown[];
+  a2uiSurfaceId?: string;
 }
 
 export interface CurrentUserIdentity {
@@ -165,6 +168,7 @@ export interface AssistantResponse {
   error?: string;
   thought?: string;
   thoughtDuration?: number;
+  a2uiMessages?: unknown[];
 }
 
 // Tracks whether direct HTTP /api/gemini/* is reachable from the current origin/device
@@ -1962,7 +1966,8 @@ export async function askGeminiAssistantStream(
   onChunk: (accumulatedCleanText: string) => void,
   onComplete: (data: AssistantResponse) => void,
   externalSignal?: AbortSignal,
-  attachments?: ChatAttachment[]
+  attachments?: ChatAttachment[],
+  onA2uiMessage?: (envelopes: unknown[]) => void
 ): Promise<void> {
   if (isRoleModificationPrompt(prompt)) {
     onChunk(ROLE_MODIFICATION_REFUSAL_REPLY);
@@ -1996,12 +2001,25 @@ export async function askGeminiAssistantStream(
   const controller = new AbortController();
   const bridgeAbortController = new AbortController();
 
+  let streamedA2uiEnvelopes: unknown[] = [];
+
   const emitChunk = (chunkText: string) => {
     if (completed || userAborted) return;
     const sanitized = sanitizeLatexAndMathFormatting(chunkText);
     if (sanitized && sanitized.trim()) {
       lastStreamedChunk = sanitized.trim();
       onChunk(sanitized);
+    }
+  };
+
+  const emitA2ui = (rawItems: unknown) => {
+    if (completed || userAborted) return;
+    const list = Array.isArray(rawItems) ? rawItems : rawItems ? [rawItems] : [];
+    const normalized = normalizeA2uiEnvelopes(list);
+    if (normalized.length === 0) return;
+    streamedA2uiEnvelopes = [...streamedA2uiEnvelopes, ...normalized];
+    if (onA2uiMessage) {
+      onA2uiMessage(normalized);
     }
   };
 
@@ -2038,7 +2056,18 @@ export async function askGeminiAssistantStream(
       ? validateClientAction(stripped.action, prompt, cleanReply, compactedContext)
       : null);
 
-    if (!cleanReply && !act) return;
+    const combinedRawA2ui = [
+      ...(Array.isArray(payload.a2uiMessages) ? payload.a2uiMessages : []),
+      ...(Array.isArray(stripped.a2uiMessages) ? stripped.a2uiMessages : []),
+      ...(streamedA2uiEnvelopes.length > 0 &&
+      (!Array.isArray(payload.a2uiMessages) || payload.a2uiMessages.length === 0)
+        ? streamedA2uiEnvelopes
+        : []),
+    ];
+    const finalA2uiMessages =
+      combinedRawA2ui.length > 0 ? normalizeA2uiEnvelopes(combinedRawA2ui) : undefined;
+
+    if (!cleanReply && !act && (!finalA2uiMessages || finalA2uiMessages.length === 0)) return;
 
     if (act && act.type === "UPDATE_STOCK" && act.cappedAtMaxStock) {
       const maxCanAdd = Number(act.maxCanAdd ?? act.quantityChange ?? 0);
@@ -2073,6 +2102,9 @@ export async function askGeminiAssistantStream(
       ...payload,
       action: act,
       reply: cleanReply,
+      ...(finalA2uiMessages && finalA2uiMessages.length > 0
+        ? { a2uiMessages: finalA2uiMessages }
+        : {}),
     });
   };
 
@@ -2142,19 +2174,29 @@ export async function askGeminiAssistantStream(
               const rawReplyStr = String(data?.reply || "").trim();
               const parsedHttp = extractAndStripAiActions(rawReplyStr);
               const replyStr = parsedHttp.cleanText;
+              const httpA2ui = normalizeA2uiEnvelopes([
+                ...(Array.isArray(data?.a2uiMessages) ? data.a2uiMessages : []),
+                ...(Array.isArray(parsedHttp.a2uiMessages) ? parsedHttp.a2uiMessages : []),
+              ]);
               const validatedHttpAction = validateClientAction(
                 data.action || parsedHttp.action || localActionCandidate,
                 prompt,
                 replyStr || rawReplyStr,
                 compactedContext
               );
-              if ((replyStr && !isTruncatedOrIncompleteAiReply(replyStr)) || validatedHttpAction) {
+              if (
+                (replyStr && !isTruncatedOrIncompleteAiReply(replyStr)) ||
+                validatedHttpAction ||
+                httpA2ui.length > 0
+              ) {
                 const payload: AssistantResponse = {
                   reply: replyStr || rewriteFalseSuccessActionReply("", validatedHttpAction),
                   action: validatedHttpAction,
                   thought: data.thought || parsedHttp.thought || generateDynamicThought(prompt, replyStr, storeContext),
+                  ...(httpA2ui.length > 0 ? { a2uiMessages: httpA2ui } : {}),
                 };
                 if (!lastStreamedChunk) {
+                  if (httpA2ui.length > 0) emitA2ui(httpA2ui);
                   if (payload.reply) emitChunk(payload.reply);
                   safeComplete(payload);
                   try {
@@ -2301,6 +2343,10 @@ export async function askGeminiAssistantStream(
             }
             throw new Error(parsed.error);
           }
+          if (parsed.a2ui) {
+            emitA2ui(parsed.a2ui);
+            refreshStreamTimeout(14000);
+          }
           if (parsed.chunk) {
             accumulatedRaw += parsed.chunk;
             const cleanDisplay = stripStreamingJsonTail(accumulatedRaw);
@@ -2311,6 +2357,21 @@ export async function askGeminiAssistantStream(
           }
           if (parsed.done) {
             const parsedFromDone = extractAndStripAiActions(parsed.fullText || accumulatedRaw);
+            const doneA2uiRaw = [
+              ...(Array.isArray(parsed.a2uiMessages) ? parsed.a2uiMessages : []),
+              ...(parsed.a2ui
+                ? Array.isArray(parsed.a2ui)
+                  ? parsed.a2ui
+                  : [parsed.a2ui]
+                : []),
+              ...(Array.isArray(parsedFromDone.a2uiMessages) ? parsedFromDone.a2uiMessages : []),
+              ...(streamedA2uiEnvelopes.length > 0 && !Array.isArray(parsed.a2uiMessages)
+                ? streamedA2uiEnvelopes
+                : []),
+            ];
+            const doneA2ui =
+              doneA2uiRaw.length > 0 ? normalizeA2uiEnvelopes(doneA2uiRaw) : [];
+
             let finalThought = parsed.thought || parsedFromDone.thought;
             if (!finalThought) {
               finalThought = generateDynamicThought(prompt, parsedFromDone.cleanText, storeContext);
@@ -2330,7 +2391,7 @@ export async function askGeminiAssistantStream(
 
             // If the stream cut off prematurely on a fragment (e.g. "Ha ha", "Haha,", "... Pretty", or "... ভুলে ₹"),
             // do NOT mark receivedDoneEvent = true; let the live /api/gemini/chat completion recovery run below!
-            if (!validatedAction && isTruncatedOrIncompleteAiReply(resolvedReply)) {
+            if (!validatedAction && doneA2ui.length === 0 && isTruncatedOrIncompleteAiReply(resolvedReply)) {
               receivedDoneEvent = false;
               finalPayload = {
                 reply: resolvedReply,
@@ -2347,8 +2408,9 @@ export async function askGeminiAssistantStream(
               action: validatedAction,
               thought: finalThought,
               rawText: accumulatedRaw,
+              ...(doneA2ui.length > 0 ? { a2uiMessages: doneA2ui } : {}),
             };
-            if (String(finalPayload.reply || "").trim() || validatedAction) {
+            if (String(finalPayload.reply || "").trim() || validatedAction || doneA2ui.length > 0) {
               if (finalPayload.reply) emitChunk(finalPayload.reply);
               safeComplete(finalPayload);
               try {
@@ -2443,9 +2505,18 @@ export async function askGeminiAssistantStream(
           if (fallbackRes.ok) {
             const fallbackData = await fallbackRes.json().catch(() => ({}));
             const rawReplyStr = String(fallbackData?.reply || "").trim();
-            if (rawReplyStr) {
+            const fallbackHttpA2ui = normalizeA2uiEnvelopes([
+              ...(Array.isArray(fallbackData?.a2uiMessages) ? fallbackData.a2uiMessages : []),
+            ]);
+            if (rawReplyStr || fallbackHttpA2ui.length > 0) {
               const parsedFallbackHttp = extractAndStripAiActions(rawReplyStr);
               const cleanHttp = parsedFallbackHttp.cleanText;
+              const mergedFallbackA2ui = normalizeA2uiEnvelopes([
+                ...fallbackHttpA2ui,
+                ...(Array.isArray(parsedFallbackHttp.a2uiMessages)
+                  ? parsedFallbackHttp.a2uiMessages
+                  : []),
+              ]);
               const validatedHttpAction = validateClientAction(
                 fallbackData.action || parsedFallbackHttp.action || localActionCandidate,
                 prompt,
@@ -2454,6 +2525,7 @@ export async function askGeminiAssistantStream(
               );
               if (
                 validatedHttpAction ||
+                mergedFallbackA2ui.length > 0 ||
                 (cleanHttp &&
                   (!isTruncatedOrIncompleteAiReply(cleanHttp) ||
                     cleanHttp.length >= stripStreamingJsonTail(accumulatedRaw).trim().length))
@@ -2465,9 +2537,12 @@ export async function askGeminiAssistantStream(
                     fallbackData.thought ||
                     parsedFallbackHttp.thought ||
                     generateDynamicThought(prompt, cleanHttp, storeContext),
+                  ...(mergedFallbackA2ui.length > 0
+                    ? { a2uiMessages: mergedFallbackA2ui }
+                    : {}),
                 };
-                if (completedPayload.reply) {
-                  emitChunk(completedPayload.reply);
+                if (completedPayload.reply || mergedFallbackA2ui.length > 0) {
+                  if (completedPayload.reply) emitChunk(completedPayload.reply);
                   safeComplete(completedPayload);
                   return completedPayload;
                 }
@@ -2479,6 +2554,10 @@ export async function askGeminiAssistantStream(
 
       const parsedFallback = extractAndStripAiActions(accumulatedRaw);
       const clean = parsedFallback.cleanText;
+      const fallbackA2ui = normalizeA2uiEnvelopes([
+        ...(Array.isArray(parsedFallback.a2uiMessages) ? parsedFallback.a2uiMessages : []),
+        ...streamedA2uiEnvelopes,
+      ]);
       const fallbackAction = validateClientAction(
         parsedFallback.action || localActionCandidate,
         prompt,
@@ -2486,12 +2565,13 @@ export async function askGeminiAssistantStream(
         compactedContext
       );
 
-      if (clean || fallbackAction) {
+      if (clean || fallbackAction || fallbackA2ui.length > 0) {
         const built: AssistantResponse = {
           reply: clean || rewriteFalseSuccessActionReply("", fallbackAction),
           action: fallbackAction,
           thought: parsedFallback.thought || generateDynamicThought(prompt, clean, storeContext),
           rawText: accumulatedRaw,
+          ...(fallbackA2ui.length > 0 ? { a2uiMessages: fallbackA2ui } : {}),
         };
         safeComplete(built);
         return built;
