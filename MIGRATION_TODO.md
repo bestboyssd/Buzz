@@ -8,15 +8,28 @@
 > 4. **GEMINI AI TRANSPORT POLICY**: All Gemini API calls (streaming chat, standard chat, voice synthesis/TTS, audio transcription, and multimodal media analysis) run on the server (`server.ts`) or the 24/7 Cloudflare Worker (`cloudflare-worker/buzz-ai.mjs`) using server-side `GEMINI_API_KEY` secrets. Browser and native APK clients call `/api/gemini/*` and the real-time Firestore RPC bridge (`settings/ai_rpc_req_*`) via `src/lib/geminiApi.ts`—never call `generativelanguage.googleapis.com` directly from the client or store API keys in git, `vite.config.ts`, `localStorage`, or Firestore `settings/ai_bridge_config`.
 > 5. **CONTEXT WINDOW MONITORING**: Always notify the user when your context window is getting close to full or if a context compaction occurs so they can migrate smoothly.
 > 6. **GITHUB REPO SYNC & APK RELEASE PROTOCOL**:
+>    * **🚨 NEVER PUSH EXPERIMENTAL FILES OR UPLOAD EXPERIMENTAL APKs**: Local experimental isolation work (`exp/security` branch, `Buzz Exp` / `com.smartrooti.billing.exp`, `buzz-exp` Firebase project, `buzz-ai-exp` Worker, and the experimental security/8000ms-splash overhaul) was tested separately on the owner's phone and is **NOT approved for `main` or GitHub Releases**. Do **NOT** upload any experimental APK to GitHub Releases and do **NOT** push experimental files to `origin/main`. Whenever the user says **`update`**, stage and push **ONLY production-ready files intended to be shared on `main`** (never `exp/security` or experimental configs).
 >    * When the user says **`apk`**:
 >      1. Pull latest changes from the GitHub repo (`git pull origin main`).
 >      2. Build web assets (`npm run build`) and sync Capacitor (`npx cap sync android`).
 >      3. Build the Android APK (`cd android && ./gradlew assembleDebug` or release build).
->      4. Upload/publish the APK to GitHub Releases under tag `vX.Y.Z` (matching the version in `package.json` / `metadata.json`, e.g., `v1.4.5`) with only the `Buzz-vX.Y.Z.apk` asset (do not upload generic `Buzz.apk`).
+>      4. Upload/publish the APK to GitHub Releases under tag `vX.Y.Z` (matching the version in `package.json` / `metadata.json`, e.g., `v1.4.5`) with only the `Buzz-vX.Y.Z.apk` asset (do not upload generic `Buzz.apk` and never upload any experimental `Buzz-Exp` APK).
 >    * When the user says **`update`**:
->      1. If any local files or app fixes were made, stage all changes (`git add .`).
->      2. Commit with a clear message (`git commit -m "..."`).
->      3. Push the updates to the GitHub repository (`git push origin main`).
+>      1. Verify you are on `main` and **no experimental files** (`exp/security`, `buzz-exp`, `buzz-ai-exp`, `.firebaserc`, `android/app/google-services.json`, `.gravitas/`) are included.
+>      2. Stage only the production-ready changed files (`git add <files>`), commit with a clear message (`git commit -m "..."`), and push to `origin/main` (`git push origin main`).
+>
+> ---
+>
+> > [!IMPORTANT]
+> > ### 🔍 NEXT ACTION FOR GOOGLE AI STUDIO — CODE REVIEW & BACKUP/RESTORE BUG FIX
+> > 1. **What Happened with the Experimental Build (`exp/security` / `Buzz Exp`)**:
+> >    * An isolated experimental version (**Buzz Exp**, `com.smartrooti.billing.exp`, separate `buzz-exp` Firebase + `buzz-ai-exp` Worker) was built locally to test strict role/PIN/8000ms-splash security changes. The owner decided **not** to adopt those other experimental changes or upload the experimental APK to GitHub.
+> >    * **Only ONE cherry-picked fix** from experimental was applied to production `main`: **Offline Conflict Safety** in `src/lib/firestore/offlineBillSyncOps.ts` (`syncOfflinePendingBills` now `await`s writing `sync_conflicts/{conflictId}` before retiring the local offline bill, keeping the bill queued via `offlineSyncDeferred` if saving the conflict fails). The `8000ms` splash change and experimental auth/PIN/rule changes were intentionally **excluded** so `main` keeps its fast `600ms` SQLite-first startup.
+> > 2. **Please Review `main` for Any Bugs**:
+> >    * Review the cherry-picked change in `src/lib/firestore/offlineBillSyncOps.ts` (including Firestore offline-persistence behavior, `break` loop handling, retry queue retention, and event dispatches) and confirm there are no bugs or regressions.
+> > 3. **Known Bug to Fix Next — Incomplete JSON Backup / Restore (`Admin.tsx` & `OtherCosts.tsx`)**:
+> >    * **Problem**: The JSON backup export/restore currently syncs/restores **bills, products, product images, stock, etc.** with the `.json` file, **but it still does NOT restore all store data — specifically `Other Costs` (`other_costs` / Udhar ledger entries) and other remaining records/settings/caches**.
+> >    * **Task for Google AI Studio**: Audit the full JSON backup export & restore flow (`collectFullSystemSnapshot`, `restoreFullSystemSnapshot`, `handleExportJSONBackup`, `handleImportJSONBackup` in `src/pages/Admin.tsx`, plus `src/pages/OtherCosts.tsx`, SQLite/Dexie/localStorage fallbacks, settings/FIFO `costBatches`/Z-reports) and fix it so **all** data types restore reliably and appear immediately in the app after import.
 > 7. **🚀 MANDATORY ANTIGRAVITY CLOUDFLARE SERVER & APK DEPLOYMENT DIRECTIVE (`v1.4.5`)** — *See `/ANTIGRAVITY_PROMPT.md` for the ready-to-paste Antigravity deployment checklist*:
 >    * [x] **Redeploy `cloudflare-worker/buzz-ai.mjs` (`v1.4.5`) to Cloudflare (`https://buzz-ai.dassusuman2009.workers.dev`, Account `004b1e645593363772bd49517a72bd63`)**:
 >      * Includes **Video Attachment Processing & AI Queue Dispatch Fixes (`v1.4.5`)**:

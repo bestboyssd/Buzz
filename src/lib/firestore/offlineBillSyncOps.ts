@@ -288,25 +288,6 @@ export const syncOfflinePendingBills = async (): Promise<void> => {
                     .catch(() => {});
             } catch (syncErr: any) {
                 if (syncErr?.isOfflineStockConflict) {
-                    removeOfflinePendingBill(billId);
-                    sqliteDeleteBill(billId).catch(() => {});
-                    if (pendingBill.isUdhar || pendingBill.linkedOtherCostId) {
-                        removeUdhaarOtherCost(billId, pendingBill.linkedOtherCostId).catch(() => {});
-                    }
-                    window.dispatchEvent(new CustomEvent('offlineBillRejected', { detail: { billId } }));
-
-                    if (Array.isArray(syncErr.liveSnapshots) && syncErr.liveSnapshots.length > 0) {
-                        window.dispatchEvent(
-                            new CustomEvent('offlineStockAdjust', {
-                                detail: syncErr.liveSnapshots.map((s: any) => ({
-                                    productId: s.productId,
-                                    exactStock: s.stock,
-                                    exactSoldCount: s.soldCount,
-                                })),
-                            })
-                        );
-                    }
-
                     const conflictId = `conflict_${billId}`;
                     const nowTs = Date.now();
                     const normalizedConflicts: SyncConflictItem[] = (syncErr.conflictingItems || []).map((c: any) => ({
@@ -346,9 +327,33 @@ export const syncOfflinePendingBills = async (): Promise<void> => {
                         status: 'unresolved',
                     };
 
-                    setDoc(doc(db, 'sync_conflicts', conflictId), conflictRecord, { merge: true }).catch((e) =>
-                        console.warn('Failed to write sync_conflicts doc:', e)
-                    );
+                    try {
+                        await setDoc(doc(db, 'sync_conflicts', conflictId), conflictRecord, { merge: true });
+                    } catch (conflictWriteError) {
+                        console.warn('Offline stock conflict was not saved; bill remains queued for retry:', conflictWriteError);
+                        window.dispatchEvent(new CustomEvent('offlineSyncDeferred'));
+                        break;
+                    }
+
+                    // Retire the local bill only after its conflict is safely visible to the cashier and admins.
+                    removeOfflinePendingBill(billId);
+                    sqliteDeleteBill(billId).catch(() => {});
+                    if (pendingBill.isUdhar || pendingBill.linkedOtherCostId) {
+                        removeUdhaarOtherCost(billId, pendingBill.linkedOtherCostId).catch(() => {});
+                    }
+                    window.dispatchEvent(new CustomEvent('offlineBillRejected', { detail: { billId } }));
+
+                    if (Array.isArray(syncErr.liveSnapshots) && syncErr.liveSnapshots.length > 0) {
+                        window.dispatchEvent(
+                            new CustomEvent('offlineStockAdjust', {
+                                detail: syncErr.liveSnapshots.map((s: any) => ({
+                                    productId: s.productId,
+                                    exactStock: s.stock,
+                                    exactSoldCount: s.soldCount,
+                                })),
+                            })
+                        );
+                    }
 
                     publishCloudflareEvent({
                         id: conflictId,

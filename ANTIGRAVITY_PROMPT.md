@@ -1,5 +1,10 @@
 # Antigravity Deployment & APK Build Prompt (`Buzz v1.4.5`)
 
+> **⚠️ IMPORTANT HANDOVER & REPO ISOLATION NOTICE (FOR GOOGLE AI STUDIO & ANTIGRAVITY)**
+> * **Experimental Build Stayed Local Only (Do NOT Upload / Push to `main`)**: An isolated experimental build (**Buzz Exp**, `com.smartrooti.billing.exp`, local branch `exp/security`, `buzz-exp` Firebase project, `buzz-ai-exp` Worker) was tested locally on the owner's phone. We are **NOT** uploading the experimental APK to GitHub Releases and **NOT** pushing experimental files (`exp/security`, `buzz-exp`, `buzz-ai-exp`, `.firebaserc`, `google-services.json`, or the `8000ms` splash / security overhaul) to `origin/main`. Whenever updating GitHub, push **only production-ready `main` files meant to be shared**.
+> * **Cherry-Picked Fix Applied to `main` (Please Review)**: Only the **Offline Conflict Safety** fix from experimental was applied to `main` (`src/lib/firestore/offlineBillSyncOps.ts`: `await setDoc(doc(db, 'sync_conflicts', conflictId), ...)` runs before deleting the local offline bill, keeping the bill queued with `offlineSyncDeferred` if saving the conflict fails). **Google AI Studio:** please review `src/lib/firestore/offlineBillSyncOps.ts` on `main` for any bugs or edge cases.
+> * **Next Bug for Google AI Studio to Fix — Incomplete JSON Backup / Restore**: The JSON backup/restore currently syncs **bills, products, product images, stock, etc.** with the JSON file, **but it still does not restore everything — including `Other Costs` (`other_costs` / Udhar ledger items) and other store data/settings**. Audit `collectFullSystemSnapshot` / `restoreFullSystemSnapshot` in `src/pages/Admin.tsx` (and `OtherCosts.tsx` / localStorage & SQLite caches) and fix full restore completeness.
+
 > **🚀 ACTION REQUIRED BY ANTIGRAVITY (`v1.4.5`)** — Deploy the updated `cloudflare-worker/buzz-ai.mjs` (`v1.4.5`) to Cloudflare Workers (`https://buzz-ai.dassusuman2009.workers.dev`, Account `004b1e645593363772bd49517a72bd63`) with video attachment processing (`extractImageInlineParts`, keyframe support, poster recovery, and uniform/black canvas checks), Partial Udhar (`udharPaidAmount` / `udharAmount`) support, multilingual cutoff recovery, and build/publish `Buzz-v1.4.5.apk` to GitHub Releases (`v1.4.5`).
 
 Copy and paste the entire prompt inside the block below directly to Antigravity after pulling/uploading this source code:
@@ -121,11 +126,11 @@ Copy/rename the output APK to `Buzz-v1.4.5.apk` (do NOT name it generic `Buzz.ap
 =====================================================================
 STEP 4 — PUBLISH TO GITHUB & GITHUB RELEASES (`v1.4.5`)
 =====================================================================
-1. Commit and push all source changes to `main`:
+1. Commit and push ONLY production-ready `main` source changes (never stage or push local experimental `exp/security`, `buzz-exp`, `buzz-ai-exp`, or `.gravitas/` files):
    ```bash
    git status
-   git add .
-   git commit -m "Buzz v1.4.5: enhanced video attachment processing, black canvas guard, AI queue protection, and restored SQLite-first startup"
+   git add <production-ready-files>
+   git commit -m "Buzz v1.4.5: <summary of production changes>"
    git push origin main
    ```
 
