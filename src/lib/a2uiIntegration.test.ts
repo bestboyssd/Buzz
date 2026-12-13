@@ -5,6 +5,7 @@ import {
   BASIC_COMPONENTS,
   V09_SPEC_FUNCTIONS,
 } from "@a2ui/web_core/v0_9/basic_catalog";
+import { buzzA2uiCatalog } from "../components/ai/a2uiCatalog";
 import {
   BUZZ_A2UI_CATALOG_ID,
   MAX_A2UI_BILL_AMOUNT,
@@ -13,6 +14,7 @@ import {
   compactA2uiMessagesForPersistence,
   extractA2uiFromText,
   getPrimaryA2uiSurfaceId,
+  interceptAssumedProductAction,
   normalizeA2uiEnvelopes,
   synthesizeA2uiQuickPickFromReply,
 } from "./a2uiProtocol";
@@ -218,27 +220,19 @@ test("classifyAndValidateA2uiAction enforces isRealAdmin, role-change block, and
   }
 });
 
-test("Cloudflare Worker buildGeminiChatPayload raises maxOutputTokens to 3072 and scopes A2UI prompt instructions", () => {
-  const interactivePayload = buildGeminiChatPayload(
-    "Open an interactive restock planner form for Paratha",
+test("Cloudflare Worker buildGeminiChatPayload includes zero-assumption and autonomous compact A2UI card rules even on open-ended prompts", () => {
+  const suggestionPayload = buildGeminiChatPayload(
+    "Which product should I add to my store?",
     [],
-    { appVersion: "1.4.5", products: [{ id: "p1", name: "Paratha", price: 20, stock: 10 }] },
+    { appVersion: "1.4.6", products: [{ id: "p1", name: "Paratha", price: 20, stock: 10 }] },
     []
   );
-  assert.equal(interactivePayload.generationConfig.maxOutputTokens, 3072);
-  assert.equal(interactivePayload.generationConfig.thinkingConfig.thinkingLevel, "MINIMAL");
-  const sysText = interactivePayload.systemInstruction.parts[0].text;
-  assert.ok(sysText.includes("INTERACTIVE A2UI"));
-  assert.ok(sysText.includes(BUZZ_A2UI_CATALOG_ID));
-
-  const casualPayload = buildGeminiChatPayload(
-    "hi",
-    [],
-    { appVersion: "1.4.5", products: [] },
-    []
-  );
-  const casualSysText = casualPayload.systemInstruction.parts[0].text;
-  assert.ok(!casualSysText.includes("INTERACTIVE A2UI"));
+  assert.equal(suggestionPayload.generationConfig.maxOutputTokens, 3072);
+  assert.equal(suggestionPayload.generationConfig.thinkingConfig.thinkingLevel, "MINIMAL");
+  const sysText = suggestionPayload.systemInstruction.parts[0].text;
+  assert.ok(sysText.includes("ZERO ASSUMPTIONS"));
+  assert.ok(sysText.includes("sendTemplate"));
+  assert.ok(sysText.includes("customMode"));
 });
 
 test("normalizeA2uiEnvelopes preserves Buzz Card headers, MetricRow, Button tones, and POS Lucide icon names", () => {
@@ -546,6 +540,195 @@ test("extractAndStripAiActions strips and parses square-bracket pseudo-actions l
 
   const partial = stripStreamingJsonTail(`Sure! [ADD_PRODUCT: name="Duck", price=10`);
   assert.equal(partial, "Sure!");
+});
+
+test("compact AI-authored ```a2ui``` card shorthand compiles into spec-valid v0.9 envelopes accepted by MessageProcessor with max 3 options and hints", () => {
+  const rawReply = [
+    "Here are a few top snack ideas that fit your menu well:",
+    "```a2ui",
+    JSON.stringify({
+      kicker: "SUGGESTIONS",
+      title: "Pick a product to add",
+      subtitle: "Select one to start adding, or type your own",
+      options: [
+        { label: "Chicken Momo", value: "Chicken Momo", hint: "High demand" },
+        { label: "Paneer Roll", value: "Paneer Roll", hint: "Great margin" },
+        { label: "Veg Cutlet", value: "Veg Cutlet", hint: "Fast prep" },
+        { label: "Custom", value: "custom", hint: "Type your own" },
+      ],
+      customMode: "text",
+      customPlaceholder: "Type a product name...",
+      confirmLabel: "Confirm",
+      sendTemplate: "Add {choice} as a new product",
+    }),
+    "```",
+  ].join("\n");
+
+  const extracted = extractAndStripAiActions(rawReply);
+  assert.equal(extracted.cleanText, "Here are a few top snack ideas that fit your menu well:");
+  assert.equal(extracted.action, null);
+  assert.ok(extracted.a2uiMessages && extracted.a2uiMessages.length === 3);
+
+  const updateMsg = extracted.a2uiMessages.find((m) => "updateComponents" in m) as
+    | { updateComponents: { components: Array<Record<string, unknown>> } }
+    | undefined;
+  assert.ok(updateMsg);
+  const picker = updateMsg.updateComponents.components.find((c) => c.component === "ChoicePicker");
+  assert.ok(picker);
+  assert.equal(picker.customMode, "text");
+  const opts = picker.options as Array<{ label: string; value: string; hint?: string }>;
+  assert.equal(opts.length, 3);
+  assert.equal(opts[0].label, "Chicken Momo");
+  assert.equal(opts[0].hint, "High demand");
+  assert.equal(opts[1].label, "Paneer Roll");
+  assert.equal(opts[2].value, "custom");
+
+  const processor = new MessageProcessor([buzzA2uiCatalog], async () => {}, {
+    version: "v0.9",
+  });
+  processor.processMessages(extracted.a2uiMessages as unknown as A2uiMessage[]);
+  const surfaceId = getPrimaryA2uiSurfaceId(extracted.a2uiMessages)!;
+  const surface = processor.model.getSurface(surfaceId);
+  assert.ok(surface, "Compiled compact card surface should mount in MessageProcessor");
+  assert.deepEqual(surface.dataModel.get("/choice"), ["Chicken Momo"]);
+});
+
+test("classifyAndValidateA2uiAction supports sendTemplate for freeform text, currency, units, and choose_price", () => {
+  const storeContext = { products: [] };
+
+  const customProductRes = classifyAndValidateA2uiAction(
+    {
+      name: "pick_option",
+      surfaceId: "buzz_suggest",
+      context: {
+        sendAsMessage: true,
+        customMode: "text",
+        sendTemplate: "Add {choice} as a new product",
+        choice: ["custom:Cheese Corn Momo"],
+      },
+    },
+    { isRealAdmin: true, storeContext }
+  );
+  assert.equal(customProductRes.kind, "agent_followup");
+  if (customProductRes.kind === "agent_followup") {
+    assert.equal(customProductRes.prompt, "Add Cheese Corn Momo as a new product");
+    assert.equal(customProductRes.displayLabel, "Cheese Corn Momo");
+  }
+
+  const customPriceRes = classifyAndValidateA2uiAction(
+    {
+      name: "choose_price",
+      surfaceId: "buzz_price",
+      context: {
+        sendAsMessage: true,
+        customMode: "currency",
+        sendTemplate: "Add Duck at ₹{choice}",
+        choice: ["custom:35"],
+      },
+    },
+    { isRealAdmin: true, storeContext }
+  );
+  assert.equal(customPriceRes.kind, "agent_followup");
+  if (customPriceRes.kind === "agent_followup") {
+    assert.equal(customPriceRes.prompt, "Add Duck at ₹35");
+    assert.equal(customPriceRes.displayLabel, "₹35");
+  }
+
+  const invalidPrice = classifyAndValidateA2uiAction(
+    {
+      name: "choose_price",
+      surfaceId: "buzz_price",
+      context: {
+        sendAsMessage: true,
+        customMode: "currency",
+        sendTemplate: "Add Duck at ₹{choice}",
+        choice: ["custom:-5"],
+      },
+    },
+    { isRealAdmin: true, storeContext }
+  );
+  assert.equal(invalidPrice.kind, "blocked");
+});
+
+test("interceptAssumedProductAction blocks guessed price/stock/category and passes through when all fields are user-provided", () => {
+  const missingPrice = interceptAssumedProductAction(
+    { type: "ADD_PRODUCT", name: "Duck", price: 50, stock: 10, category: "fresh" },
+    ["Add Duck"]
+  );
+  assert.ok(missingPrice);
+  assert.equal(missingPrice.missingField, "price");
+
+  const missingStock = interceptAssumedProductAction(
+    { type: "ADD_PRODUCT", name: "Duck", price: 40, stock: 10, category: "fresh" },
+    ["Add Duck ₹40"]
+  );
+  assert.ok(missingStock);
+  assert.equal(missingStock.missingField, "stock");
+
+  const missingCat = interceptAssumedProductAction(
+    { type: "ADD_PRODUCT", name: "Duck", price: 10, stock: 10, category: "fresh" },
+    ["Add Duck", "10, 10"]
+  );
+  assert.ok(missingCat);
+  assert.equal(missingCat.missingField, "category");
+
+  const complete = interceptAssumedProductAction(
+    { type: "ADD_PRODUCT", name: "Duck", price: 10, stock: 10, category: "frozen" },
+    ["Add Duck", "10, 10", "Add Duck (₹10, stock 10) in Frozen category"]
+  );
+  assert.equal(complete, null);
+
+  const fromPhoto = interceptAssumedProductAction(
+    { type: "ADD_PRODUCT", name: "Coke", price: 40, stock: 20, category: "cold drinks" },
+    ["Add this from the image"],
+    { hasAttachments: true }
+  );
+  assert.equal(fromPhoto, null);
+});
+
+test("synthesizeA2uiQuickPickFromReply turns price questions and numbered recommendation lists into sleek 3-option cards", () => {
+  const storeContext = { products: [{ id: "p1", name: "Paratha", price: 20, stock: 12 }] };
+
+  const priceCard = synthesizeA2uiQuickPickFromReply(
+    "What selling price should **Duck** have?",
+    "Add Duck",
+    storeContext
+  );
+  assert.ok(priceCard && priceCard.length === 3);
+  const priceUpdate = priceCard.find((m) => "updateComponents" in m) as
+    | { updateComponents: { components: Array<Record<string, unknown>> } }
+    | undefined;
+  const pricePicker = priceUpdate?.updateComponents.components.find(
+    (c) => c.component === "ChoicePicker"
+  );
+  assert.equal(pricePicker?.customMode, "currency");
+
+  const suggestCard = synthesizeA2uiQuickPickFromReply(
+    [
+      "Here are 4 great products you could add to your store:",
+      "1. **Chicken Momo** — Popular evening snack",
+      "2. **Paneer Roll** — High margin",
+      "3. **Veg Cutlet** — Quick seller",
+      "4. **Mango Lassi** — Great summer drink",
+      "Which one would you like to add?",
+    ].join("\n"),
+    "Which product should I add?",
+    storeContext
+  );
+  assert.ok(suggestCard && suggestCard.length === 3);
+  const suggestUpdate = suggestCard.find((m) => "updateComponents" in m) as
+    | { updateComponents: { components: Array<Record<string, unknown>> } }
+    | undefined;
+  const suggestPicker = suggestUpdate?.updateComponents.components.find(
+    (c) => c.component === "ChoicePicker"
+  );
+  assert.equal(suggestPicker?.customMode, "text");
+  const suggestOpts = suggestPicker?.options as Array<{ label: string; value: string; hint?: string }>;
+  assert.equal(suggestOpts.length, 3);
+  assert.equal(suggestOpts[0].label, "Chicken Momo");
+  assert.equal(suggestOpts[0].hint, "Popular evening snack");
+  assert.equal(suggestOpts[1].label, "Paneer Roll");
+  assert.equal(suggestOpts[2].value, "custom");
 });
 
 

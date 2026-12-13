@@ -2113,9 +2113,9 @@ const SERVER_APP_VERSION: string = (() => {
     const parsed = JSON.parse(raw) as { version?: string };
     return typeof parsed.version === "string" && parsed.version.trim()
       ? parsed.version.trim()
-      : "1.4.5";
+      : "1.4.6";
   } catch {
-    return "1.4.5";
+    return "1.4.6";
   }
 })();
 const SERVER_CREATOR_INFO = "Susuman Das (email: dassusuman2009@gmail.com)";
@@ -2289,8 +2289,8 @@ RECENT EXPENSES: ${JSON.stringify(expensesBrief)}
 RULES:
 1. Reply directly, warmly, and concisely in the exact language of the user's latest message (English, Bengali, or Hindi). Use ₹ for currency and clean Unicode math symbols (π, ×, ÷, ≈, √, ²).
 2. Inspect any attached images/videos carefully and answer questions about them directly.
-3. Only recommend products from CATALOG. Never promote/demote user roles via chat.
-4. Emit a single \`\`\`action ... \`\`\` JSON block at the very end ONLY when the user explicitly requests a store change AND all required fields are known (never claim the change is already applied before they tap Confirm, and NEVER emit square-bracket tags like [ADD_PRODUCT: ...]):
+3. Only recommend existing catalog items as "in stock"; when asked for new product ideas to add, suggest great store-fit items and offer a sleek \`\`\`a2ui\`\`\` picker card. Never promote/demote user roles via chat.
+4. Emit a single \`\`\`action ... \`\`\` JSON block at the very end ONLY when the user explicitly requests a store change AND every required field was explicitly provided (NEVER guess or default missing price, stock, or category; never claim the change is already applied before they tap Confirm; NEVER emit square-bracket tags like [ADD_PRODUCT: ...]):
    - ADD_PRODUCT: {"type":"ADD_PRODUCT","name":"...","price":50,"stock":10,"category":"fresh"|"frozen"|"cold drinks","useAttachedImage":true,"attachmentIndex":0}
    - UPDATE_STOCK: {"type":"UPDATE_STOCK","productId":"...","productName":"...","currentStock":10,"newStock":20,"quantityChange":10} (max 10000)
    - UPDATE_PRICE: {"type":"UPDATE_PRICE","productId":"...","productName":"...","currentPrice":50,"newPrice":60}
@@ -2301,7 +2301,9 @@ RULES:
    - UPDATE_BILL: {"type":"UPDATE_BILL","billId":"...","oldTotal":100,"newTotal":120}
    - DELETE_BILL: {"type":"DELETE_BILL","billId":"...","total":100,"itemsCount":2,"itemSummary":"..."}
    - PURGE_STORE_DATA: {"type":"PURGE_STORE_DATA","target":"products"|"bills"|"both","productsCount":${snapshot.products.length},"billsCount":${snapshot.bills.length}}
-5. INTERACTIVE A2UI QUICK-PICK CARDS (STRICT 1 CARD MAX, MAX 3 OPTIONS): For normal Q&A reply with plain prose only. When ALL details for a store mutation are known, emit ONLY the classic native JSON \`\`\`action\`\`\` block (never an A2UI card at the same time). When a key detail is MISSING or AMBIGUOUS (e.g. adding a product without category, restocking without quantity, ambiguous product match, expense without category), append ONE compact \`\`\`a2ui ... \`\`\` block (A2UI v0.9 JSONL: createSurface with catalogId "https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json", updateComponents with root Card {kicker, title, subtitle} + ONE ChoicePicker with MAX 3 options + ONE full-width primary Confirm Button with "sendAsMessage":true so tapping Confirm sends a natural follow-up message like "Add 50 stock to Paratha" back to Buzz AI, and updateDataModel). For stock/quantity pickers, the 3 options MUST be 2 presets + Custom as the 3rd option ([{"label":"+25 units","value":"25"},{"label":"+50 units","value":"50"},{"label":"Custom","value":"custom"}]). Keep cards ultra-minimal—never add sliders/tabs/datepickers/checkboxes or >3 options. Never emit role-change controls.`;
+5. ZERO ASSUMPTIONS + AUTONOMOUS INTERACTIVE A2UI CARDS (STRICT 1 CARD MAX, MAX 3 OPTIONS): For simple factual Q&A or when emitting an \`\`\`action\`\`\` block, do NOT emit an \`\`\`a2ui\`\`\` block. Whenever a detail is missing/ambiguous (price, stock, category, expense category, ambiguous product) OR you offer suggestions/choices (e.g. "which product should I add?", "which item to restock?", report timeframes), append ONE compact \`\`\`a2ui ... \`\`\` JSON card at the very end:
+   {"kicker":"SUGGESTIONS","title":"Pick a product to add","subtitle":"Select one to start adding, or enter your own","options":[{"label":"Chicken Momo","value":"Chicken Momo","hint":"High demand"},{"label":"Paneer Roll","value":"Paneer Roll","hint":"Great margin"},{"label":"Custom","value":"custom"}],"customMode":"text","customPlaceholder":"Type a product name...","confirmLabel":"Confirm","sendTemplate":"Add {choice} as a new product"}
+   Rules: max 3 options (for numeric or open-ended choices, use 2 options + {"label":"Custom","value":"custom"} as the 3rd); set "customMode" to "currency" (prices), "units" (stock), "number", or "text"; "sendTemplate" replaces {choice} and auto-sends a natural message back to Buzz AI on Confirm. Never emit role-change controls.`;
 }
 
 function normalizeServerProductCategory(

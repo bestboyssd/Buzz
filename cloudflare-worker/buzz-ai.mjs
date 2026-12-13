@@ -1752,7 +1752,7 @@ async function handleLatestRelease(request, env) {
 
   const ghHeaders = {
     Accept: "application/vnd.github+json",
-    "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.5",
+    "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.6",
   };
 
   let payload = null;
@@ -1786,7 +1786,7 @@ async function handleLatestRelease(request, env) {
       const redir = await fetch("https://github.com/bestboyssd/Buzz/releases/latest", {
         method: "GET",
         redirect: "manual",
-        headers: { "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.4" },
+        headers: { "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.6" },
       });
       const loc = redir.headers.get("location") || "";
       const tagMatch = loc.match(/\/releases\/tag\/([^/?#]+)/i);
@@ -1801,7 +1801,7 @@ async function handleLatestRelease(request, env) {
           const releasePageRes = await fetch(htmlUrl, {
             headers: {
               Accept: "text/html",
-              "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.5",
+              "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.6",
             },
           });
           if (releasePageRes.ok) {
@@ -2643,7 +2643,7 @@ function buildStoreSystemPrompt(ctx = {}, rawPrompt = "") {
       pLower
     );
 
-  const appVersion = String(ctx.appVersion || "1.4.5").replace(/^v/i, "");
+  const appVersion = String(ctx.appVersion || "1.4.6").replace(/^v/i, "");
   const sections = [
     `You are "Buzz AI", smart store assistant for "SmartRooti" inside Buzz POS (App Version: v${appVersion} | Creator & Developer: Susuman Das, email: dassusuman2009@gmail.com).`,
     userLine,
@@ -2690,38 +2690,24 @@ function buildStoreSystemPrompt(ctx = {}, rawPrompt = "") {
     sections.push(`STAFF (name|email|role):\n${staffLines}`);
   }
 
-  const needsA2ui =
-    needsAction ||
-    needsCatalog ||
-    needsBills ||
-    needsExpenses ||
-    /\b(form|dialog|modal|popup|widget|ui|card|calculator|planner|checklist|wizard|interactive|compare|comparison|picker|selector|tabs|summary\s+card|restock\s+plan|dashboard|button|slider)\b/i.test(
-      pLower
-    );
-
-  const a2uiInstructions = needsA2ui
-    ? `\nINTERACTIVE A2UI (STRICT 1-CARD, MAX-3-OPTION QUICK PICKERS):
-- For normal chat/Q&A, reply with fast plain prose only (NO \`\`\`a2ui\`\`\` block).
-- When the user gives ALL details for a store mutation (e.g. "add fresh Momo ₹60 stock 20" or "add 50 stock to Paratha"), emit ONLY the classic native \`\`\`action ... \`\`\` JSON block (never an A2UI card at the same time, and NEVER square-bracket syntax like [ADD_PRODUCT: ...]).
-- Emit AT MOST ONE \`\`\`a2ui\`\`\` card per reply ONLY when a key detail is missing or ambiguous:
-  1. Missing category when adding a product: 3 radio options MAX: Fresh, Frozen, Cold Drinks + Confirm (action name "choose_category" with {"sendAsMessage":true,"productName":"...","price":...,"stock":...,"category":{"path":"/choice"}}).
-  2. Missing stock/quantity when restocking or adding a product: 3 radio options MAX where the 3rd option MUST be Custom: [{"label":"+25 units","value":"25"},{"label":"+50 units","value":"50"},{"label":"Custom","value":"custom"}] + Confirm (action name "choose_stock" with {"sendAsMessage":true,"intent":"restock"|"initial_stock","productName":"...","quantity":{"path":"/qty"}}).
-  3. Missing expense category (Expense / Borrow / Due) or ambiguous product match (max 3 matching products): 1 clean radio picker (MAX 3 options) + 1 full-width Confirm button with "sendAsMessage":true.
-- Clicking Confirm automatically sends a natural message back to Buzz AI (e.g. "Add 50 stock to Paratha"), so Buzz AI can follow up with the classic confirmation card.
-- STRICT MINIMALISM: ONLY ONE card at a time, MAX 3 options, 1 single ChoicePicker + 1 full-width Confirm button. NEVER add sliders, date pickers, tabs, checkboxes, or extra fields.
-- Exact A2UI v0.9 JSONL format (append ONE fenced \`\`\`a2ui ... \`\`\` block at the very end):
-  {"version":"v0.9","createSurface":{"surfaceId":"buzz_pick","catalogId":"https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json"}}
-  {"version":"v0.9","updateComponents":{"surfaceId":"buzz_pick","components":[{"id":"root","component":"Card","kicker":"CATEGORY","title":"Choose category","subtitle":"Which section should Momo (₹60) go in?","child":"col"},{"id":"col","component":"Column","children":["picker","confirm"]},{"id":"picker","component":"ChoicePicker","variant":"mutuallyExclusive","options":[{"label":"Fresh","value":"fresh"},{"label":"Frozen","value":"frozen"},{"label":"Cold Drinks","value":"cold drinks"}],"value":{"path":"/choice"}},{"id":"c_txt","component":"Text","text":"Confirm"},{"id":"confirm","component":"Button","child":"c_txt","variant":"primary","fullWidth":true,"action":{"event":{"name":"choose_category","context":{"sendAsMessage":true,"productName":"Momo","price":60,"category":{"path":"/choice"}}}}}]}}
-  {"version":"v0.9","updateDataModel":{"surfaceId":"buzz_pick","value":{"choice":["fresh"]}}}
-- Top-level id MUST be "root". Never emit A2UI controls for changing user roles/admin status.`
-    : "";
+  const a2uiInstructions = `\nZERO ASSUMPTIONS + AUTONOMOUS INTERACTIVE A2UI CARDS (STRICT 1 CARD MAX, MAX 3 OPTIONS):
+- NEVER ASSUME MISSING DETAILS: When adding a product, NEVER invent or silently default missing selling price, initial stock, or category ("fresh" | "frozen" | "cold drinks"). When restocking, NEVER guess the quantity. When updating price, NEVER guess the new price. When logging an expense, NEVER guess the amount or category. Ask ONE missing detail at a time using an \`\`\`a2ui\`\`\` picker card!
+- Emit ONLY the classic native \`\`\`action ... \`\`\` JSON block when ALL required fields were explicitly provided by the user (or visible in an attached photo/invoice). NEVER emit both \`\`\`action\`\`\` and \`\`\`a2ui\`\`\` in the same reply, and NEVER use square-bracket tags like [ADD_PRODUCT: ...].
+- YOU CAN CODE YOUR OWN INTERACTIVE CARDS FREELY FOR ANY TOPIC: Whenever you ask a clarifying question (missing price, stock, category, ambiguous product, timeframe) OR offer recommendations/choices (e.g. "which product should I add?", "what should I restock?", "which report do you want?"), append ONE sleek \`\`\`a2ui ... \`\`\` JSON card at the very end so the user can tap an option (or type Custom) and press Confirm.
+- For simple factual Q&A or greetings where no choice is needed, reply in plain prose only (NO \`\`\`a2ui\`\`\` block).
+- STRICT DESIGN RULES: Strictly 1 card per reply. MAX 3 options (for numeric or open-ended choices, use 2 smart choices + {"label":"Custom","value":"custom"} as the 3rd option). Keep labels concise; optional short "hint" (2-3 words max) gives helpful context.
+- COMPACT A2UI CARD FORMAT (put ONE valid JSON object inside \`\`\`a2ui ... \`\`\` — the app automatically compiles it to Google A2UI v0.9):
+  {"kicker":"SUGGESTIONS","title":"Pick a product to add","subtitle":"Select one to start adding, or type your own","options":[{"label":"Chicken Momo","value":"Chicken Momo","hint":"High demand"},{"label":"Paneer Roll","value":"Paneer Roll","hint":"Great margin"},{"label":"Custom","value":"custom"}],"customMode":"text","customPlaceholder":"Type a product name...","confirmLabel":"Confirm","sendTemplate":"Add {choice} as a new product"}
+- Set "customMode" to "currency" for prices (shows ₹ prefix), "units" for stock/quantities (shows units suffix), "number" for plain numbers, or "text" for custom names/choices.
+- "sendTemplate" defines the exact natural message sent back to Buzz AI when the user taps Confirm, replacing {choice} with their picked or custom value (e.g. "Add Duck at ₹{choice}", "Add {choice} stock to Paratha", "Put Duck (₹10, stock 10) in {choice} category").
+- Never emit A2UI controls for changing user roles or admin permissions.`;
 
   if (needsAction) {
     sections.push(
       `RULES:
 1. Reply directly and concisely in the exact language of the user's latest message (English, Bengali, or Hindi). Use ₹ for currency.
-2. Only recommend products from CATALOG. Never promote/demote user roles via chat.
-3. Emit a single \`\`\`action ... \`\`\` JSON block at the very end ONLY when the user explicitly requests a store change AND all required fields are known (never say "I have added/updated" before they tap Confirm, and NEVER use square-bracket tags like [ADD_PRODUCT: ...]):
+2. Only recommend existing catalog items as "in stock"; when asked for new product ideas to add, suggest great store-fit items and offer a sleek \`\`\`a2ui\`\`\` picker card. Never promote/demote user roles via chat.
+3. Emit a single \`\`\`action ... \`\`\` JSON block at the very end ONLY when the user explicitly requests a store change AND every required field was explicitly provided (never guess missing price, stock, or category; never say "I have added/updated" before they tap Confirm; NEVER use square-bracket tags like [ADD_PRODUCT: ...]):
    - ADD_PRODUCT: {"type":"ADD_PRODUCT","name":"...","price":50,"stock":10,"category":"fresh"|"frozen"|"cold drinks"}
    - UPDATE_STOCK: {"type":"UPDATE_STOCK","productId":"...","productName":"...","currentStock":10,"newStock":20,"quantityChange":10} (max 10000)
    - UPDATE_PRICE: {"type":"UPDATE_PRICE","productId":"...","productName":"...","currentPrice":50,"newPrice":60}
@@ -2735,7 +2721,7 @@ function buildStoreSystemPrompt(ctx = {}, rawPrompt = "") {
     );
   } else {
     sections.push(
-      `RULES: Reply directly, warmly, and concisely in the exact language of the user's latest message (English, Bengali, or Hindi). Use ₹ for currency. Do not emit any action block unless the user asks to modify store data.${a2uiInstructions}`
+      `RULES: Reply directly, warmly, and concisely in the exact language of the user's latest message (English, Bengali, or Hindi). Use ₹ for currency. Do not emit any \`\`\`action\`\`\` block unless the user explicitly asks to modify store data.${a2uiInstructions}`
     );
   }
 
@@ -3214,6 +3200,25 @@ function rewriteFalseSuccessWorker(reply, action) {
   return clean;
 }
 
+function isCompactA2uiCardWorker(obj) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return false;
+  if (typeof obj.type === "string" && /^[A-Z0-9_]+$/.test(obj.type.trim())) return false;
+  const opts = Array.isArray(obj.options)
+    ? obj.options
+    : Array.isArray(obj.choices)
+      ? obj.choices
+      : null;
+  if (!opts || opts.length < 2) return false;
+  return Boolean(
+    typeof obj.title === "string" ||
+      typeof obj.question === "string" ||
+      typeof obj.subtitle === "string" ||
+      typeof obj.kicker === "string" ||
+      typeof obj.sendTemplate === "string" ||
+      typeof obj.confirmLabel === "string"
+  );
+}
+
 function isA2uiEnvelopeWorker(obj) {
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) return false;
   return Boolean(
@@ -3223,7 +3228,8 @@ function isA2uiEnvelopeWorker(obj) {
       (obj.deleteSurface && typeof obj.deleteSurface === "object") ||
       (obj.surfaceUpdate && typeof obj.surfaceUpdate === "object") ||
       (obj.beginRendering && typeof obj.beginRendering === "object") ||
-      (obj.dataModelUpdate && typeof obj.dataModelUpdate === "object")
+      (obj.dataModelUpdate && typeof obj.dataModelUpdate === "object") ||
+      isCompactA2uiCardWorker(obj)
   );
 }
 
@@ -3298,7 +3304,10 @@ function extractA2uiFromTextWorker(rawText) {
     const looksA2ui =
       /"(?:createSurface|updateComponents|updateDataModel|deleteSurface|surfaceUpdate|beginRendering|dataModelUpdate)"\s*:/i.test(
         inner
-      );
+      ) ||
+      (/"(?:options|choices)"\s*:\s*\[/i.test(inner) &&
+        /"(?:sendTemplate|confirmLabel|kicker|customMode|title|question)"\s*:/i.test(inner) &&
+        !/"type"\s*:\s*"[A-Z_]+"/.test(inner));
     if (!isA2uiTag && !looksA2ui) return fullMatch;
     const parsed = parseA2uiBlockBodyWorker(inner);
     if (parsed.length > 0) {
@@ -4466,7 +4475,7 @@ export default {
         status: "ok",
         ok: true,
         service: "buzz-ai-cloudflare-worker",
-        version: "1.4.5",
+        version: "1.4.6",
         provider: "google-gemini-api",
         model: CLOUDFLARE_GEMINI_MODEL,
         geminiConfigured: Boolean(apiKey),

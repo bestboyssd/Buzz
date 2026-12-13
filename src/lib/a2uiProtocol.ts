@@ -212,7 +212,34 @@ function isPlainRecord(val: unknown): val is Record<string, unknown> {
 }
 
 /**
- * Returns true if an object looks like an A2UI v0.9 (or shorthand) envelope.
+ * Returns true if an object is a compact AI-authored quick-pick card shorthand
+ * (e.g. `{ kicker, title, subtitle, options: [...], confirmLabel, sendTemplate }`)
+ * that compiles directly into spec-valid Google A2UI v0.9 envelopes.
+ */
+export function isCompactA2uiCard(candidate: unknown): candidate is Record<string, unknown> {
+  if (!isPlainRecord(candidate)) return false;
+  // Never confuse a legacy POS action `{ type: "ADD_PRODUCT", ... }` with a compact card
+  if (typeof candidate.type === "string" && /^[A-Z0-9_]+$/.test(candidate.type.trim())) {
+    return false;
+  }
+  const rawOptions = Array.isArray(candidate.options)
+    ? candidate.options
+    : Array.isArray(candidate.choices)
+      ? candidate.choices
+      : null;
+  if (!rawOptions || rawOptions.length < 2) return false;
+  return Boolean(
+    typeof candidate.title === "string" ||
+      typeof candidate.question === "string" ||
+      typeof candidate.subtitle === "string" ||
+      typeof candidate.kicker === "string" ||
+      typeof candidate.sendTemplate === "string" ||
+      typeof candidate.confirmLabel === "string"
+  );
+}
+
+/**
+ * Returns true if an object looks like an A2UI v0.9 (or compact card shorthand) envelope.
  */
 export function isA2uiEnvelope(candidate: unknown): boolean {
   if (!isPlainRecord(candidate)) return false;
@@ -221,7 +248,7 @@ export function isA2uiEnvelope(candidate: unknown): boolean {
       return true;
     }
   }
-  return false;
+  return isCompactA2uiCard(candidate);
 }
 
 /**
@@ -229,9 +256,22 @@ export function isA2uiEnvelope(candidate: unknown): boolean {
  */
 export function looksLikeA2uiJsonText(text: string): boolean {
   const s = String(text || "");
-  return /"(?:createSurface|updateComponents|updateDataModel|deleteSurface|surfaceUpdate|beginRendering|dataModelUpdate)"\s*:/i.test(
-    s
-  );
+  if (
+    /"(?:createSurface|updateComponents|updateDataModel|deleteSurface|surfaceUpdate|beginRendering|dataModelUpdate)"\s*:/i.test(
+      s
+    )
+  ) {
+    return true;
+  }
+  // Compact AI-authored card shorthand (must contain options/choices AND a card key)
+  if (
+    /"(?:options|choices)"\s*:\s*\[/i.test(s) &&
+    /"(?:sendTemplate|confirmLabel|kicker|customMode|title|question)"\s*:/i.test(s) &&
+    !/"type"\s*:\s*"[A-Z_]+"/.test(s)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function tryParseJsonCandidate(raw: string): unknown | null {
@@ -251,6 +291,7 @@ function tryParseJsonCandidate(raw: string): unknown | null {
 
 /**
  * Parses an A2UI block body supporting:
+ * - Compact declarative card object: `{ "title": "...", "options": [...], "sendTemplate": "..." }`
  * - JSON array of envelopes: `[ {...}, {...} ]`
  * - Single JSON object envelope: `{ "createSurface": ... }`
  * - JSONL (one JSON object per line, or multiple adjacent JSON objects)
@@ -516,8 +557,242 @@ function normalizeAlign(val: unknown): string | undefined {
   return map[s];
 }
 
+export interface QuickPickOptionSpec {
+  label: string;
+  value: string;
+  hint?: string;
+}
+
+export interface QuickPickCardSpec {
+  surfaceId?: string;
+  kicker?: string;
+  title: string;
+  subtitle?: string;
+  options: QuickPickOptionSpec[];
+  defaultValue?: string;
+  confirmLabel?: string;
+  actionName?: string;
+  sendTemplate?: string;
+  customMode?: "text" | "number" | "currency" | "units";
+  customPlaceholder?: string;
+  extraContext?: Record<string, unknown>;
+}
+
+function capQuickPickOptions(
+  opts: QuickPickOptionSpec[],
+  maxCount: number = 3
+): QuickPickOptionSpec[] {
+  if (opts.length <= maxCount) return opts;
+  const customIdx = opts.findIndex((o) => {
+    const v = String(o.value || "").trim().toLowerCase();
+    const l = String(o.label || "").trim().toLowerCase();
+    return v === "custom" || l === "custom" || l.startsWith("custom ");
+  });
+  if (customIdx >= maxCount) {
+    return [...opts.slice(0, maxCount - 1), opts[customIdx]];
+  }
+  return opts.slice(0, maxCount);
+}
+
 /**
- * Normalizes any mix of strict A2UI v0.9 messages and compact LLM shorthand into
+ * Compiles a clean, minimal QuickPickCardSpec into 100% spec-valid Google A2UI v0.9 envelopes.
+ */
+export function buildQuickPickA2uiCard(spec: QuickPickCardSpec): A2uiEnvelope[] {
+  const surfaceId = String(spec.surfaceId || "buzz_quick_pick").trim() || "buzz_quick_pick";
+  const capped = capQuickPickOptions(spec.options, 3);
+  if (capped.length === 0) return [];
+
+  const firstDefault =
+    spec.defaultValue && capped.some((o) => o.value === spec.defaultValue)
+      ? spec.defaultValue
+      : capped[0].value;
+
+  const pickerComp: Record<string, unknown> = {
+    id: "picker",
+    component: "ChoicePicker",
+    variant: "mutuallyExclusive",
+    options: capped.map((o) => ({
+      label: o.label,
+      value: o.value,
+      ...(o.hint ? { hint: o.hint } : {}),
+    })),
+    value: { path: "/choice" },
+    ...(spec.customMode ? { customMode: spec.customMode } : {}),
+    ...(spec.customPlaceholder ? { customPlaceholder: spec.customPlaceholder } : {}),
+  };
+
+  const actionContext: Record<string, unknown> = {
+    sendAsMessage: true,
+    choice: { path: "/choice" },
+    ...(spec.sendTemplate ? { sendTemplate: spec.sendTemplate } : {}),
+    ...(spec.customMode ? { customMode: spec.customMode } : {}),
+    ...(spec.extraContext || {}),
+  };
+
+  return [
+    {
+      version: BUZZ_A2UI_PROTOCOL_VERSION,
+      createSurface: {
+        surfaceId,
+        catalogId: BUZZ_A2UI_CATALOG_ID,
+      },
+    },
+    {
+      version: BUZZ_A2UI_PROTOCOL_VERSION,
+      updateComponents: {
+        surfaceId,
+        components: [
+          {
+            id: "root",
+            component: "Card",
+            ...(spec.kicker ? { kicker: spec.kicker } : {}),
+            title: spec.title,
+            ...(spec.subtitle ? { subtitle: spec.subtitle } : {}),
+            child: "col",
+          },
+          {
+            id: "col",
+            component: "Column",
+            children: ["picker", "confirm"],
+          },
+          pickerComp,
+          {
+            id: "confirm_txt",
+            component: "Text",
+            text: spec.confirmLabel?.trim() || "Confirm",
+          },
+          {
+            id: "confirm",
+            component: "Button",
+            child: "confirm_txt",
+            variant: "primary",
+            fullWidth: true,
+            action: {
+              event: {
+                name: spec.actionName?.trim() || "pick_option",
+                context: actionContext,
+              },
+            },
+          },
+        ],
+      },
+    },
+    {
+      version: BUZZ_A2UI_PROTOCOL_VERSION,
+      updateDataModel: {
+        surfaceId,
+        value: { choice: [firstDefault] },
+      },
+    },
+  ];
+}
+
+function compileCompactA2uiCardToEnvelopes(
+  rawCard: Record<string, unknown>,
+  fallbackSurfaceId: string
+): A2uiEnvelope[] {
+  const rawOptions = Array.isArray(rawCard.options)
+    ? rawCard.options
+    : Array.isArray(rawCard.choices)
+      ? rawCard.choices
+      : [];
+
+  const options: QuickPickOptionSpec[] = rawOptions
+    .map((opt): QuickPickOptionSpec | null => {
+      if (typeof opt === "string" && opt.trim()) {
+        const clean = opt.trim();
+        const isCustom = clean.toLowerCase() === "custom";
+        return { label: isCustom ? "Custom" : clean, value: isCustom ? "custom" : clean };
+      }
+      if (isPlainRecord(opt)) {
+        const label = String(opt.label ?? opt.title ?? opt.name ?? opt.value ?? "").trim();
+        const rawVal = String(opt.value ?? opt.id ?? label).trim();
+        if (!label && !rawVal) return null;
+        const isCustom =
+          rawVal.toLowerCase() === "custom" || label.toLowerCase() === "custom";
+        const hint =
+          typeof opt.hint === "string" && opt.hint.trim()
+            ? opt.hint.trim().slice(0, 36)
+            : typeof opt.description === "string" && opt.description.trim()
+              ? opt.description.trim().slice(0, 36)
+              : undefined;
+        return {
+          label: isCustom ? "Custom" : label || rawVal,
+          value: isCustom ? "custom" : rawVal || label,
+          ...(hint ? { hint } : {}),
+        };
+      }
+      return null;
+    })
+    .filter((x): x is QuickPickOptionSpec => Boolean(x));
+
+  if (options.length === 0) return [];
+
+  const title = String(rawCard.title ?? rawCard.question ?? "Choose an option").trim();
+  const subtitle =
+    typeof rawCard.subtitle === "string" && rawCard.subtitle.trim()
+      ? rawCard.subtitle.trim()
+      : typeof rawCard.question === "string" &&
+          typeof rawCard.title === "string" &&
+          rawCard.question.trim() !== rawCard.title.trim()
+        ? rawCard.question.trim()
+        : undefined;
+  const kicker =
+    typeof rawCard.kicker === "string" && rawCard.kicker.trim()
+      ? rawCard.kicker.trim().toUpperCase().slice(0, 28)
+      : undefined;
+  const confirmLabel =
+    typeof rawCard.confirmLabel === "string" && rawCard.confirmLabel.trim()
+      ? rawCard.confirmLabel.trim().slice(0, 24)
+      : "Confirm";
+  const sendTemplate =
+    typeof rawCard.sendTemplate === "string" && rawCard.sendTemplate.trim()
+      ? rawCard.sendTemplate.trim()
+      : typeof rawCard.messageTemplate === "string" && rawCard.messageTemplate.trim()
+        ? rawCard.messageTemplate.trim()
+        : undefined;
+  const rawMode = String(rawCard.customMode ?? rawCard.inputType ?? "").trim().toLowerCase();
+  const customMode =
+    rawMode === "currency" || rawMode === "price"
+      ? "currency"
+      : rawMode === "units" || rawMode === "stock"
+        ? "units"
+        : rawMode === "number" || rawMode === "numeric"
+          ? "number"
+          : rawMode === "text"
+            ? "text"
+            : undefined;
+  const customPlaceholder =
+    typeof rawCard.customPlaceholder === "string" && rawCard.customPlaceholder.trim()
+      ? rawCard.customPlaceholder.trim()
+      : undefined;
+  const actionName =
+    typeof rawCard.actionName === "string" && rawCard.actionName.trim()
+      ? rawCard.actionName.trim()
+      : "pick_option";
+  const defaultValue =
+    typeof rawCard.defaultValue === "string" && rawCard.defaultValue.trim()
+      ? rawCard.defaultValue.trim()
+      : undefined;
+
+  return buildQuickPickA2uiCard({
+    surfaceId: String(rawCard.surfaceId || fallbackSurfaceId).trim() || fallbackSurfaceId,
+    kicker,
+    title,
+    subtitle,
+    options,
+    defaultValue,
+    confirmLabel,
+    actionName,
+    sendTemplate,
+    customMode,
+    customPlaceholder,
+    extraContext: isPlainRecord(rawCard.context) ? rawCard.context : undefined,
+  });
+}
+
+/**
+ * Normalizes any mix of strict A2UI v0.9 messages and compact AI card shorthand into
  * 100% schema-valid v0.9 A2UI wire envelopes safe for `@a2ui/web_core`'s `MessageProcessor`.
  */
 export function normalizeA2uiEnvelopes(
@@ -525,6 +800,16 @@ export function normalizeA2uiEnvelopes(
   fallbackSurfaceId: string = "buzz_surface"
 ): A2uiEnvelope[] {
   if (!Array.isArray(rawEnvelopes) || rawEnvelopes.length === 0) return [];
+
+  // Expand any compact AI-authored card shorthand objects into standard v0.9 envelopes first
+  const expandedInputs: unknown[] = [];
+  for (const item of rawEnvelopes) {
+    if (isCompactA2uiCard(item)) {
+      expandedInputs.push(...compileCompactA2uiCardToEnvelopes(item, fallbackSurfaceId));
+    } else {
+      expandedInputs.push(item);
+    }
+  }
 
   const normalized: A2uiEnvelope[] = [];
   const createdSurfaces = new Set<string>();
@@ -556,7 +841,7 @@ export function normalizeA2uiEnvelopes(
     }
   };
 
-  for (const rawItem of rawEnvelopes) {
+  for (const rawItem of expandedInputs) {
     if (!isPlainRecord(rawItem)) continue;
 
     // 1. createSurface (or v0.8 beginRendering shorthand)
@@ -992,14 +1277,21 @@ export function normalizeA2uiEnvelopes(
                 if (isPlainRecord(opt)) {
                   const val = String(opt.value ?? opt.id ?? opt.label ?? "").trim();
                   if (!val) return null;
+                  const hint =
+                    typeof opt.hint === "string" && opt.hint.trim()
+                      ? opt.hint.trim().slice(0, 36)
+                      : typeof opt.description === "string" && opt.description.trim()
+                        ? opt.description.trim().slice(0, 36)
+                        : undefined;
                   return {
                     label: normalizeDynamicString(opt.label ?? val, val),
                     value: val,
+                    ...(hint ? { hint } : {}),
                   };
                 }
                 return null;
               })
-              .filter(Boolean) as Array<{ label: unknown; value: string }>;
+              .filter(Boolean) as Array<{ label: unknown; value: string; hint?: string }>;
 
             // Cap to max 3 options, preserving any "Custom" option as the 3rd item
             let options = mappedOptions;
@@ -1031,6 +1323,10 @@ export function normalizeA2uiEnvelopes(
             const displayStyle =
               propsSrc.displayStyle === "chips" || compType === "Select" ? "chips" : "checkbox";
 
+            const allowedCustomModes = new Set(["text", "number", "currency", "units"]);
+            const rawCustomMode = String(propsSrc.customMode || "").trim().toLowerCase();
+            const customMode = allowedCustomModes.has(rawCustomMode) ? rawCustomMode : undefined;
+
             const pickerObj: Record<string, unknown> = {
               id,
               component: "ChoicePicker",
@@ -1038,6 +1334,11 @@ export function normalizeA2uiEnvelopes(
               value: normalizeDynamicStringList(rawValue),
               variant,
               displayStyle,
+              ...(customMode ? { customMode } : {}),
+              ...(typeof propsSrc.customPlaceholder === "string" &&
+              propsSrc.customPlaceholder.trim()
+                ? { customPlaceholder: propsSrc.customPlaceholder.trim() }
+                : {}),
               ...(typeof propsSrc.filterable === "boolean"
                 ? { filterable: propsSrc.filterable }
                 : {}),
@@ -2020,6 +2321,107 @@ export function classifyAndValidateA2uiAction(
     };
   }
 
+  // 4.0 AI-authored sendTemplate (lets the AI invent ANY interactive picker card and exact follow-up sentence)
+  const sendTemplate = typeof ctx.sendTemplate === "string" ? ctx.sendTemplate.trim() : "";
+  if (sendTemplate) {
+    const rawPicked = formatChoiceValue(
+      ctx.choice ?? ctx.selection ?? ctx.value ?? ctx.option ?? ctx.category ?? ctx.quantity ?? ctx.price
+    );
+    if (!rawPicked) {
+      return { kind: "blocked", reason: "Please choose an option before confirming." };
+    }
+    const mode = String(ctx.customMode || "").trim().toLowerCase();
+    let finalVal = rawPicked;
+    let displayLabel = rawPicked;
+    if (mode === "currency" || mode === "units" || mode === "number") {
+      const parsedNum = parseFiniteNum(rawPicked);
+      if (!Number.isFinite(parsedNum) || parsedNum <= 0) {
+        return {
+          kind: "blocked",
+          reason:
+            mode === "currency"
+              ? "Please enter a valid price greater than ₹0."
+              : "Please enter a valid number greater than 0.",
+        };
+      }
+      const cap = mode === "currency" ? MAX_A2UI_BILL_AMOUNT : MAX_A2UI_PRODUCT_STOCK;
+      if (parsedNum > cap) {
+        return {
+          kind: "blocked",
+          reason:
+            mode === "currency"
+              ? `Price cannot exceed ₹${cap.toLocaleString("en-IN")}.`
+              : `Quantity cannot exceed ${cap.toLocaleString("en-IN")} units.`,
+        };
+      }
+      const cleanNum =
+        mode === "units" ? Math.round(parsedNum) : Math.round(parsedNum * 100) / 100;
+      finalVal = String(cleanNum);
+      displayLabel =
+        mode === "currency"
+          ? `₹${cleanNum}`
+          : mode === "units"
+            ? `+${cleanNum} units`
+            : String(cleanNum);
+    }
+
+    const prompt = /\{(?:choice|value|selection)\}/i.test(sendTemplate)
+      ? sendTemplate.replace(/\{(?:choice|value|selection)\}/gi, finalVal).trim()
+      : `${sendTemplate} ${finalVal}`.trim();
+
+    return {
+      kind: "agent_followup",
+      prompt,
+      displayLabel,
+      actionName: rawName,
+      context: ctx,
+    };
+  }
+
+  // 4.1 Price quick-pick
+  const isPricePick =
+    normalizedName === "choose_price" ||
+    normalizedName === "pick_price" ||
+    normalizedName === "select_price";
+
+  if (isPricePick) {
+    const priceNum = firstNumber(ctx, ["price", "newPrice", "rate", "amount", "choice", "value"]);
+    if (!Number.isFinite(priceNum) || priceNum <= 0) {
+      return { kind: "blocked", reason: "Please enter a valid price greater than ₹0." };
+    }
+    if (priceNum > MAX_A2UI_BILL_AMOUNT) {
+      return {
+        kind: "blocked",
+        reason: `Price cannot exceed ₹${MAX_A2UI_BILL_AMOUNT.toLocaleString("en-IN")}.`,
+      };
+    }
+    const cleanPrice = Math.round(priceNum * 100) / 100;
+    const productName = firstString(ctx, ["productName", "product_name", "product", "name", "item"]);
+    const stock = firstNumber(ctx, ["stock", "qty", "quantity"]);
+    const category = firstString(ctx, ["category"]);
+
+    let prompt = "";
+    if (productName) {
+      const extra: string[] = [];
+      if (Number.isFinite(stock) && stock >= 0) extra.push(`stock ${Math.round(stock)}`);
+      if (category) extra.push(`${category} category`);
+      prompt =
+        extra.length > 0
+          ? `Add ${productName} at ₹${cleanPrice} (${extra.join(", ")})`
+          : `Set price of ${productName} to ₹${cleanPrice}`;
+    } else {
+      prompt = `Set price to ₹${cleanPrice}`;
+    }
+
+    return {
+      kind: "agent_followup",
+      prompt,
+      displayLabel: `₹${cleanPrice}`,
+      actionName: rawName,
+      context: ctx,
+    };
+  }
+
   const isExpenseCategoryPick =
     normalizedName === "select_expense_category" ||
     normalizedName === "choose_expense_category";
@@ -2051,7 +2453,7 @@ export function classifyAndValidateA2uiAction(
   }
 
   const meaningfulEntries = Object.entries(ctx)
-    .filter(([k]) => k !== "sendAsMessage" && k !== "intent")
+    .filter(([k]) => k !== "sendAsMessage" && k !== "intent" && k !== "customMode" && k !== "sendTemplate")
     .map(([k, v]) => [k, formatChoiceValue(v)] as const)
     .filter(([, formatted]) => formatted.length > 0)
     .slice(0, 6);
@@ -2155,11 +2557,206 @@ function extractProductHintFromContext(
 }
 
 /**
+ * Prevents the AI from silently assuming unstated price, stock, or category on a single
+ * ADD_PRODUCT action. Checks the recent user turns in the conversation; if a required detail
+ * was never specified by the user, intercepts the guessed action and returns ONE sleek
+ * 3-option picker card so the user can choose cleanly instead of accepting an assumption.
+ */
+export function interceptAssumedProductAction(
+  action: Record<string, unknown> | null | undefined,
+  recentUserMessages: readonly string[],
+  options?: { hasAttachments?: boolean; surfaceId?: string }
+): {
+  missingField: "price" | "stock" | "category";
+  promptReply: string;
+  a2uiMessages: A2uiEnvelope[];
+} | null {
+  if (!action || action.type !== "ADD_PRODUCT") return null;
+  if (options?.hasAttachments) return null;
+  if (Array.isArray(action.products) && action.products.length > 1) return null;
+
+  const prodName = String(
+    action.name ||
+      (Array.isArray(action.products) && isPlainRecord(action.products[0])
+        ? action.products[0].name
+        : "") ||
+      ""
+  ).trim();
+  if (!prodName) return null;
+
+  const recentText = recentUserMessages
+    .slice(-4)
+    .map((m) => String(m || "").trim())
+    .filter(Boolean)
+    .join("\n");
+  if (!recentText) return null;
+
+  const rLower = recentText.toLowerCase();
+  const surfaceId = options?.surfaceId || "buzz_missing_field";
+
+  // Detect whether the user actually provided price, stock, and category across recent turns
+  const hasTwoNumberPair = /\b\d+(?:\.\d+)?\s*(?:,|\/|\band\b|\s)\s*\d+\b/.test(recentText);
+  const userMentionedPrice =
+    /(?:₹|rs\.?\s*\d|\d\s*(?:rupees?|rs\.?|taka|টাকা|रुपये)|\b(?:price|rate|mrp|cost|dam|দাম|कीमत)\b[^\n]{0,18}\d|\bat\s+₹?\d)/i.test(
+      recentText
+    ) || hasTwoNumberPair;
+
+  const userMentionedStock =
+    /(?:\b(?:stock|qty|quantity|units?|pcs?|pieces?|স্টক|পরিমাণ|स्टॉक)\b[^\n]{0,16}\d|\d\s*(?:stock|units?|pcs?|pieces?|টা|টি|পিস)\b|\b(?:zero|0)\s*(?:stock|units?)\b)/i.test(
+      recentText
+    ) || hasTwoNumberPair;
+
+  const userMentionedCategory =
+    /\b(?:fresh|frozen|cold\s*drinks?|beverage|beverages|soft\s*drinks?)\b/i.test(rLower);
+
+  const actionPrice = Number(action.price);
+  const actionStock = Number(action.stock);
+
+  if (!userMentionedPrice) {
+    const knownParts: string[] = [];
+    if (userMentionedStock && Number.isFinite(actionStock) && actionStock >= 0) {
+      knownParts.push(`stock ${Math.round(actionStock)}`);
+    }
+    if (userMentionedCategory && typeof action.category === "string" && action.category) {
+      knownParts.push(`${action.category} category`);
+    }
+    const suffix = knownParts.length > 0 ? ` (${knownParts.join(", ")})` : "";
+    return {
+      missingField: "price",
+      promptReply: `Before adding **${prodName}**, what selling price should I set?`,
+      a2uiMessages: buildQuickPickA2uiCard({
+        surfaceId,
+        kicker: "PRICE",
+        title: "Choose selling price",
+        subtitle: `What price should ${prodName} be sold at?`,
+        options: [
+          { label: "₹20", value: "20" },
+          { label: "₹50", value: "50" },
+          { label: "Custom", value: "custom" },
+        ],
+        defaultValue: "20",
+        actionName: "choose_price",
+        customMode: "currency",
+        customPlaceholder: "Enter price in ₹...",
+        sendTemplate: `Add ${prodName} at ₹{choice}${suffix}`,
+        extraContext: { productName: prodName },
+      }),
+    };
+  }
+
+  if (!userMentionedStock) {
+    const priceSpec =
+      Number.isFinite(actionPrice) && actionPrice > 0 ? ` ₹${actionPrice}` : "";
+    const catSpec =
+      userMentionedCategory && typeof action.category === "string" && action.category
+        ? ` in ${action.category} category`
+        : "";
+    return {
+      missingField: "stock",
+      promptReply: `How much initial stock should **${prodName}** start with?`,
+      a2uiMessages: buildQuickPickA2uiCard({
+        surfaceId,
+        kicker: "INITIAL STOCK",
+        title: "Choose starting stock",
+        subtitle: `How many units of ${prodName} do you have?`,
+        options: [
+          { label: "+25 units", value: "25" },
+          { label: "+50 units", value: "50" },
+          { label: "Custom", value: "custom" },
+        ],
+        defaultValue: "25",
+        actionName: "choose_stock",
+        customMode: "units",
+        customPlaceholder: "Enter custom stock...",
+        sendTemplate: `Add ${prodName}${priceSpec} with {choice} stock${catSpec}`,
+        extraContext: {
+          productName: prodName,
+          intent: "initial_stock",
+          ...(Number.isFinite(actionPrice) && actionPrice > 0 ? { price: actionPrice } : {}),
+        },
+      }),
+    };
+  }
+
+  if (!userMentionedCategory) {
+    const specs: string[] = [];
+    if (Number.isFinite(actionPrice) && actionPrice > 0) specs.push(`₹${actionPrice}`);
+    if (Number.isFinite(actionStock) && actionStock >= 0) specs.push(`stock ${Math.round(actionStock)}`);
+    const specStr = specs.length > 0 ? ` (${specs.join(", ")})` : "";
+    return {
+      missingField: "category",
+      promptReply: `Which category should **${prodName}** be placed in?`,
+      a2uiMessages: buildQuickPickA2uiCard({
+        surfaceId,
+        kicker: "CATEGORY",
+        title: "Choose category",
+        subtitle: `Which section should ${prodName}${specStr} go in?`,
+        options: [
+          { label: "Fresh", value: "fresh" },
+          { label: "Frozen", value: "frozen" },
+          { label: "Cold Drinks", value: "cold drinks" },
+        ],
+        defaultValue: "fresh",
+        actionName: "choose_category",
+        extraContext: {
+          productName: prodName,
+          ...(Number.isFinite(actionPrice) && actionPrice > 0 ? { price: actionPrice } : {}),
+          ...(Number.isFinite(actionStock) && actionStock >= 0 ? { stock: Math.round(actionStock) } : {}),
+          category: { path: "/choice" },
+        },
+      }),
+    };
+  }
+
+  return null;
+}
+
+function extractListOptionsFromReply(replyText: string): QuickPickOptionSpec[] {
+  const lines = String(replyText || "").split(/\r?\n/);
+  const found: QuickPickOptionSpec[] = [];
+  const seen = new Set<string>();
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    // Match numbered or bulleted items: "1. **Chicken Momo** — Popular snack" or "- Paneer Roll: ₹60"
+    const m = line.match(
+      /^(?:(?:\d{1,2})[.)]|[-*•])\s+(?:\*\*([^*]{2,42})\*\*|([^:—–\-\n?]{2,42}))(?:\s*(?:—|–|-|:)\s*([^\n]{2,60}))?/
+    );
+    if (!m) continue;
+    const rawLabel = (m[1] || m[2] || "").replace(/\*\*/g, "").trim();
+    if (!rawLabel || rawLabel.length < 2 || rawLabel.length > 42) continue;
+    // Skip lines that are actually questions ("1. What is the price of Duck?")
+    if (
+      rawLabel.endsWith("?") ||
+      /^(?:what|which|how|when|where|why|do|does|did|is|are|can|would|should|please|note|tip)\b/i.test(
+        rawLabel
+      )
+    ) {
+      continue;
+    }
+    const key = rawLabel.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const rawHint = (m[3] || "").replace(/\*\*/g, "").trim();
+    const shortHint =
+      rawHint && rawHint.length <= 28 && !rawHint.includes("?") ? rawHint : undefined;
+
+    found.push({
+      label: rawLabel,
+      value: rawLabel,
+      ...(shortHint ? { hint: shortHint } : {}),
+    });
+  }
+
+  return found;
+}
+
+/**
  * Deterministic client-side quick-pick synthesizer:
- * When Buzz AI asks a clarifying question for category, stock quantity, or expense category
- * without emitting an ```a2ui``` block (e.g., before an edge worker redeploy or when the model
- * writes plain text questions), synthesizes ONE ultra-clean 3-option A2UI card so the user
- * gets tap-to-confirm UX immediately.
+ * When Buzz AI asks a clarifying question (category, price, stock, expense category) OR offers
+ * numbered/bulleted choices/recommendations without emitting an ```a2ui``` block, synthesizes
+ * ONE ultra-clean max-3-option A2UI card so the user gets tap-to-confirm UX immediately.
  */
 export function synthesizeA2uiQuickPickFromReply(
   replyText: string,
@@ -2168,7 +2765,7 @@ export function synthesizeA2uiQuickPickFromReply(
   surfaceId: string = "buzz_quick_pick"
 ): A2uiEnvelope[] | undefined {
   const reply = String(replyText || "").trim();
-  if (!reply || !reply.includes("?")) return undefined;
+  if (!reply) return undefined;
 
   const rLower = reply.toLowerCase();
   const pLower = String(lastUserPrompt || "").toLowerCase();
@@ -2183,9 +2780,11 @@ export function synthesizeA2uiQuickPickFromReply(
   }
 
   const hint = extractProductHintFromContext(reply, lastUserPrompt, storeContext);
+  const hasQuestion = reply.includes("?");
 
   // 1. Category quick-pick (max 3 options: Fresh / Frozen / Cold Drinks)
   const asksProductCategory =
+    hasQuestion &&
     (/\b(?:which|what|choose|select|pick)\b[^?\n]{0,45}\bcategory\b/i.test(reply) ||
       /\bcategory\b[^?\n]{0,45}\?/i.test(reply)) &&
     (/\b(?:fresh|frozen|cold\s*drinks?)\b/i.test(rLower) ||
@@ -2193,86 +2792,65 @@ export function synthesizeA2uiQuickPickFromReply(
     !/\b(?:expense|borrow|due|udhar|udhaar|cost)\b/i.test(rLower);
 
   if (asksProductCategory) {
-    const subtitle = hint.name
-      ? `Which section should ${hint.name} go in?`
-      : "Which section should this product go in?";
-    const actionCtx: Record<string, unknown> = {
-      sendAsMessage: true,
-      category: { path: "/choice" },
-      ...(hint.name ? { productName: hint.name } : {}),
-      ...(hint.price !== undefined ? { price: hint.price } : {}),
-      ...(hint.stock !== undefined ? { stock: hint.stock } : {}),
-    };
-
-    return normalizeA2uiEnvelopes(
-      [
-        {
-          version: BUZZ_A2UI_PROTOCOL_VERSION,
-          createSurface: {
-            surfaceId,
-            catalogId: BUZZ_A2UI_CATALOG_ID,
-          },
-        },
-        {
-          version: BUZZ_A2UI_PROTOCOL_VERSION,
-          updateComponents: {
-            surfaceId,
-            components: [
-              {
-                id: "root",
-                component: "Card",
-                kicker: "CATEGORY",
-                title: "Choose category",
-                subtitle,
-                child: "col",
-              },
-              {
-                id: "col",
-                component: "Column",
-                children: ["picker", "confirm"],
-              },
-              {
-                id: "picker",
-                component: "ChoicePicker",
-                variant: "mutuallyExclusive",
-                options: [
-                  { label: "Fresh", value: "fresh" },
-                  { label: "Frozen", value: "frozen" },
-                  { label: "Cold Drinks", value: "cold drinks" },
-                ],
-                value: { path: "/choice" },
-              },
-              { id: "confirm_txt", component: "Text", text: "Confirm" },
-              {
-                id: "confirm",
-                component: "Button",
-                child: "confirm_txt",
-                variant: "primary",
-                fullWidth: true,
-                action: {
-                  event: {
-                    name: "choose_category",
-                    context: actionCtx,
-                  },
-                },
-              },
-            ],
-          },
-        },
-        {
-          version: BUZZ_A2UI_PROTOCOL_VERSION,
-          updateDataModel: {
-            surfaceId,
-            value: { choice: ["fresh"] },
-          },
-        },
+    return buildQuickPickA2uiCard({
+      surfaceId,
+      kicker: "CATEGORY",
+      title: "Choose category",
+      subtitle: hint.name
+        ? `Which section should ${hint.name} go in?`
+        : "Which section should this product go in?",
+      options: [
+        { label: "Fresh", value: "fresh" },
+        { label: "Frozen", value: "frozen" },
+        { label: "Cold Drinks", value: "cold drinks" },
       ],
-      surfaceId
-    );
+      defaultValue: "fresh",
+      actionName: "choose_category",
+      extraContext: {
+        category: { path: "/choice" },
+        ...(hint.name ? { productName: hint.name } : {}),
+        ...(hint.price !== undefined ? { price: hint.price } : {}),
+        ...(hint.stock !== undefined ? { stock: hint.stock } : {}),
+      },
+    });
   }
 
-  // 2. Stock / quantity quick-pick (max 3 options: +25 units, +50 units, Custom)
+  // 2. Price quick-pick (max 3 options: ₹20, ₹50, Custom)
+  const asksPrice =
+    hasQuestion &&
+    /\b(?:what|which|how\s+much)\b[^?\n]{0,35}\b(?:price|rate|selling\s+price|cost|mrp)\b/i.test(
+      rLower
+    ) &&
+    !/\b(?:how\s+much\s+(?:revenue|sales?|profit|did\s+we\s+(?:make|earn|sell)))\b/i.test(rLower);
+
+  if (asksPrice) {
+    return buildQuickPickA2uiCard({
+      surfaceId,
+      kicker: "PRICE",
+      title: "Choose selling price",
+      subtitle: hint.name
+        ? `What price should ${hint.name} be sold at?`
+        : "What selling price would you like to set?",
+      options: [
+        { label: "₹20", value: "20" },
+        { label: "₹50", value: "50" },
+        { label: "Custom", value: "custom" },
+      ],
+      defaultValue: "20",
+      actionName: "choose_price",
+      customMode: "currency",
+      customPlaceholder: "Enter price in ₹...",
+      extraContext: {
+        price: { path: "/choice" },
+        ...(hint.name ? { productName: hint.name } : {}),
+        ...(hint.stock !== undefined ? { stock: hint.stock } : {}),
+      },
+    });
+  }
+
+  // 3. Stock / quantity quick-pick (max 3 options: +25 units, +50 units, Custom)
   const asksStockQty =
+    hasQuestion &&
     /\b(?:how\s+many\s+(?:units?|pcs?|pieces?|stock|more)|how\s+much\s+stock|(?:what|which)\s+(?:is\s+the\s+)?(?:initial\s+)?(?:stock|quantity|qty)|quantity\s+to\s+(?:add|restock|set)|restock\s+(?:amount|quantity|units?))\b/i.test(
       rLower
     ) &&
@@ -2281,162 +2859,116 @@ export function synthesizeA2uiQuickPickFromReply(
     );
 
   if (asksStockQty) {
-    const isInitialStock = /\binitial\s+stock\b/i.test(rLower) || /\badd\s+(?:a\s+)?(?:new\s+)?product\b/i.test(pLower);
-    const subtitle = hint.name
-      ? isInitialStock
-        ? `Starting stock for ${hint.name}?`
-        : `How many units to add to ${hint.name}?`
-      : "How many units would you like to add?";
-
-    const actionCtx: Record<string, unknown> = {
-      sendAsMessage: true,
-      intent: isInitialStock ? "initial_stock" : "restock",
-      quantity: { path: "/qty" },
-      ...(hint.name ? { productName: hint.name } : {}),
-      ...(hint.price !== undefined ? { price: hint.price } : {}),
-    };
-
-    return normalizeA2uiEnvelopes(
-      [
-        {
-          version: BUZZ_A2UI_PROTOCOL_VERSION,
-          createSurface: {
-            surfaceId,
-            catalogId: BUZZ_A2UI_CATALOG_ID,
-          },
-        },
-        {
-          version: BUZZ_A2UI_PROTOCOL_VERSION,
-          updateComponents: {
-            surfaceId,
-            components: [
-              {
-                id: "root",
-                component: "Card",
-                kicker: isInitialStock ? "INITIAL STOCK" : "RESTOCK",
-                title: "Choose stock quantity",
-                subtitle,
-                child: "col",
-              },
-              {
-                id: "col",
-                component: "Column",
-                children: ["picker", "confirm"],
-              },
-              {
-                id: "picker",
-                component: "ChoicePicker",
-                variant: "mutuallyExclusive",
-                options: [
-                  { label: "+25 units", value: "25" },
-                  { label: "+50 units", value: "50" },
-                  { label: "Custom", value: "custom" },
-                ],
-                value: { path: "/qty" },
-              },
-              { id: "confirm_txt", component: "Text", text: "Confirm" },
-              {
-                id: "confirm",
-                component: "Button",
-                child: "confirm_txt",
-                variant: "primary",
-                fullWidth: true,
-                action: {
-                  event: {
-                    name: "choose_stock",
-                    context: actionCtx,
-                  },
-                },
-              },
-            ],
-          },
-        },
-        {
-          version: BUZZ_A2UI_PROTOCOL_VERSION,
-          updateDataModel: {
-            surfaceId,
-            value: { qty: ["25"] },
-          },
-        },
+    const isInitialStock =
+      /\binitial\s+stock\b/i.test(rLower) ||
+      /\badd\s+(?:a\s+)?(?:new\s+)?product\b/i.test(pLower);
+    return buildQuickPickA2uiCard({
+      surfaceId,
+      kicker: isInitialStock ? "INITIAL STOCK" : "RESTOCK",
+      title: "Choose stock quantity",
+      subtitle: hint.name
+        ? isInitialStock
+          ? `Starting stock for ${hint.name}?`
+          : `How many units to add to ${hint.name}?`
+        : "How many units would you like to add?",
+      options: [
+        { label: "+25 units", value: "25" },
+        { label: "+50 units", value: "50" },
+        { label: "Custom", value: "custom" },
       ],
-      surfaceId
-    );
+      defaultValue: "25",
+      actionName: "choose_stock",
+      customMode: "units",
+      customPlaceholder: "Enter custom quantity...",
+      extraContext: {
+        intent: isInitialStock ? "initial_stock" : "restock",
+        quantity: { path: "/choice" },
+        ...(hint.name ? { productName: hint.name } : {}),
+        ...(hint.price !== undefined ? { price: hint.price } : {}),
+      },
+    });
   }
 
-  // 3. Expense category quick-pick (max 3 options: Expense / Borrow / Due)
+  // 4. Expense category quick-pick (max 3 options: Expense / Borrow / Due)
   const asksExpenseCategory =
+    hasQuestion &&
     /\b(?:category|type)\b[^?\n]{0,45}\?/i.test(reply) &&
     /\b(?:expense|borrow|due|udhar|udhaar)\b/i.test(rLower);
 
   if (asksExpenseCategory) {
-    return normalizeA2uiEnvelopes(
-      [
-        {
-          version: BUZZ_A2UI_PROTOCOL_VERSION,
-          createSurface: {
-            surfaceId,
-            catalogId: BUZZ_A2UI_CATALOG_ID,
-          },
-        },
-        {
-          version: BUZZ_A2UI_PROTOCOL_VERSION,
-          updateComponents: {
-            surfaceId,
-            components: [
-              {
-                id: "root",
-                component: "Card",
-                kicker: "OTHER COSTS",
-                title: "Choose category",
-                subtitle: "How should this entry be categorized?",
-                child: "col",
-              },
-              {
-                id: "col",
-                component: "Column",
-                children: ["picker", "confirm"],
-              },
-              {
-                id: "picker",
-                component: "ChoicePicker",
-                variant: "mutuallyExclusive",
-                options: [
-                  { label: "Expense", value: "expense" },
-                  { label: "Borrow", value: "borrow" },
-                  { label: "Due", value: "due" },
-                ],
-                value: { path: "/choice" },
-              },
-              { id: "confirm_txt", component: "Text", text: "Confirm" },
-              {
-                id: "confirm",
-                component: "Button",
-                child: "confirm_txt",
-                variant: "primary",
-                fullWidth: true,
-                action: {
-                  event: {
-                    name: "choose_expense_category",
-                    context: {
-                      sendAsMessage: true,
-                      category: { path: "/choice" },
-                    },
-                  },
-                },
-              },
-            ],
-          },
-        },
-        {
-          version: BUZZ_A2UI_PROTOCOL_VERSION,
-          updateDataModel: {
-            surfaceId,
-            value: { choice: ["expense"] },
-          },
-        },
+    return buildQuickPickA2uiCard({
+      surfaceId,
+      kicker: "OTHER COSTS",
+      title: "Choose category",
+      subtitle: "How should this entry be categorized?",
+      options: [
+        { label: "Expense", value: "expense" },
+        { label: "Borrow", value: "borrow" },
+        { label: "Due", value: "due" },
       ],
-      surfaceId
+      defaultValue: "expense",
+      actionName: "choose_expense_category",
+      extraContext: {
+        category: { path: "/choice" },
+      },
+    });
+  }
+
+  // 5. General AI recommendation / selection lists (e.g. "Which product should I add?" -> AI lists 3-5 items)
+  const invitesUserChoice =
+    /\b(?:which\s+(?:one|product|item|option)|would\s+you\s+like\s+to\s+(?:add|pick|choose|restock|try|select)|let\s+me\s+know\s+which|pick\s+one|choose\s+(?:one|from)|want\s+me\s+to\s+add)\b/i.test(
+      rLower
+    ) ||
+    /\b(?:which\s+(?:product|item|snack|drink)s?\s+(?:should|can)\s+i\s+(?:add|sell|stock)|suggest\s+(?:some\s+)?(?:products?|items?|snacks?|drinks?)|recommend\s+(?:some\s+)?(?:products?|items?))\b/i.test(
+      pLower
     );
+
+  if (invitesUserChoice) {
+    const extractedItems = extractListOptionsFromReply(reply);
+    if (extractedItems.length >= 2) {
+      const wantsToAdd =
+        /\b(?:add|new\s+product|sell|introduce|menu|catalog)\b/i.test(`${pLower} ${rLower}`);
+      const wantsToRestock =
+        !wantsToAdd && /\b(?:restock|low\s+stock|out\s+of\s+stock|refill)\b/i.test(`${pLower} ${rLower}`);
+
+      const topTwo = extractedItems.slice(0, 2);
+      const options: QuickPickOptionSpec[] =
+        extractedItems.length === 2 && !wantsToAdd
+          ? topTwo
+          : [
+              ...topTwo,
+              {
+                label: "Custom",
+                value: "custom",
+                hint: wantsToAdd ? "Type your own" : undefined,
+              },
+            ];
+
+      return buildQuickPickA2uiCard({
+        surfaceId,
+        kicker: wantsToAdd ? "SUGGESTIONS" : wantsToRestock ? "RESTOCK" : "CHOOSE OPTION",
+        title: wantsToAdd
+          ? "Pick a product to add"
+          : wantsToRestock
+            ? "Pick an item to restock"
+            : "Choose an option",
+        subtitle: wantsToAdd
+          ? "Select one to start adding, or type your own"
+          : wantsToRestock
+            ? "Which product would you like to restock?"
+            : "Pick one to continue",
+        options,
+        defaultValue: options[0].value,
+        actionName: "pick_option",
+        customMode: "text",
+        customPlaceholder: wantsToAdd ? "Type a product name..." : "Type your choice...",
+        sendTemplate: wantsToAdd
+          ? "Add {choice}"
+          : wantsToRestock
+            ? "Restock {choice}"
+            : "{choice}",
+      });
+    }
   }
 
   return undefined;

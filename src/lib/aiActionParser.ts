@@ -446,7 +446,7 @@ export function stripStreamingJsonTail(accumulatedRaw: string): string {
   return cleanText
     .replace(/```(?:a2ui|a2ui-jsonl|action|json)?\s*[\s\S]*$/gi, "")
     .replace(
-      /\{\s*"(?:createSurface|updateComponents|updateDataModel|deleteSurface|type|actionType|name|productName|products|title)"[\s\S]*$/gi,
+      /\{\s*"(?:createSurface|updateComponents|updateDataModel|deleteSurface|kicker|options|choices|sendTemplate|confirmLabel|customMode|type|actionType|name|productName|products|title)"[\s\S]*$/gi,
       ""
     )
     .replace(

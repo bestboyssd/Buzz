@@ -1,4 +1,4 @@
-# Handover & Architecture Guide — Buzz POS (`v1.4.5`)
+# Handover & Architecture Guide — Buzz POS (`v1.4.6`)
 
 > [!WARNING]
 > ### 🛑 CRITICAL AGENT RULES — READ FIRST
@@ -13,7 +13,7 @@
 >      1. Pull latest changes from the GitHub repo (`git pull origin main`).
 >      2. Build web assets (`npm run build`) and sync Capacitor (`npx cap sync android`).
 >      3. Build the Android APK (`cd android && ./gradlew assembleDebug` or release build).
->      4. Upload/publish the APK to GitHub Releases under tag `vX.Y.Z` (matching the version in `package.json` / `metadata.json`, e.g., `v1.4.5`) with only the `Buzz-vX.Y.Z.apk` asset (do not upload generic `Buzz.apk` and never upload any experimental `Buzz-Exp` APK).
+>      4. Upload/publish the APK to GitHub Releases under tag `vX.Y.Z` (matching the version in `package.json` / `metadata.json`, e.g., `v1.4.6`) with only the `Buzz-vX.Y.Z.apk` asset (do not upload generic `Buzz.apk` and never upload any experimental `Buzz-Exp` APK).
 >    * When the user says **`update`**:
 >      1. Verify you are on `main` and **no experimental files** (`exp/security`, `buzz-exp`, `buzz-ai-exp`, `.firebaserc`, `android/app/google-services.json`, `.gravitas/`) are included.
 >      2. Stage only the production-ready changed files (`git add <files>`), commit with a clear message (`git commit -m "..."`), and push to `origin/main` (`git push origin main`).
@@ -21,15 +21,16 @@
 > ---
 >
 > > [!IMPORTANT]
-> > ### 🔍 NEXT ACTION FOR GOOGLE AI STUDIO — INTEGRATE GOOGLE A2UI (AGENT-TO-USER INTERFACE)
-> > * **Completed in `2723764` (`[x]`)**: Offline Conflict Safety hardening (`offlineBillSyncOps.ts`, `offlineConflictUtils.ts`, Udhar `other_costs` retry/force-approve restoration) and JSON Backup/Restore (`backupRestoreUtils.ts`, `Admin.tsx` `replaceExisting` & custom dates in Udhar records).
-> > * **Active Task (`[ ]`) — Implement Google A2UI in Buzz AI**: Follow **Section 7 (`🚀 PRIORITY TASK FOR GOOGLE AI STUDIO: GOOGLE A2UI INTEGRATION`)** at the bottom of this file to let Buzz AI generate and stream interactive A2UI JSON UI components (dialogs, forms, buttons, cards, tables) natively inside our React 19 + TypeScript + Tailwind v4 chat UI while preserving **all** existing POS features, streaming, chat history, theme support, and security guards.
-> > * **Experimental Isolation Reminder**: Local `exp/security` (`Buzz Exp`, `com.smartrooti.billing.exp`, `buzz-exp`, `buzz-ai-exp`) remains local-only on the owner's phone. Keep all A2UI work scoped cleanly on `main` using `buzz-8521` / `tidy-byte-g5xj8` / `https://buzz-ai.dassusuman2009.workers.dev`.
-> 7. **🚀 MANDATORY ANTIGRAVITY CLOUDFLARE SERVER & APK DEPLOYMENT DIRECTIVE (`v1.4.5`)** — *See `/ANTIGRAVITY_PROMPT.md` for the ready-to-paste Antigravity deployment checklist*:
->    * [x] **Redeploy `cloudflare-worker/buzz-ai.mjs` (`v1.4.5`) to Cloudflare (`https://buzz-ai.dassusuman2009.workers.dev`, Account `004b1e645593363772bd49517a72bd63`)**:
+> > ### ✅ COMPLETED IN `v1.4.6` — GOOGLE A2UI INTERACTIVE CARDS & ZERO-ASSUMPTION BUZZ AI
+> > * **Completed (`[x]`)**: Integrated Google A2UI (`@a2ui/react`, `@a2ui/web_core` v0.9) into Buzz AI with minimal 1-card-at-a-time, max-3-option picker cards (including `Custom` inputs for price `₹`, stock `units`, and freeform text + Enter-to-confirm + right-aligned hints), autonomous AI compact card authoring (`sendTemplate` / `customMode`), and zero-assumption interception (`interceptAssumedProductAction`) so Buzz AI never guesses missing price, stock, or category.
+> > * **Experimental Isolation Reminder**: Local `exp/security` (`Buzz Exp`, `com.smartrooti.billing.exp`, `buzz-exp`, `buzz-ai-exp`) remains local-only on the owner's phone. Keep all work scoped cleanly on `main` using `buzz-8521` / `tidy-byte-g5xj8` / `https://buzz-ai.dassusuman2009.workers.dev`.
+> 7. **🚀 MANDATORY ANTIGRAVITY CLOUDFLARE SERVER & APK DEPLOYMENT DIRECTIVE (`v1.4.6`)** — *See `/ANTIGRAVITY_PROMPT.md` for the ready-to-paste Antigravity deployment checklist*:
+>    * [ ] **Redeploy `cloudflare-worker/buzz-ai.mjs` (`v1.4.6`) to Cloudflare (`https://buzz-ai.dassusuman2009.workers.dev`, Account `004b1e645593363772bd49517a72bd63`)**:
+>      * Includes **Autonomous Compact A2UI Cards & Zero-Assumption Buzz AI (`v1.4.6`)**:
+>        * Teaches the compact 1-card, max-3-option `a2ui` picker grammar (`kicker`, `title`, `subtitle`, `options` with optional `hint`, `customMode`, `sendTemplate`) on every turn so Buzz AI can create interactive cards for product suggestions, price/stock/category pickers, or any follow-up choice while forbidding silent assumptions on missing fields.
+>        * Extracts both standard A2UI v0.9 JSONL and compact card objects cleanly in `extractA2uiFromTextWorker`, and updates Worker `/api/health` and system prompt version awareness to **`v1.4.6`**.
 >      * Includes **Video Attachment Processing & AI Queue Dispatch Fixes (`v1.4.5`)**:
 >        * Supports video inline parts & keyframe snapshots (`extractImageInlineParts`), recent attachment history forwarding, uniform/black canvas detection in `mediaAndSpeechUtils.ts` & `AdminAIAssistant.tsx`, and prevents auto-dispatching queued AI messages while generating or preparing attachments.
->        * Updates Worker `/api/health` and system prompt version awareness to **`v1.4.5`**.
 >      * Includes **Partial Payment & Udhar Split Ledger, Udhar Category Alignment & 12:00 AM IST Digest Accuracy (`v1.4.4`)**:
 >        * Preserves `udharPaidAmount` and `udharAmount` inside `handleStoreSync()` (`STORE_BILLS_KV_KEY`) and updates `runNightlyBackupAndDigest()` so the collected cash portion (`udharPaidAmount`) of partial-Udhar bills is included in daily revenue while only the unpaid `udharAmount` remains on Udhar.
 >        * Normalizes `"udhar"` / `"udhaar"` to `"borrow"` in `normalizeActionWorker()` and labels `borrow` as `"Udhar"` across Buzz AI system prompts.
@@ -43,9 +44,9 @@
 >        * Compacted `buildStoreSystemPrompt` by ~75% using intent-scoped sections and explicit **Creator & Developer Awareness (`Susuman Das, email: dassusuman2009@gmail.com`)** and **App Version Awareness (`v1.4.4`)**.
 >      * Includes **Frozen Item Low-Stock Threshold (`<= 50` for Frozen items only)**, **Per-Account Cross-Device Event Acknowledgment (`POST /api/events/ack`)**, **Cross-Device Edge AI Chat History Sync (`GET/POST /api/chat/history`)**, and `collectBatchExpiryEvents()`.
 >      * Continues using **ONLY `gemini-3.5-flash-lite`** for `/api/gemini/chat`, `/api/gemini/chat-stream`, `/api/gemini/transcribe`, and `/api/gemini/analyze-media`, and **`gemini-3.8-flash-lite-tts`** (`"Kore"` voice) for `/api/gemini/tts`.
->    * [x] **Build Native Android APK (`Buzz-v1.4.5.apk`) & Publish to GitHub Release `v1.4.5`**:
->      * Includes **Long-Press `Put on Udhar` Partial Payment & Udhar Split Modal** (`src/pages/Checkout.tsx`, `src/lib/firestore/costBatchUtils.ts`, `src/lib/firestore/billCheckoutOps.ts`, `src/lib/receiptHelpers.ts`, `src/lib/printerManager.ts`, `src/components/BillReceiptModal.tsx` — holding `Put on Udhar` for `480ms` opens the dedicated Partial Payment & Udhar modal with live `Paid Now` & `On Udhar` bidirectional inputs clamped to `[0, billTotal]`, 3-part flex-col layout with a pinned `grid-cols-2` symmetrical equal-height `h-11` footer (`Cancel` + `Save · ₹X Udhar`) that never clips when the Android soft keyboard opens, records only the unpaid `udharAmount` in Other Costs under `Udhar`, and renders the exact split across receipts, Bluetooth thermal prints, All Bills, History, Analytics, and Z-Report), **History & All Bills `Pending Sync` + `Partial Udhar` Alignment** (`src/pages/History.tsx`, `src/pages/AllBills.tsx` — keeps `PENDING SYNC` directly beside `#billId`, places `Partial Udhar (₹X Due)` / `On Udhar` on its own line under `#billId`, and removes the truncated `· Paid...` suffix from the timestamp row), **Analytics 30-Day Gross Sales Z-Report Date Anchor & 6 X-Axis Ticks** (`src/pages/Analytics.tsx`, `src/lib/adminAccountUtils.ts` — `resolve30DayChartAnchorDate` ends at Yesterday when 0 bills exist today and Today when `>= 1` bill exists today, with 6 bottom date ticks `[1, 6, 11, 17, 22, 29]` and right-aligned `textAnchor="end"` on index 29 so the last date never clips off-screen), **Zero-Swap Catalog Sorting & Restored SQLite-First Native SplashScreen (`v1.4.4` Splashscreen Fix)** (`capacitor.config.ts`, `scripts/patch-capacitor-android.mjs`, `android/app/src/main/res/values/styles.xml`, `android/app/src/main/res/values-night/styles.xml`, `src/lib/ProductsContext.tsx`, `src/pages/Home.tsx`, `src/lib/BillsContext.tsx`, `src/lib/capacitor.ts`, `src/App.tsx` — keeps deterministic `sortCatalogProducts` + `syncCatalogSalesCountsFromBills` while restoring the original `v1.4.4` (`fceb423`) Capacitor splash screen settings/styles/unpatched `SplashScreen.java` (`launchFadeOutDuration: 180`, `splashFullScreen: true`, `splashImmersive: true`, `600ms` safety cap in `App.tsx`, `300ms` hide in `capacitor.ts`) and immediate SQLite hydration `setLoading(false)` in `ProductsContext` and `BillsContext` with background Firestore sync so the app never hangs on startup), **Unslopped Data Management Modal** (`src/pages/Admin.tsx` — removed `Connected Database` and `Direct Cloud Recovery`, keeping a redesigned `Complete snapshot (JSON)` backup & restore card), **Force Logout All (Including Triggering Admin)** (`src/pages/Admin.tsx`, `src/lib/AuthContext.tsx` — `handleForceLogoutAll` logs out every signed-in account across all phones/tabs, including the admin who triggered it), **Other Costs `Borrow` -> `Udhar` Rename, Sticky Date Section Headers & White Border Flash Fix** (`src/pages/OtherCosts.tsx`, `src/index.css`), and **100+ Failure-Scenario Audit & 8 Edge-Case Bug Fixes**.
->      * Run `npx tsx --test --test-force-exit src/lib/*.test.ts`, `npm run build`, `npx cap sync android`, `node scripts/patch-capacitor-android.mjs`, `cd android && ./gradlew assembleDebug` (or `assembleRelease`), and upload `Buzz-v1.4.5.apk` to GitHub Release `v1.4.5`.
+>    * [ ] **Build Native Android APK (`Buzz-v1.4.6.apk`) & Publish to GitHub Release `v1.4.6`**:
+>      * Includes **Buzz AI Interactive A2UI Quick-Pick Cards & Zero-Assumption Safeguards (`v1.4.6`)** (`src/lib/a2uiProtocol.ts`, `src/components/ai/a2uiCatalog.tsx`, `src/components/ai/BuzzA2uiMessageSurface.tsx`, `src/components/AdminAIAssistant.tsx`, `src/lib/aiActionParser.ts`, `cloudflare-worker/buzz-ai.mjs`, `server.ts` — minimal 1-card-at-a-time, max-3-option picker cards with right-aligned option hints, `₹` / `units` / text `Custom` inputs, Enter-to-confirm, autonomous AI compact card authoring via `sendTemplate`, and `interceptAssumedProductAction` to prevent silent assumptions on missing price/stock/category), plus all `v1.4.5` video/media fixes and `v1.4.4` Partial Udhar, Z-Report, and SplashScreen updates.
+>      * Run `npx tsx --test --test-force-exit src/lib/*.test.ts`, `npm run build`, `npx cap sync android`, `node scripts/patch-capacitor-android.mjs`, `cd android && ./gradlew assembleDebug` (or `assembleRelease`), and upload `Buzz-v1.4.6.apk` to GitHub Release `v1.4.6`.
 > 8. **✅ NOTIFICATION SYSTEM AUDIT & FIXES COMPLETED (`v1.4.1`)**:
 >    * [x] **Native Android Background Single-Owner Lock & Hidden WebView Guard (`BuzzNotificationWorker.java`, `MainActivity.java`, `cloudflareEvents.ts`, `utils.ts`, `main.tsx`)**:
 >      * Fixed a bug where `MainActivity.onPause()` calling `resumeTimers()` kept the WebView WebSocket alive while backgrounded (`document.visibilityState !== "visible"`), causing `handleIncomingCloudflareEvent` and `showLocalNotification` to advance `last_cf_cursor` and mark alerts handled in `BuzzNativeAlertPrefs` before returning early on `Capacitor.isNativePlatform()`, silently swallowing background Android notifications.
@@ -80,15 +81,15 @@
 ---
 
 ## 📱 1. Application Overview & Tech Stack
-* **App Name**: Buzz (`Buzz - v1.4.5`)
+* **App Name**: Buzz (`Buzz - v1.4.6`)
 * **Android Package / Namespace**: `com.smartrooti.billing`
-* **Version**: `1.4.5` (`versionCode 145`, `versionName "1.4.5"`) synchronized across:
-  * `package.json` (`"version": "1.4.5"`)
-  * `metadata.json` (`"name": "Buzz - v1.4.5"`)
-  * `index.html` (`<title>Buzz - v1.4.5</title>`)
-  * `android/app/build.gradle` (`versionCode 145`, `versionName "1.4.5"`)
-  * `cloudflare-worker/buzz-ai.mjs` (`version: "1.4.5"`)
-  * `src/lib/versionCheck.ts` (`getInitialBundledVersion()` resolves the highest semver between `package.json` and `metadata.json`, returning `"1.4.5"`)
+* **Version**: `1.4.6` (`versionCode 146`, `versionName "1.4.6"`) synchronized across:
+  * `package.json` (`"version": "1.4.6"`)
+  * `metadata.json` (`"name": "Buzz - v1.4.6"`)
+  * `index.html` (`<title>Buzz - v1.4.6</title>`)
+  * `android/app/build.gradle` (`versionCode 146`, `versionName "1.4.6"`)
+  * `cloudflare-worker/buzz-ai.mjs` (`version: "1.4.6"`)
+  * `src/lib/versionCheck.ts` (`getInitialBundledVersion()` resolves the highest semver between `package.json` and `metadata.json`, returning `"1.4.6"`)
   * `src/pages/Settings.tsx` (`getAppVersion()` resolves via `versionCheck.ts` / `package.json`)
 * **Core Tech Stack**:
   * **Frontend**: React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + `motion/react` + `lucide-react` + `recharts`.

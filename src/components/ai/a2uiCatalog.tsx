@@ -287,6 +287,21 @@ const BuzzButtonApi = {
   }),
 };
 
+const BuzzChoicePickerApi = {
+  name: ChoicePickerApi.name,
+  schema: ChoicePickerApi.schema.extend({
+    options: z.array(
+      z.object({
+        label: CommonSchemas.DynamicString,
+        value: z.string(),
+        hint: CommonSchemas.DynamicString.optional(),
+      })
+    ),
+    customMode: z.enum(["text", "number", "currency", "units"]).optional(),
+    customPlaceholder: CommonSchemas.DynamicString.optional(),
+  }),
+};
+
 const BadgeApi = {
   name: "Badge",
   schema: z.object({
@@ -442,16 +457,19 @@ const BuzzCard = createComponentImplementation(
     const hasHeader = Boolean(props.title || props.subtitle || kickerText);
 
     return (
-      <div className="w-full min-w-0 max-w-full rounded-2xl bg-white dark:bg-[#0c0f18] border border-slate-200/90 dark:border-white/[0.11] shadow-xs shadow-slate-900/[0.04] dark:shadow-black/30 p-4 sm:p-5 overflow-hidden">
+      <div
+        data-buzz-a2ui-card="true"
+        className="w-full min-w-0 max-w-full rounded-2xl bg-white dark:bg-[#0b0e17] border border-slate-200/90 dark:border-white/[0.11] shadow-xs shadow-slate-900/[0.04] dark:shadow-black/35 p-4 sm:p-[18px] overflow-hidden"
+      >
         {hasHeader ? (
           <div className="mb-3.5 space-y-1">
             {kickerText ? (
-              <p className="text-[10px] font-semibold uppercase tracking-[0.09em] text-slate-400 dark:text-slate-500 leading-tight [overflow-wrap:anywhere]">
+              <p className="text-[10px] font-semibold uppercase tracking-[0.11em] text-slate-400 dark:text-slate-500 leading-tight [overflow-wrap:anywhere]">
                 {kickerText}
               </p>
             ) : null}
             {props.title ? (
-              <h4 className="text-[15px] sm:text-base font-bold tracking-tight text-slate-900 dark:text-white leading-snug [overflow-wrap:anywhere]">
+              <h4 className="text-[15px] sm:text-base font-semibold tracking-[-0.015em] text-slate-900 dark:text-white leading-snug [overflow-wrap:anywhere]">
                 {String(props.title)}
               </h4>
             ) : null}
@@ -562,6 +580,7 @@ const BuzzButton = createComponentImplementation(
       <button
         ref={accessibilityRef as React.Ref<HTMLButtonElement>}
         type="button"
+        data-buzz-primary-confirm={variant === "primary" ? "true" : undefined}
         disabled={!isValid}
         onClick={handleClick}
         className={`inline-flex items-center justify-center gap-1.5 min-h-[42px] px-5 py-2.5 rounded-full border text-[13px] cursor-pointer select-none whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-400/60 dark:focus-visible:ring-white/40 disabled:opacity-45 disabled:cursor-not-allowed [&_p]:!text-inherit [&_p]:!font-inherit [&_p]:!leading-none ${
@@ -744,7 +763,7 @@ function capChoiceOptions<T extends { value?: unknown; label?: unknown }>(
 }
 
 const BuzzChoicePicker = createComponentImplementation(
-  ChoicePickerApi,
+  BuzzChoicePickerApi,
   ({ props, accessibilityRef, validationErrorsRef }) => {
     const groupId = useId();
     const customInputId = useId();
@@ -773,7 +792,11 @@ const BuzzChoicePicker = createComponentImplementation(
       typeof props.setValue === "function" ? boundSelection : localSelection;
     const isSingle = props.variant === "mutuallyExclusive";
     const isChips = props.displayStyle === "chips";
-    const rawOptions = Array.isArray(props.options) ? props.options : [];
+    const rawOptions = (Array.isArray(props.options) ? props.options : []) as Array<{
+      label?: unknown;
+      value: string;
+      hint?: unknown;
+    }>;
     const cappedOptions = useMemo(() => capChoiceOptions(rawOptions, 3), [rawOptions]);
     const errors = Array.isArray(props.validationErrors) ? props.validationErrors : [];
 
@@ -794,17 +817,48 @@ const BuzzChoicePicker = createComponentImplementation(
       });
     }, [customOption, selected]);
 
-    const isNumericPicker = useMemo(() => {
-      const labelStr = String(props.label ?? "").toLowerCase();
-      if (/(stock|qty|quantity|units?|price|amount|count|rs|₹)/i.test(labelStr)) {
-        return true;
+    const resolvedCustomMode = useMemo<"text" | "number" | "currency" | "units">(() => {
+      if (
+        props.customMode === "currency" ||
+        props.customMode === "units" ||
+        props.customMode === "number" ||
+        props.customMode === "text"
+      ) {
+        return props.customMode;
       }
-      return cappedOptions.some(
-        (opt) =>
-          !isCustomChoiceOption(opt) &&
-          /[+-]?\d/.test(String(opt.label ?? opt.value ?? ""))
-      );
-    }, [props.label, cappedOptions]);
+      const labelStr = String(props.label ?? "").toLowerCase();
+      const nonCustomLabels = cappedOptions
+        .filter((opt) => !isCustomChoiceOption(opt))
+        .map((opt) => String(opt.label ?? opt.value ?? ""));
+      if (
+        /(price|rate|mrp|amount|rs|₹)/i.test(labelStr) ||
+        nonCustomLabels.some((s) => /₹|\brs\.?/i.test(s))
+      ) {
+        return "currency";
+      }
+      if (
+        /(stock|qty|quantity|units?|pcs)/i.test(labelStr) ||
+        nonCustomLabels.some((s) => /\bunits?\b|^\+\d+$/i.test(s))
+      ) {
+        return "units";
+      }
+      if (nonCustomLabels.length > 0 && nonCustomLabels.every((s) => /^[+-]?\d+(?:\.\d+)?$/.test(s.trim()))) {
+        return "number";
+      }
+      return "text";
+    }, [props.customMode, props.label, cappedOptions]);
+
+    const isNumericInput = resolvedCustomMode !== "text";
+
+    const resolvedPlaceholder = useMemo(() => {
+      if (typeof props.customPlaceholder === "string" && props.customPlaceholder.trim()) {
+        return props.customPlaceholder.trim();
+      }
+      if (resolvedCustomMode === "currency") return "Enter price...";
+      if (resolvedCustomMode === "units") return "Enter quantity...";
+      if (resolvedCustomMode === "number") return "Enter custom value...";
+      return "Type your own choice...";
+    }, [props.customPlaceholder, resolvedCustomMode]);
 
     const filteredOptions = useMemo(() => {
       if (!props.filterable || !query.trim()) return cappedOptions;
@@ -880,6 +934,18 @@ const BuzzChoicePicker = createComponentImplementation(
       }
     };
 
+    const handleCustomKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      const cardEl = e.currentTarget.closest('[data-buzz-a2ui-card="true"]');
+      const confirmBtn = cardEl?.querySelector<HTMLButtonElement>(
+        'button[data-buzz-primary-confirm="true"]'
+      );
+      if (confirmBtn && !confirmBtn.disabled) {
+        confirmBtn.click();
+      }
+    };
+
     return (
       <fieldset
         ref={accessibilityRef as React.Ref<HTMLFieldSetElement>}
@@ -925,16 +991,22 @@ const BuzzChoicePicker = createComponentImplementation(
             })}
           </div>
         ) : (
-          <div className="flex flex-col gap-0.5 w-full">
+          <div className="flex flex-col gap-1 w-full">
             {filteredOptions.map((opt, idx) => {
               const isCustom = isCustomChoiceOption(opt);
               const isSelected = isCustom ? isCustomSelected : selected.includes(opt.value);
               const optId = `${groupId}_opt_${idx}`;
+              const hintText =
+                typeof opt.hint === "string" && opt.hint.trim() ? opt.hint.trim() : "";
               return (
                 <label
                   key={opt.value}
                   htmlFor={optId}
-                  className="flex items-center gap-3 min-h-[42px] px-2.5 py-2 -mx-2.5 rounded-xl cursor-pointer transition-colors hover:bg-slate-100/80 dark:hover:bg-white/[0.05] select-none"
+                  className={`flex items-center gap-3 min-h-[42px] px-3 py-2 rounded-xl cursor-pointer transition-all select-none ${
+                    isSelected
+                      ? "bg-slate-100/90 dark:bg-white/[0.075] ring-1 ring-slate-900/[0.08] dark:ring-white/[0.12]"
+                      : "bg-transparent hover:bg-slate-100/60 dark:hover:bg-white/[0.04]"
+                  }`}
                 >
                   <input
                     id={optId}
@@ -954,7 +1026,7 @@ const BuzzChoicePicker = createComponentImplementation(
                       }`}
                     >
                       {isSelected ? (
-                        <span className="w-[7px] h-[7px] rounded-full bg-white dark:bg-[#0c0f18]" />
+                        <span className="w-[7px] h-[7px] rounded-full bg-white dark:bg-[#0b0e17]" />
                       ) : null}
                     </span>
                   ) : (
@@ -970,7 +1042,7 @@ const BuzzChoicePicker = createComponentImplementation(
                     </span>
                   )}
                   <span
-                    className={`text-[13.5px] leading-snug [overflow-wrap:anywhere] ${
+                    className={`text-[13.5px] leading-snug [overflow-wrap:anywhere] min-w-0 ${
                       isSelected
                         ? "font-medium text-slate-950 dark:text-white"
                         : "text-slate-700 dark:text-slate-300"
@@ -978,6 +1050,11 @@ const BuzzChoicePicker = createComponentImplementation(
                   >
                     {String(opt.label)}
                   </span>
+                  {hintText ? (
+                    <span className="ml-auto pl-2 text-[11.5px] font-normal text-slate-400 dark:text-slate-500 truncate max-w-[44%] text-right tabular-nums">
+                      {hintText}
+                    </span>
+                  ) : null}
                 </label>
               );
             })}
@@ -987,27 +1064,64 @@ const BuzzChoicePicker = createComponentImplementation(
         {customOption && isCustomSelected ? (
           <div className="pt-1 w-full min-w-0">
             <label htmlFor={customInputId} className="sr-only">
-              {isNumericPicker ? "Custom quantity" : "Custom value"}
+              {resolvedCustomMode === "currency"
+                ? "Custom price"
+                : resolvedCustomMode === "units"
+                  ? "Custom quantity"
+                  : "Custom value"}
             </label>
-            <input
-              id={customInputId}
-              ref={customInputRef}
-              type={isNumericPicker ? "number" : "text"}
-              inputMode={isNumericPicker ? "decimal" : "text"}
-              min={isNumericPicker ? 1 : undefined}
-              max={isNumericPicker ? 10000 : undefined}
-              value={customText}
-              onChange={(e) => handleCustomInputChange(e.target.value)}
-              placeholder={
-                isNumericPicker
-                  ? "Enter custom quantity..."
-                  : "Type custom option..."
-              }
-              aria-label={isNumericPicker ? "Custom quantity" : "Custom value"}
-              className={`w-full min-w-0 min-h-[40px] rounded-xl border border-slate-200/90 dark:border-white/[0.15] bg-slate-50/80 dark:bg-white/[0.04] px-3.5 py-2 text-[13px] text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-slate-400 dark:focus:border-white/40 transition-colors ${
-                isNumericPicker ? "font-mono tabular-nums" : ""
-              }`}
-            />
+            <div className="relative flex items-center w-full min-w-0">
+              {resolvedCustomMode === "currency" ? (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-3.5 text-[13px] font-mono font-medium text-slate-400 dark:text-slate-500"
+                >
+                  ₹
+                </span>
+              ) : null}
+              <input
+                id={customInputId}
+                ref={customInputRef}
+                type={isNumericInput ? "number" : "text"}
+                inputMode={
+                  resolvedCustomMode === "units"
+                    ? "numeric"
+                    : isNumericInput
+                      ? "decimal"
+                      : "text"
+                }
+                min={isNumericInput ? 1 : undefined}
+                max={isNumericInput ? 10000 : undefined}
+                value={customText}
+                onChange={(e) => handleCustomInputChange(e.target.value)}
+                onKeyDown={handleCustomKeyDown}
+                placeholder={resolvedPlaceholder}
+                aria-label={
+                  resolvedCustomMode === "currency"
+                    ? "Custom price"
+                    : resolvedCustomMode === "units"
+                      ? "Custom quantity"
+                      : "Custom value"
+                }
+                className={`w-full min-w-0 min-h-[42px] rounded-xl border border-slate-200/90 dark:border-white/[0.15] bg-slate-50/80 dark:bg-white/[0.04] py-2 text-[13px] text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-slate-400 dark:focus:border-white/40 transition-colors [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
+                  resolvedCustomMode === "currency"
+                    ? "pl-8 pr-3.5 font-mono tabular-nums"
+                    : resolvedCustomMode === "units"
+                      ? "pl-3.5 pr-14 font-mono tabular-nums"
+                      : isNumericInput
+                        ? "px-3.5 font-mono tabular-nums"
+                        : "px-3.5"
+                }`}
+              />
+              {resolvedCustomMode === "units" ? (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute right-3.5 text-[11.5px] font-medium text-slate-400 dark:text-slate-500"
+                >
+                  units
+                </span>
+              ) : null}
+            </div>
           </div>
         ) : null}
 

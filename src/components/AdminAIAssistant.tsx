@@ -7,6 +7,7 @@ import {
   classifyAndValidateA2uiAction,
   compactA2uiMessagesForPersistence,
   getPrimaryA2uiSurfaceId,
+  interceptAssumedProductAction,
   normalizeA2uiEnvelopes,
   synthesizeA2uiQuickPickFromReply,
   type A2uiActionEventPayload,
@@ -2925,6 +2926,27 @@ export function AdminAIAssistant({
                 rawPrompt
               );
 
+          const recentUserPrompts = newHistory
+            .filter((m) => m.role === "user" && Boolean(m.content?.trim()))
+            .slice(-4)
+            .map((m) => m.content.trim());
+          const interceptedMissing =
+            !isBlockedOrRefused && effectiveAction
+              ? interceptAssumedProductAction(
+                  effectiveAction as unknown as Record<string, unknown>,
+                  recentUserPrompts,
+                  {
+                    hasAttachments: attachmentsToSend.length > 0,
+                    surfaceId: `buzz_${assistantMsgId}`,
+                  }
+                )
+              : null;
+
+          if (interceptedMissing) {
+            effectiveAction = null;
+            effectiveReply = interceptedMissing.promptReply;
+          }
+
           if (effectiveAction && effectiveAction.type === "UPDATE_STOCK" && (effectiveAction as any).cappedAtMaxStock) {
             const maxAdd = Number((effectiveAction as any).maxCanAdd ?? effectiveAction.quantityChange ?? 0);
             const reqAdd = Number((effectiveAction as any).requestedAdded ?? 0);
@@ -2952,12 +2974,14 @@ export function AdminAIAssistant({
             finalPayload.thought ||
             generateDynamicThought(promptText, effectiveReply, storeContext);
 
-          const rawFinalA2ui = [
-            ...(Array.isArray(finalPayload.a2uiMessages) ? finalPayload.a2uiMessages : []),
-            ...(Array.isArray(parsedFinalBubble.a2uiMessages)
-              ? parsedFinalBubble.a2uiMessages
-              : []),
-          ];
+          const rawFinalA2ui = interceptedMissing
+            ? interceptedMissing.a2uiMessages
+            : [
+                ...(Array.isArray(finalPayload.a2uiMessages) ? finalPayload.a2uiMessages : []),
+                ...(Array.isArray(parsedFinalBubble.a2uiMessages)
+                  ? parsedFinalBubble.a2uiMessages
+                  : []),
+              ];
           const synthesizedA2ui =
             !effectiveAction &&
             rawFinalA2ui.length === 0 &&
