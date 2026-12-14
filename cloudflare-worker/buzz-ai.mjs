@@ -76,6 +76,7 @@ const VALID_ACTION_TYPES = new Set([
   "UPDATE_PRODUCT_IMAGE",
   "PURGE_STORE_DATA",
   "ADD_TRANSACTION",
+  "UPDATE_ROLE",
 ]);
 
 const EVENTS_KV_KEY = "events:ring_v2";
@@ -2588,10 +2589,18 @@ async function handleBackupsDownload(url, env) {
 // ============================================================================
 
 function buildStoreSystemPrompt(ctx = {}, rawPrompt = "", history = []) {
+  const cu = ctx.currentUser;
+  // Fail-closed RBAC: only explicitly verified Admins/SuperAdmins receive privileged store history & mutations
+  const isAdminUser = Boolean(cu?.isAdmin || cu?.isSuperAdmin);
   const products = Array.isArray(ctx.products) ? ctx.products : [];
   const recentBills = Array.isArray(ctx.recentBills) ? ctx.recentBills : [];
-  const expenses = Array.isArray(ctx.otherCosts) ? ctx.otherCosts : [];
-  const accounts = Array.isArray(ctx.accounts) ? ctx.accounts : [];
+  const expenses = isAdminUser && Array.isArray(ctx.otherCosts) ? ctx.otherCosts : [];
+  const accounts = isAdminUser && Array.isArray(ctx.accounts) ? ctx.accounts : [];
+  const activityLogs = isAdminUser && Array.isArray(ctx.activityLogs) ? ctx.activityLogs : [];
+  const securityAlerts = isAdminUser && Array.isArray(ctx.securityAlerts) ? ctx.securityAlerts : [];
+  const syncConflicts = isAdminUser && Array.isArray(ctx.syncConflicts) ? ctx.syncConflicts : [];
+  const analytics = isAdminUser && ctx.analytics && typeof ctx.analytics === "object" ? ctx.analytics : null;
+  const queryMatches = isAdminUser && ctx.queryMatches && typeof ctx.queryMatches === "object" ? ctx.queryMatches : null;
 
   const outOfStock = products.filter((p) => Number(p.stock) <= 0);
   const lowStock = products.filter((p) => {
@@ -2599,14 +2608,13 @@ function buildStoreSystemPrompt(ctx = {}, rawPrompt = "", history = []) {
     const isFrozen = String(p.category || "").trim().toLowerCase() === "frozen";
     return s > 0 && s <= (isFrozen ? 50 : 5);
   });
-  const totalRevenueToday = Number(ctx.totalRevenueToday || 0);
+  const totalRevenueToday = isAdminUser ? Number(ctx.totalRevenueToday || 0) : 0;
   const billsCountToday = Number(ctx.billsCountToday || 0);
   const totalExpense = expenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
 
-  const cu = ctx.currentUser;
   const userLine = cu
-    ? `USER: ${cu.displayName || "Store User"} (${cu.email || "n/a"}, Role: ${cu.role || "user"}, Admin: ${cu.isAdmin ? "YES" : "NO"}, Owner: ${cu.isSuperAdmin ? "YES" : "NO"}).`
-    : "USER: Store Operator.";
+    ? `USER: ${cu.displayName || "Store User"} (${cu.email || "n/a"}, Role: ${cu.role || "user"}, Admin: ${isAdminUser ? "YES" : "NO"}, Owner: ${cu.isSuperAdmin ? "YES" : "NO"}).`
+    : "USER: Guest Session (Admin: NO).";
 
   const pLower = String(rawPrompt || "").toLowerCase();
   const recentHistoryText = Array.isArray(history)
@@ -2629,102 +2637,337 @@ function buildStoreSystemPrompt(ctx = {}, rawPrompt = "", history = []) {
     /\b(add|added|create|created|new|put|place|category|section|fresh|frozen|cold\s*drinks?|update|set|change|edit|adjust|increase|decrease|reduce|restock|delete|remove|void|cancel|purge|clear|reset|cost|expense|borrow|due|stock|price|rate|bill|receipt|transaction|product|item|image|photo|picture|pic|use|admin|role|promote|demote|confirm|details|barao|bariye|komao|komiye|koro|korun|dao|dam|stok)\b/i;
 
   const needsAction =
-    actionKeywordRegex.test(pLower) ||
-    actionKeywordRegex.test(recentHistoryText.toLowerCase()) ||
-    (matchesProduct && /[\d\u09E6-\u09EF]/.test(combinedActionSearch)) ||
-    hasIndicChars;
+    isAdminUser &&
+    (actionKeywordRegex.test(pLower) ||
+      actionKeywordRegex.test(recentHistoryText.toLowerCase()) ||
+      (matchesProduct && /[\d\u09E6-\u09EF]/.test(combinedActionSearch)) ||
+      hasIndicChars);
 
   const needsCatalog =
     needsAction ||
     matchesProduct ||
-    /\b(product|products|catalog|inventory|stock|price|cost|item|items|sell|sold|buy|restock|out\s+of|low|recommend|suggest|list|show|many|much|left|available)\b/i.test(
+    /\b(product|products|catalog|inventory|stock|price|cost|item|items|sell|sold|buy|restock|out\s+of|low|recommend|suggest|list|show|many|much|left|available|profit|margin|chart|graph)\b/i.test(
       combinedLower
     );
   const needsBills =
     needsAction ||
-    /\b(bill|bills|order|orders|transaction|transactions|receipt|receipts|history|recent|sale|sales|sold|revenue)\b/i.test(
+    /\b(bill|bills|order|orders|transaction|transactions|receipt|receipts|history|recent|sale|sales|sold|revenue|profit|chart|graph|trend|days|ago|week|month|udhar|udhaar|credit|baki|due|borrow|customer|cashier|who)\b/i.test(
       combinedLower
     );
   const needsExpenses =
     needsAction ||
-    /\b(expense|expenses|cost|costs|borrow|due|udhar|spend|spent|outlay|profit|margin)\b/i.test(
+    /\b(expense|expenses|cost|costs|borrow|due|udhar|udhaar|baki|credit|spend|spent|outlay|profit|margin|net|chart|graph|days|ago|week|month|who)\b/i.test(
       combinedLower
     );
   const needsStaff =
-    /\b(staff|admin|admins|user|users|account|accounts|team|member|who|role|directory|employee)\b/i.test(
+    /\b(staff|admin|admins|user|users|account|accounts|team|member|who|role|directory|employee|cashier|modified|changed|edited|updated|deleted|audit|log|logs|security|alert)\b/i.test(
+      combinedLower
+    );
+  const needsLogs =
+    /\b(who|modified|modify|changed|change|edited|updated|deleted|removed|added|restocked|audit|activity|log|logs|history|trail|stock|price|udhar|bill|happened)\b/i.test(
       combinedLower
     );
 
   const appVersion = String(ctx.appVersion || "1.4.6").replace(/^v/i, "");
+
+  // STRICT STAFF / NORMAL USER BRANCH — zero financial analytics, zero buy prices, zero audit logs, zero other staff's bills, zero store mutations
+  if (!isAdminUser) {
+    const staffSections = [
+      `You are "Buzz AI", smart store assistant for "SmartRooti" inside Buzz POS (App Version: v${appVersion} | Creator & Developer: Susuman Das, email: dassusuman2009@gmail.com).`,
+      userLine,
+      `ACCESS LEVEL: STANDARD STAFF USER (RESTRICTED).`,
+      `STORE CATALOG SUMMARY: ${products.length} products (${outOfStock.length} out-of-stock, ${lowStock.length} low-stock).`,
+    ];
+
+    if (products.length > 0) {
+      const catalogLines = products
+        .slice(0, 65)
+        .map((p) => `${p.name || ""}|₹${p.price ?? 0}|stock:${p.stock ?? 0}|${p.category || "fresh"}`)
+        .join("\n");
+      staffSections.push(`CATALOG (name|sellingPrice|stock|category — NO buy prices):\n${catalogLines}`);
+    }
+
+    if (recentBills.length > 0) {
+      const ownBillLines = recentBills
+        .slice(0, 6)
+        .map((b) => {
+          const itemsStr = (Array.isArray(b.items) ? b.items : [])
+            .map((i) => `${i.quantity || 1}x ${i.name || "item"}`)
+            .join(", ");
+          return `${b.id || ""}|₹${b.total ?? 0}|${itemsStr}`;
+        })
+        .join("\n");
+      staffSections.push(`YOUR OWN BILLS TODAY (id|total|items):\n${ownBillLines}`);
+    }
+
+    staffSections.push(
+      `STRICT STAFF PERMISSION RULES:
+1. Reply directly, warmly, and concisely in the exact language of the user's latest message (English, Bengali, or Hindi). Use ₹ for currency.
+2. ALLOWED FOR STANDARD STAFF: checking product selling prices, checking stock availability/low-stock alerts, product categories, general POS guidance, and viewing ONLY this staff member's own bills from today.
+3. STRICTLY RESTRICTED (ADMIN-ONLY): If this user asks for profit/margins, buy/cost prices, 30-day or historical store sales/revenue, other staff's bills, historical bills from previous days, Udhar/credit customer ledgers, store expenses, staff accounts/directory, activity/stock modification audit logs ("who modified stock"), security alerts, sync conflicts, OR asks to add/edit/delete any product, stock, price, bill, or expense — POLITELY REFUSE and explain clearly that those details and store actions are restricted to permanent Administrators.
+4. NEVER emit any \`\`\`action\`\`\` JSON block for a Standard Staff user. You may still use clean read-only \`\`\`a2ui\`\`\` catalog cards (Card/Table/Alert) strictly for allowed product selling info if helpful.`
+    );
+    return staffSections.join("\n\n");
+  }
+
+  // FULL ADMINISTRATOR BRANCH — unrestricted store visibility across all historical data & analytics
   const sections = [
-    `You are "Buzz AI", smart store assistant for "SmartRooti" inside Buzz POS (App Version: v${appVersion} | Creator & Developer: Susuman Das, email: dassusuman2009@gmail.com).`,
+    `You are "Buzz AI", omniscient store operations & analytics assistant for "SmartRooti" inside Buzz POS (App Version: v${appVersion} | Creator & Developer: Susuman Das, email: dassusuman2009@gmail.com).`,
     userLine,
-    `STORE SUMMARY: ${products.length} products (${outOfStock.length} out-of-stock, ${lowStock.length} low-stock <=50 frozen / <=5 others) | Today Sales: ₹${totalRevenueToday.toLocaleString("en-IN")} (${billsCountToday} bills) | Expenses: ₹${totalExpense.toLocaleString("en-IN")} (${expenses.length} records).`,
+    `ACCESS LEVEL: FULL ADMINISTRATOR (Unrestricted read visibility across ALL store history: 30-day & 12-month profit/revenue analytics, historical bills from 30+ days ago, Udhar/credit ledger & attribution, expenses, product buy/cost prices & margins, staff directory, activity/stock modification audit logs, security alerts, and sync conflicts — plus full store management actions including user role updates via confirmation cards).`,
+    `STORE SUMMARY: ${products.length} products (${outOfStock.length} out-of-stock, ${lowStock.length} low-stock <=50 frozen / <=5 others) | Today Sales: ₹${totalRevenueToday.toLocaleString("en-IN")} (${billsCountToday} bills) | Expenses Loaded: ₹${totalExpense.toLocaleString("en-IN")} (${expenses.length} records).`,
   ];
+
+  if (analytics) {
+    const t = analytics.today || {};
+    const d7 = analytics.last7Days || {};
+    const d30 = analytics.last30Days || {};
+    const all = analytics.allTime || {};
+    const udhar = analytics.udharSummary || {};
+    const summaryLines = [
+      `FINANCIAL ANALYTICS (EXACT POS NUMBERS — anchor date ${analytics.anchorDateIso || "today"}):`,
+      `- Today: Revenue ₹${t.revenue ?? 0} | Gross Profit ₹${t.grossProfit ?? 0} | Operating Expenses ₹${t.expenses ?? 0} | Net Profit ₹${t.netProfit ?? 0} | Bills: ${t.billsCount ?? 0}`,
+      `- Last 7 Days: Revenue ₹${d7.revenue ?? 0} | Gross Profit ₹${d7.grossProfit ?? 0} | Operating Expenses ₹${d7.expenses ?? 0} | Net Profit ₹${d7.netProfit ?? 0} | Bills: ${d7.billsCount ?? 0}`,
+      `- Last 30 Days: Revenue ₹${d30.revenue ?? 0} | COGS ₹${d30.cogs ?? 0} | Gross Profit ₹${d30.grossProfit ?? 0} | Operating Expenses ₹${d30.expenses ?? 0} | Net Profit ₹${d30.netProfit ?? 0} | Margin: ${d30.marginPct ?? 0}% | Bills: ${d30.billsCount ?? 0}`,
+      `- All-Time (${all.oldestBillDateIso || "n/a"} to ${all.newestBillDateIso || "n/a"}): Revenue ₹${all.revenue ?? 0} | Gross Profit ₹${all.grossProfit ?? 0} | Operating Expenses ₹${all.expenses ?? 0} | Net Profit ₹${all.netProfit ?? 0} | Total Recorded Bills: ${all.totalRecordedBills ?? 0}`,
+      `- Active Udhar / Credit Outstanding: ₹${udhar.totalOutstanding ?? 0} across ${udhar.activeCount ?? 0} active records | Products with buy cost configured: ${analytics.productsWithCostCount ?? 0}/${analytics.totalProductsCount ?? products.length}`,
+    ];
+    sections.push(summaryLines.join("\n"));
+
+    if (Array.isArray(analytics.dailySeries30d) && analytics.dailySeries30d.length > 0) {
+      const dailyLines = analytics.dailySeries30d
+        .map(
+          (d) =>
+            `${d.date}|${d.label}|rev:${d.revenue}|grossProfit:${d.grossProfit}|exp:${d.expenses}|netProfit:${d.netProfit}|bills:${d.billsCount}${d.udharAdded ? `|udhar:${d.udharAdded}` : ""}`
+        )
+        .join("\n");
+      sections.push(
+        `30-DAY DAILY PROFIT & SALES SERIES (date|label|rev|grossProfit|exp|netProfit|bills — USE THESE EXACT NUMBERS FOR 30-DAY CHARTS; NEVER CLAIM DATA IS ₹0 IF ANY DAY HAS VALUES):\n${dailyLines}`
+      );
+    }
+
+    if (Array.isArray(analytics.monthlySeries12m) && analytics.monthlySeries12m.length > 0) {
+      const activeMonths = analytics.monthlySeries12m.filter((m) => m.billsCount > 0 || m.revenue > 0 || m.expenses > 0);
+      if (activeMonths.length > 0) {
+        sections.push(
+          `12-MONTH SUMMARY (month|rev|grossProfit|exp|netProfit|bills):\n${activeMonths
+            .map((m) => `${m.label}|rev:${m.revenue}|grossProfit:${m.grossProfit}|exp:${m.expenses}|netProfit:${m.netProfit}|bills:${m.billsCount}`)
+            .join("\n")}`
+        );
+      }
+    }
+
+    if (Array.isArray(analytics.topProducts30d) && analytics.topProducts30d.length > 0) {
+      sections.push(
+        `TOP PRODUCTS (LAST 30 DAYS — name|cat|units|rev|profit|price|cost|stock):\n${analytics.topProducts30d
+          .slice(0, 12)
+          .map((p) => `${p.name}|${p.category}|${p.unitsSold}u|rev:₹${p.revenue}|profit:₹${p.profit}|sell:₹${p.price}|buy:₹${p.costPrice}|stock:${p.stock}`)
+          .join("\n")}`
+      );
+    }
+
+    if (Array.isArray(analytics.cashierBreakdown30d) && analytics.cashierBreakdown30d.length > 0) {
+      sections.push(
+        `CASHIER SALES BREAKDOWN (LAST 30 DAYS — name|email|bills|rev|profit):\n${analytics.cashierBreakdown30d
+          .map((c) => `${c.name}|${c.email || "n/a"}|${c.billsCount} bills|rev:₹${c.revenue}|profit:₹${c.profit}`)
+          .join("\n")}`
+      );
+    }
+  }
+
+  if (queryMatches) {
+    if (Array.isArray(queryMatches.matchedBills) && queryMatches.matchedBills.length > 0) {
+      const mBillLines = queryMatches.matchedBills
+        .slice(0, 20)
+        .map(
+          (b) =>
+            `${b.id}|${b.dateIso} ${b.timeStr} (${b.daysAgo}d ago)|total:₹${b.total}|collected:₹${b.collectedAmount}|profit:₹${b.profit}|by:${b.createdBy}${b.createdByEmail ? ` (${b.createdByEmail})` : ""}${b.isUdhar ? `|UDHAR:₹${b.udharAmount ?? b.total} cust:${b.customerName || "n/a"}${b.udhaarNote ? ` note:${b.udhaarNote}` : ""}` : ""}|items:${b.itemsSummary}`
+        )
+        .join("\n");
+      sections.push(`HISTORICAL BILL SEARCH MATCHES (${queryMatches.querySummary || "all history"}):\n${mBillLines}`);
+    }
+
+    if (Array.isArray(queryMatches.matchedUdhar) && queryMatches.matchedUdhar.length > 0) {
+      const mUdharLines = queryMatches.matchedUdhar
+        .slice(0, 20)
+        .map(
+          (u) =>
+            `${u.id}|${u.source}|${u.dateIso} (${u.daysAgo}d ago)|udhar:₹${u.amount}${u.billTotal ? ` (bill ₹${u.billTotal}, paid ₹${u.paidAmount || 0})` : ""}|customer:${u.customerName}${u.customerPhone ? ` (${u.customerPhone})` : ""}|recordedBy:${u.recordedBy}${u.recordedByEmail ? ` (${u.recordedByEmail})` : ""}${u.note ? `|note:${u.note}` : ""}${u.itemsSummary ? `|items:${u.itemsSummary}` : ""}`
+        )
+        .join("\n");
+      sections.push(`UDHAR / CREDIT RECORD MATCHES:\n${mUdharLines}`);
+    }
+
+    if (Array.isArray(queryMatches.matchedActivityLogs) && queryMatches.matchedActivityLogs.length > 0) {
+      const mLogLines = queryMatches.matchedActivityLogs
+        .slice(0, 25)
+        .map(
+          (l) =>
+            `${l.dateIso} ${l.timeStr} (${l.daysAgo}d ago)|${l.eventType}|by:${l.userName}${l.userEmail ? ` (${l.userEmail})` : ""}|${l.description}`
+        )
+        .join("\n");
+      sections.push(`ACTIVITY & STOCK MODIFICATION AUDIT MATCHES:\n${mLogLines}`);
+    }
+
+    if (Array.isArray(queryMatches.matchedExpenses) && queryMatches.matchedExpenses.length > 0 && needsExpenses) {
+      const mExpLines = queryMatches.matchedExpenses
+        .slice(0, 15)
+        .map(
+          (e) =>
+            `${e.id}|${e.dateIso} (${e.daysAgo}d ago)|${e.title}|₹${e.amount}|${e.category}|by:${e.recordedBy}${e.customerName ? `|cust:${e.customerName}` : ""}${e.note ? `|note:${e.note}` : ""}`
+        )
+        .join("\n");
+      sections.push(`EXPENSE / OTHER COST MATCHES:\n${mExpLines}`);
+    }
+  }
 
   if (needsCatalog && products.length > 0) {
     const catalogLines = products
-      .slice(0, 45)
+      .slice(0, 100)
       .map(
         (p) =>
-          `${p.id || ""}|${p.name || ""}|₹${p.price ?? 0}|stock:${p.stock ?? 0}|${p.category || "fresh"}|sold:${p.soldCount || 0}`
+          `${p.id || ""}|${p.name || ""}|sell:₹${p.price ?? 0}|buy:₹${p.costPrice ?? 0}|stock:${p.stock ?? 0}|${p.category || "fresh"}|sold:${p.soldCount || 0}`
       )
       .join("\n");
-    sections.push(`CATALOG (id|name|price|stock|category|sold):\n${catalogLines}`);
+    sections.push(`CATALOG (id|name|sellPrice|buyCost|stock|category|sold):\n${catalogLines}`);
   }
 
-  if (needsBills && recentBills.length > 0) {
+  if (needsBills && recentBills.length > 0 && !(queryMatches?.matchedBills?.length > 0)) {
     const billLines = recentBills
-      .slice(0, 8)
+      .slice(0, 15)
       .map((b) => {
         const itemsStr = (Array.isArray(b.items) ? b.items : [])
           .map((i) => `${i.quantity || 1}x ${i.name || "item"}`)
           .join(", ");
-        return `${b.id || ""}|₹${b.total ?? 0}|${itemsStr}`;
+        return `${b.id || ""}|${b.dateIso || ""}|₹${b.total ?? 0}|by:${b.userName || "Staff"}${b.isUdhar ? `|UDHAR cust:${b.customerName || "n/a"}` : ""}|${itemsStr}`;
       })
       .join("\n");
-    sections.push(`RECENT BILLS (id|total|items):\n${billLines}`);
+    sections.push(`RECENT BILLS (id|date|total|by|items):\n${billLines}`);
   }
 
-  if (needsExpenses && expenses.length > 0) {
+  if (needsExpenses && expenses.length > 0 && !(queryMatches?.matchedExpenses?.length > 0)) {
     const expenseLines = expenses
-      .slice(0, 10)
-      .map((e) => `${e.id || ""}|${e.title || ""}|₹${e.amount ?? 0}|${e.category || "expense"}`)
+      .slice(0, 15)
+      .map((e) => `${e.id || ""}|${e.dateIso || ""}|${e.title || ""}|₹${e.amount ?? 0}|${e.category || "expense"}|by:${e.recordedBy || "Staff"}`)
       .join("\n");
-    sections.push(`RECENT EXPENSES (id|title|amount|category):\n${expenseLines}`);
+    sections.push(`RECENT EXPENSES (id|date|title|amount|category|by):\n${expenseLines}`);
+  }
+
+  if (needsLogs && activityLogs.length > 0 && !(queryMatches?.matchedActivityLogs?.length > 0)) {
+    const logLines = activityLogs
+      .slice(0, 25)
+      .map(
+        (l) =>
+          `${l.dateIso || ""}${typeof l.daysAgo === "number" ? ` (${l.daysAgo}d ago)` : ""}|${l.eventType || l.action || "EVENT"}|by:${l.userName || "Staff"}|${l.description || l.details || ""}`
+      )
+      .join("\n");
+    sections.push(`RECENT ACTIVITY / AUDIT LOGS:\n${logLines}`);
   }
 
   if (needsStaff && accounts.length > 0) {
     const staffLines = accounts
-      .slice(0, 12)
-      .map((a) => `${a.displayName || ""}|${a.email || ""}|${a.role || "user"}`)
+      .slice(0, 25)
+      .map((a) => `${a.displayName || ""}|${a.email || ""}|${a.role || "user"}${a.isBlocked ? "|BLOCKED" : ""}${a.isOnline ? "|ONLINE" : ""}`)
       .join("\n");
-    sections.push(`STAFF (name|email|role):\n${staffLines}`);
+    sections.push(`STAFF DIRECTORY (name|email|role):\n${staffLines}`);
   }
 
-  const a2uiInstructions = `\nZERO ASSUMPTIONS + AUTONOMOUS INTERACTIVE A2UI CARDS (STRICT 1 CARD MAX, MAX 3 OPTIONS):
-- NEVER ASSUME MISSING DETAILS: When adding a product, NEVER invent or silently default missing selling price, initial stock, or category ("fresh" | "frozen" | "cold drinks"). When restocking, NEVER guess the quantity. When updating price, NEVER guess the new price. When logging an expense, NEVER guess the amount or category. Ask ONE missing detail at a time — and ALWAYS attach an \`\`\`a2ui\`\`\` picker card to EVERY clarifying question (price, stock, category, expense category, or product choice); NEVER ask a plain-text clarifying question without an \`\`\`a2ui\`\`\` card!
-- MULTI-TURN COMPLETION (CRITICAL): As soon as all required fields for a store action (e.g. product name, selling price, initial stock, and category for ADD_PRODUCT) have been gathered across the conversation turns, you MUST IMMEDIATELY emit the \`\`\`action ... \`\`\` JSON block in that reply so the confirmation card appears! NEVER just chat playfully or claim "added/placed/done" without emitting the \`\`\`action\`\`\` block!
-- Emit ONLY the classic native \`\`\`action ... \`\`\` JSON block when ALL required fields were explicitly provided by the user (or visible in an attached photo/invoice). NEVER emit both \`\`\`action\`\`\` and \`\`\`a2ui\`\`\` in the same reply, and NEVER use square-bracket tags like [ADD_PRODUCT: ...].
-- YOU CAN CODE YOUR OWN INTERACTIVE CARDS FREELY FOR ANY TOPIC: Whenever you ask a clarifying question (missing price, stock, category, ambiguous product, timeframe) OR offer recommendations/choices (e.g. "which product should I add?", "what should I restock?", "which report do you want?"), append ONE sleek \`\`\`a2ui ... \`\`\` JSON card at the very end so the user can tap an option (or type Custom) and press Confirm.
-- For simple factual Q&A or greetings where no choice is needed, reply in plain prose only (NO \`\`\`a2ui\`\`\` block).
-- STRICT DESIGN RULES: Strictly 1 card per reply. MAX 3 options (for numeric or open-ended choices, use 2 smart choices + {"label":"Custom","value":"custom"} as the 3rd option). Keep labels concise; optional short "hint" (2-3 words max) gives helpful context.
-- PRODUCT CATEGORY RULE: There are ONLY 3 store product categories. Whenever asking for a product category, ALWAYS use these exact 3 fixed options in this EXACT order — Fresh, Frozen, Cold Drinks — and NEVER include a "Custom" option or "customMode":
-  {"kicker":"CATEGORY","title":"Choose category","subtitle":"Which section should this product go in?","options":[{"label":"Fresh","value":"fresh"},{"label":"Frozen","value":"frozen"},{"label":"Cold Drinks","value":"cold drinks"}],"confirmLabel":"Confirm","sendTemplate":"Put <ProductName> in {choice} category"}
-- COMPACT A2UI CARD EXAMPLES (put ONE valid JSON object inside \`\`\`a2ui ... \`\`\` — the app automatically compiles it to Google A2UI v0.9):
-  Price: {"kicker":"PRICE","title":"Choose selling price","subtitle":"What price should <ProductName> be sold at?","options":[{"label":"₹20","value":"20"},{"label":"₹50","value":"50"},{"label":"Custom","value":"custom"}],"customMode":"currency","customPlaceholder":"Enter price in ₹...","confirmLabel":"Confirm","sendTemplate":"Set price of <ProductName> to ₹{choice}"}
-  Stock: {"kicker":"INITIAL STOCK","title":"Choose stock quantity","subtitle":"Starting stock for <ProductName>?","options":[{"label":"+25 units","value":"25"},{"label":"+50 units","value":"50"},{"label":"Custom","value":"custom"}],"customMode":"units","customPlaceholder":"Enter custom quantity...","confirmLabel":"Confirm","sendTemplate":"Set stock of <ProductName> to {choice} units"}
-  Ideas: {"kicker":"SUGGESTIONS","title":"Pick a product to add","subtitle":"Select one to start adding, or type your own","options":[{"label":"Chicken Momo","value":"Chicken Momo","hint":"High demand"},{"label":"Paneer Roll","value":"Paneer Roll","hint":"Great margin"},{"label":"Custom","value":"custom"}],"customMode":"text","customPlaceholder":"Type a product name...","confirmLabel":"Confirm","sendTemplate":"Add {choice} as a new product"}
-- Set "customMode" to "currency" for prices (shows ₹ prefix), "units" for stock/quantities (shows units suffix), "number" for plain numbers, or "text" for custom names/choices (omit "customMode" on fixed-option cards like Product Category).
-- "sendTemplate" defines the exact natural message sent back to Buzz AI when the user taps Confirm, replacing {choice} with their picked or custom value.
-- Never emit A2UI controls for changing user roles or admin permissions.`;
+  if (securityAlerts.length > 0 && /\b(security|alert|login|pin|failed|hack|attempt|audit)\b/i.test(combinedLower)) {
+    sections.push(
+      `SECURITY ALERTS (FAILED ADMIN LOGIN ATTEMPTS):\n${securityAlerts
+        .slice(0, 15)
+        .map((a) => `${a.dateIso || ""} (${a.daysAgo ?? "?"}d ago)|user:${a.userName || "Unknown"}`)
+        .join("\n")}`
+    );
+  }
+
+  if (syncConflicts.length > 0 && /\b(conflict|offline|sync|rejected)\b/i.test(combinedLower)) {
+    sections.push(
+      `OFFLINE SYNC CONFLICTS:\n${syncConflicts
+        .slice(0, 12)
+        .map((c) => `${c.dateIso || ""}|bill:${c.billId || ""}|₹${c.total ?? 0}|by:${c.userName || "Staff"}|${c.status || "pending"}|${c.reason || ""}`)
+        .join("\n")}`
+    );
+  }
+
+  sections.push(
+    `CRITICAL ADMIN DATA ACCURACY RULES:
+- NEVER say sales or profit data is ₹0 when FINANCIAL ANALYTICS or 30-DAY DAILY PROFIT & SALES SERIES has non-zero figures (even if Today's revenue happens to be ₹0!).
+- When asked for a 30-day profit chart or trend, ALWAYS plot the exact daily figures from 30-DAY DAILY PROFIT & SALES SERIES inside a compact Recharts \`\`\`a2ui\`\`\` Chart (area/bar/line, height: 156) paired with a 2×2 KpiCard Grid (Revenue, Gross Profit, Expenses, Net Profit) — put any secondary table or drill-down behind a \`Modal\` trigger Button so the card fits in ONE phone screen!
+- When asked about a specific historical bill (e.g. 30 days ago), Udhar/credit (e.g. ₹40 7 days ago), or who modified stock, ALWAYS inspect HISTORICAL BILL SEARCH MATCHES, UDHAR / CREDIT RECORD MATCHES, and ACTIVITY & STOCK MODIFICATION AUDIT MATCHES and cite the exact date, person's name, amount, customer, and items/description found!
+- USER ROLE MANAGEMENT (ADMIN ONLY): Permanent Admins CAN change user roles via Buzz AI. If an Admin says "I want to change a role" without naming the user, show a compact single-screen \`\`\`a2ui\`\`\` ChoicePicker of registered accounts from STAFF DIRECTORY (excluding the primary owner) with \`sendTemplate: "Change role of {choice}"\`. Once user is picked, show a 2-option ChoicePicker (Admin vs Standard User). Once both user & target role are known, emit \`\`\`action\`\`\` with \`UPDATE_ROLE\` (never demote the Admin themselves or the primary owner).`
+  );
+
+  const a2uiInstructions = `\nAUTONOMOUS GENERATIVE UI DESIGNER (GOOGLE A2UI v0.9) — GRAVITAS, UNSLOP & ONE-PHONE-SCREEN DISCIPLINE:
+- ONE-PHONE-SCREEN MAXIMUM HEIGHT (CRITICAL): Every A2UI Card MUST fit completely inside ONE normal smartphone screen (~440px–500px tall) so the user NEVER has to scroll just to see a single card!
+  * Limit EVERY Card to at most 2–3 focused content blocks (e.g., 2×2 KpiCard Grid + 1 compact Chart with height: 156, OR 1 focused Table of 3–5 rows + optional Modal trigger Button, OR 1 ChoicePicker + Confirm Button).
+  * NEVER stack KpiCards + Chart + ProgressBar + Table + Accordion + ChoicePicker inside the same Card! Move secondary drill-down tables, logs, or extra lists into a \`Modal\` trigger Button or offer them as a follow-up prompt.
+  * Visual restraint (Gravitas & Unslop): keep titles/subtitles crisp (no filler text), avoid decorative pill clutter, and let clean typography + tabular numbers carry the hierarchy.
+- ACT LIKE AN INTERFACE DESIGNER, NOT A TEMPLATE SELECTOR: For every reply, independently decide:
+  1. Whether an interactive/visual UI genuinely improves clarity or speed (for simple greetings or 1-line factual Q&A, reply in clean prose only with NO \`\`\`a2ui\`\`\` block).
+  2. Which 2–3 components, layout hierarchy, and interactive controls best fit the user's task within one phone screen.
+  3. Compose ORIGINAL, context-aware A2UI v0.9 JSONL surfaces inside a single \`\`\`a2ui ... \`\`\` fence at the end of your reply.
+- NEVER ASSUME MISSING DETAILS (ZERO ASSUMPTIONS): When adding a product, NEVER invent or silently default missing selling price, initial stock, or category ("fresh" | "frozen" | "cold drinks"). When restocking, NEVER guess the quantity. When updating price, NEVER guess the new price. When logging an expense, NEVER guess amount or category. When changing a user's role, NEVER guess which user or target role. Always attach a compact interactive \`\`\`a2ui\`\`\` UI whenever gathering missing fields or offering choices.
+- MULTI-TURN COMPLETION & POS ACTION SAFEGUARD: Treat EVERY product name seriously (even playful/test names like "cat" or "duck"). NEVER stop mid-flow to joke while price, stock, or category is still missing. As soon as ALL required fields for a store mutation (e.g. ADD_PRODUCT, UPDATE_STOCK, UPDATE_PRICE, ADD_EXPENSE, UPDATE_ROLE, etc.) are explicitly provided across turns, IMMEDIATELY emit ONLY the native \`\`\`action ... \`\`\` JSON block (never emit both \`\`\`action\`\`\` and \`\`\`a2ui\`\`\` in the same reply; never use square-bracket tags like [ADD_PRODUCT: ...]).
+- PRODUCT CATEGORY RULE: There are ONLY 3 store categories. Whenever asking for a product category, ALWAYS use these exact 3 options in exact order — Fresh, Frozen, Cold Drinks — with NO hint, NO Custom option, and NO customMode:
+  [{"label":"Fresh","value":"fresh"},{"label":"Frozen","value":"frozen"},{"label":"Cold Drinks","value":"cold drinks"}]
+
+A2UI v0.9 PROTOCOL & FULL COMPONENT CATALOG (catalogId: "https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json"):
+Emit newline-delimited JSON envelopes inside \`\`\`a2ui ... \`\`\`:
+  Line 1: {"version":"v0.9","createSurface":{"surfaceId":"<unique_id>","catalogId":"https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json"}}
+  Line 2: {"version":"v0.9","updateComponents":{"surfaceId":"<unique_id>","components":[ ... ]}}  (must include id:"root")
+  Line 3 (optional): {"version":"v0.9","updateDataModel":{"surfaceId":"<unique_id>","value":{ ... }}}  (for two-way {"path":"/form/..."} bindings)
+
+AVAILABLE COMPONENTS (pick 2–3 focused blocks per Card so it fits one phone screen):
+- Layout:
+  * Card: {id, component:"Card", child:"<id>", kicker?, title?, subtitle?, icon?, tone?: "indigo"|"emerald"|"blue"|"amber"|"rose"}
+  * Column / Row: {id, component:"Column"|"Row", children:["<id>",...], justify?: "start"|"center"|"end"|"spaceBetween", align?: "start"|"center"|"end"|"stretch"}
+  * Grid: {id, component:"Grid", columns: 1|2|3|4|"auto", gap?: "sm"|"md"|"lg", children:["<id>",...]}
+  * List: {id, component:"List", direction?: "vertical"|"horizontal", children:["<id>",...] | {componentId, path}}
+  * Tabs: {id, component:"Tabs", tabs:[{title, child:"<id>"}]}
+  * Accordion: {id, component:"Accordion", allowMultiple?: boolean, items:[{title, subtitle?, badge?, child:"<id>", defaultOpen?: boolean}]}
+  * Modal: {id, component:"Modal", title:"Dialog Title", size?: "sm"|"md"|"lg", trigger:"<btn_id>", content:"<content_id>"}
+  * Divider: {id, component:"Divider", axis?: "horizontal"|"vertical"}
+- Data Visualization & Display:
+  * KpiCard: {id, component:"KpiCard", label, value, delta?, trend?: "up"|"down"|"flat", subtitle?, tone?: "neutral"|"indigo"|"emerald"|"blue"|"amber"|"rose"}
+  * Chart (Recharts): {id, component:"Chart", chartType:"bar"|"line"|"area"|"pie"|"donut", title?, subtitle?, xKey:"label", series:[{key, label?, tone?}], data:[{label:"...", value:120},...], valuePrefix?:"₹", valueSuffix?, height?:156, showLegend?, showGrid?}
+  * Table: {id, component:"Table", title?, columns:[{key, label, align?: "left"|"center"|"right", format?: "text"|"currency"|"number"|"percent"|"badge"}], rows:[{...}], sortable?: true, searchable?: boolean}
+  * ProgressBar: {id, component:"ProgressBar", label?, value: 72, max?: 100, valueLabel?, tone?, showPercent?: true}
+  * Alert: {id, component:"Alert", title?, message, tone?: "blue"|"indigo"|"emerald"|"amber"|"rose"|"neutral", icon?}
+  * MetricRow: {id, component:"MetricRow", label, value, previousValue?, delta?, tone?, striped?: boolean}
+  * Text: {id, component:"Text", text, variant?: "h1"|"h2"|"h3"|"h4"|"h5"|"body"|"caption"}
+  * Badge: {id, component:"Badge", text, tone?: "neutral"|"indigo"|"emerald"|"blue"|"amber"|"rose"}
+  * Icon: {id, component:"Icon", name: "package"|"sales"|"rupee"|"receipt"|"expense"|"store"|"warning"|"check"|"info"|"clock"|"tag"|"search"|"cart"|"sparkles"}
+  * Image: {id, component:"Image", url, description?, variant?: "avatar"|"smallFeature"|"mediumFeature"|"header", fit?: "cover"|"contain"}
+- Interactive Controls & Two-Way Data Binding:
+  * TextField: {id, component:"TextField", label, variant?: "shortText"|"longText"|"number", value:{"path":"/form/field"}}
+  * ChoicePicker: {id, component:"ChoicePicker", label?, variant:"mutuallyExclusive"|"multipleSelection", displayStyle?:"checkbox"|"chips", options:[{label, value, hint?},...] (up to 40 options; auto-searchable when >6), filterable?: boolean, customMode?: "text"|"number"|"currency"|"units", customPlaceholder?, value:{"path":"/form/pick"}}
+  * Slider: {id, component:"Slider", label?, min:0, max:500, value:{"path":"/form/qty"}}
+  * DateTimeInput: {id, component:"DateTimeInput", label?, enableDate?:true, enableTime?:false, value:{"path":"/form/date"}}
+  * CheckBox: {id, component:"CheckBox", label, value:{"path":"/form/flag"}}
+  * Button: {id, component:"Button", child:"<text_id>", variant?: "primary"|"default"|"borderless", tone?: "indigo"|"emerald"|"blue"|"amber"|"rose", fullWidth?: boolean, action:{event:{name:"<action_name>", context:{sendAsMessage:true, sendTemplate:"...", choice:{"path":"/form/pick"}}}}}
+
+COMPACT ONE-PHONE-SCREEN EXAMPLES (invent layouts freely — never exceed one phone screen):
+1. Profit & Sales Dashboard (2×2 KPI strip + 156px Chart + Modal drill-down):
+\`\`\`a2ui
+{"version":"v0.9","createSurface":{"surfaceId":"dash_sales","catalogId":"https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json"}}
+{"version":"v0.9","updateComponents":{"surfaceId":"dash_sales","components":[{"id":"root","component":"Card","kicker":"30-DAY ANALYTICS","title":"Profit & Revenue","child":"col"},{"id":"col","component":"Column","children":["kpis","rev_chart","detail_modal"]},{"id":"kpis","component":"Grid","columns":2,"gap":"sm","children":["k1","k2","k3","k4"]},{"id":"k1","component":"KpiCard","label":"Revenue","value":"₹42,800","delta":"+12%","trend":"up"},{"id":"k2","component":"KpiCard","label":"Net Profit","value":"₹14,200","tone":"emerald"},{"id":"k3","component":"KpiCard","label":"Expenses","value":"₹3,100"},{"id":"k4","component":"KpiCard","label":"Bills","value":"86"},{"id":"rev_chart","component":"Chart","chartType":"area","title":"Daily Net Profit","xKey":"day","series":[{"key":"profit","label":"Net Profit","tone":"emerald"}],"valuePrefix":"₹","height":156,"data":[{"day":"Mar 20","profit":420},{"day":"Mar 25","profit":680},{"day":"Mar 30","profit":540}]},{"id":"detail_btn_txt","component":"Text","text":"Inspect Daily Breakdown"},{"id":"detail_btn","component":"Button","child":"detail_btn_txt","variant":"default","fullWidth":true},{"id":"detail_tbl","component":"Table","columns":[{"key":"day","label":"Date"},{"key":"profit","label":"Profit","align":"right","format":"currency"}],"rows":[{"day":"Mar 30","profit":540},{"day":"Mar 25","profit":680}]},{"id":"detail_modal","component":"Modal","title":"Daily Breakdown","trigger":"detail_btn","content":"detail_tbl"}]}}
+\`\`\`
+2. User Role Picker (compact searchable selector):
+\`\`\`a2ui
+{"version":"v0.9","createSurface":{"surfaceId":"role_user_pick","catalogId":"https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json"}}
+{"version":"v0.9","updateComponents":{"surfaceId":"role_user_pick","components":[{"id":"root","component":"Card","kicker":"USER ROLES","title":"Select Account","subtitle":"Choose a user to update","child":"col"},{"id":"col","component":"Column","children":["pick","btn"]},{"id":"pick","component":"ChoicePicker","variant":"mutuallyExclusive","options":[{"label":"Bishal Mondal","value":"Bishal Mondal","hint":"User"},{"label":"Abhoy Malakar","value":"Abhoy Malakar","hint":"User"}],"value":{"path":"/form/user"}},{"id":"btn_txt","component":"Text","text":"Choose Role"},{"id":"btn","component":"Button","child":"btn_txt","variant":"primary","action":{"event":{"name":"select_user_for_role","context":{"sendAsMessage":true,"sendTemplate":"Change role of {choice}","choice":{"path":"/form/user"}}}}} ]}}
+{"version":"v0.9","updateDataModel":{"surfaceId":"role_user_pick","value":{"form":{"user":["Bishal Mondal"]}}}}
+\`\`\`
+3. Optional Compact Quick-Pick Shorthand (fast fallback ONLY for simple 1-question clarifications like missing price/stock/category):
+{"kicker":"PRICE","title":"Choose selling price","subtitle":"Selling price for <ProductName>?","options":[{"label":"₹20","value":"20"},{"label":"₹50","value":"50"},{"label":"Custom","value":"custom"}],"customMode":"currency","customPlaceholder":"Enter price in ₹...","confirmLabel":"Confirm","sendTemplate":"Set price of <ProductName> to ₹{choice}"}`;
 
   if (needsAction) {
     sections.push(
       `RULES:
 1. Reply directly and concisely in the exact language of the user's latest message (English, Bengali, or Hindi). Use ₹ for currency.
-2. Only recommend existing catalog items as "in stock"; when asked for new product ideas to add, suggest great store-fit items and offer a sleek \`\`\`a2ui\`\`\` picker card. Never promote/demote user roles via chat.
-3. Emit a single \`\`\`action ... \`\`\` JSON block at the very end ONLY when the user explicitly requests a store change AND every required field was explicitly provided (never guess missing price, stock, or category; never say "I have added/updated" before they tap Confirm; NEVER use square-bracket tags like [ADD_PRODUCT: ...]):
+2. Only recommend existing catalog items as "in stock"; when asked for new product ideas to add, suggest great store-fit items and offer a sleek \`\`\`a2ui\`\`\` picker card. Permanent Admins MAY promote/demote other user roles via UPDATE_ROLE (never demote themselves or the primary owner).
+3. Emit a single \`\`\`action ... \`\`\` JSON block at the very end ONLY when the user explicitly requests a store change AND every required field was explicitly provided (never guess missing price, stock, category, or target user/role; never say "I have added/updated" before they tap Confirm; NEVER use square-bracket tags like [ADD_PRODUCT: ...]):
    - ADD_PRODUCT: {"type":"ADD_PRODUCT","name":"...","price":50,"stock":10,"category":"fresh"|"frozen"|"cold drinks"}
    - UPDATE_STOCK: {"type":"UPDATE_STOCK","productId":"...","productName":"...","currentStock":10,"newStock":20,"quantityChange":10} (max 10000)
    - UPDATE_PRICE: {"type":"UPDATE_PRICE","productId":"...","productName":"...","currentPrice":50,"newPrice":60}
@@ -2734,6 +2977,7 @@ function buildStoreSystemPrompt(ctx = {}, rawPrompt = "", history = []) {
    - UPDATE_BILL: {"type":"UPDATE_BILL","billId":"...","oldTotal":100,"newTotal":120}
    - DELETE_BILL: {"type":"DELETE_BILL","billId":"...","total":100,"itemsCount":2,"itemSummary":"..."}
    - UPDATE_PRODUCT_IMAGE: {"type":"UPDATE_PRODUCT_IMAGE","productId":"...","productName":"...","attachmentIndex":0}
+   - UPDATE_ROLE: {"type":"UPDATE_ROLE","userId":"...","userName":"...","userEmail":"...","newRole":"admin"|"user","isAdminRole":true}
    - PURGE_STORE_DATA: {"type":"PURGE_STORE_DATA","target":"products"|"bills"|"both","productsCount":${products.length},"billsCount":${recentBills.length}}${a2uiInstructions}`
     );
   } else {
@@ -2996,7 +3240,7 @@ export function buildGeminiChatPayload(prompt, history, storeContext, attachment
     },
     contents,
     generationConfig: {
-      maxOutputTokens: 3072,
+      maxOutputTokens: 4096,
       thinkingConfig: {
         thinkingLevel: "MINIMAL",
       },
@@ -3073,6 +3317,15 @@ function normalizeActionWorker(rawObj) {
     obj.type = "ADD_PRODUCT";
   } else if (rawType === "CREATE_EXPENSE" || rawType === "ADD_COST") {
     obj.type = "ADD_EXPENSE";
+  } else if (
+    rawType === "CHANGE_ROLE" ||
+    rawType === "SET_ROLE" ||
+    rawType === "PROMOTE_USER" ||
+    rawType === "DEMOTE_USER" ||
+    rawType === "MAKE_ADMIN" ||
+    rawType === "REVOKE_ADMIN"
+  ) {
+    obj.type = "UPDATE_ROLE";
   } else if (VALID_ACTION_TYPES.has(rawType)) {
     obj.type = rawType;
   }
@@ -3131,6 +3384,25 @@ function normalizeActionWorker(rawObj) {
   } else if (obj.type === "UPDATE_PRICE") {
     const np = parseLooseNumberWorker(obj.newPrice ?? obj.price);
     if (!isNaN(np) && np > 0) obj.newPrice = np;
+  } else if (obj.type === "UPDATE_ROLE") {
+    const uid = String(obj.userId ?? obj.uid ?? obj.id ?? "").trim();
+    if (uid) obj.userId = uid;
+    const email = String(obj.userEmail ?? obj.email ?? "").trim();
+    if (email) obj.userEmail = email;
+    const name = String(obj.userName ?? obj.displayName ?? obj.name ?? "").trim();
+    if (name) obj.userName = name;
+    const rawRole = String(obj.newRole ?? obj.role ?? "").trim().toLowerCase();
+    if (typeof obj.isAdminRole === "boolean") {
+      obj.newRole = obj.isAdminRole ? "admin" : "user";
+    } else if (rawRole) {
+      const isAdm =
+        rawRole === "admin" ||
+        rawRole === "administrator" ||
+        rawRole === "promote" ||
+        rawRole === "true";
+      obj.isAdminRole = isAdm;
+      obj.newRole = isAdm ? "admin" : "user";
+    }
   }
   return obj;
 }
@@ -3213,6 +3485,11 @@ function rewriteFalseSuccessWorker(reply, action) {
   }
   if (action.type === "ADD_EXPENSE" && (!clean || claimsDone)) {
     return `Ready to record **${action.title}** (₹${action.amount}). Tap **Confirm** below to save it:`;
+  }
+  if (action.type === "UPDATE_ROLE" && (!clean || claimsDone)) {
+    const targetLabel = action.userName || action.userEmail || "this user";
+    const roleLabel = action.isAdminRole ? "Admin" : "Standard User";
+    return `Ready to update **${targetLabel}** to **${roleLabel}**. Tap **Confirm Role Update** below to apply it:`;
   }
   return clean;
 }
@@ -3384,7 +3661,7 @@ function parseAssistantOutput(rawText) {
 
   // Strip square-bracket pseudo-actions like [ADD_PRODUCT: name="Duck", price=10, stock=10]
   cleaned = cleaned.replace(
-    /\[\s*(ADD_PRODUCT|CREATE_PRODUCT|NEW_PRODUCT|ADD_ITEM|UPDATE_STOCK|UPDATE_PRICE|DELETE_PRODUCT|ADD_EXPENSE|CREATE_EXPENSE|DELETE_EXPENSE|UPDATE_BILL|DELETE_BILL|UPDATE_PRODUCT_IMAGE|PURGE_STORE_DATA)\s*:\s*([^\]]+)\]/gi,
+    /\[\s*(ADD_PRODUCT|CREATE_PRODUCT|NEW_PRODUCT|ADD_ITEM|UPDATE_STOCK|UPDATE_PRICE|DELETE_PRODUCT|ADD_EXPENSE|CREATE_EXPENSE|DELETE_EXPENSE|UPDATE_BILL|DELETE_BILL|UPDATE_PRODUCT_IMAGE|PURGE_STORE_DATA|UPDATE_ROLE|CHANGE_ROLE|SET_ROLE)\s*:\s*([^\]]+)\]/gi,
     (_full, rawType, body) => {
       const obj = { type: rawType };
       const pairRegex = /([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^,\]]+))/g;
@@ -4359,9 +4636,22 @@ function mergeEdgeChatMessages(listA, listB) {
       if (!existing) {
         byId.set(msg.id, msg);
       } else {
+        const existingHasA2ui = Array.isArray(existing.a2uiMessages) && existing.a2uiMessages.length > 0;
+        const incomingHasA2ui = Array.isArray(msg.a2uiMessages) && msg.a2uiMessages.length > 0;
         byId.set(msg.id, {
           ...existing,
           ...msg,
+          ...(incomingHasA2ui
+            ? { a2uiMessages: msg.a2uiMessages }
+            : existingHasA2ui
+              ? { a2uiMessages: existing.a2uiMessages }
+              : {}),
+          ...(msg.a2uiSurfaceId || existing.a2uiSurfaceId
+            ? { a2uiSurfaceId: msg.a2uiSurfaceId || existing.a2uiSurfaceId }
+            : {}),
+          ...(msg.a2uiStatus || existing.a2uiStatus
+            ? { a2uiStatus: msg.a2uiStatus || existing.a2uiStatus }
+            : {}),
           actionExecuted: Boolean(existing.actionExecuted || msg.actionExecuted),
           actionUndone: Boolean(existing.actionUndone || msg.actionUndone),
           actionResultText: msg.actionResultText || existing.actionResultText,

@@ -9,12 +9,20 @@ import { buzzA2uiCatalog } from "../components/ai/a2uiCatalog";
 import {
   BUZZ_A2UI_CATALOG_ID,
   MAX_A2UI_BILL_AMOUNT,
+  MAX_A2UI_CHOICE_OPTIONS,
+  MAX_A2UI_COMPONENTS_PER_SURFACE,
+  MAX_A2UI_NESTING_DEPTH,
   MAX_A2UI_PRODUCT_STOCK,
+  MAX_A2UI_SURFACES_PER_MESSAGE,
   classifyAndValidateA2uiAction,
   compactA2uiMessagesForPersistence,
+  continueIncompleteProductAddFromConversation,
   extractA2uiFromText,
+  extractPendingProductAddDraft,
+  getA2uiCardSummaryTitle,
   getPrimaryA2uiSurfaceId,
   interceptAssumedProductAction,
+  isAnalyticalOrInformationalA2ui,
   normalizeA2uiEnvelopes,
   synthesizeA2uiQuickPickFromReply,
 } from "./a2uiProtocol";
@@ -24,6 +32,7 @@ import {
   rewriteFalseSuccessActionReply,
   stripStreamingJsonTail,
 } from "./aiActionParser";
+import { inferClientActionFromTurn } from "./geminiApi";
 import { buildGeminiChatPayload } from "../../cloudflare-worker/buzz-ai.mjs";
 
 test("extractA2uiFromText and extractAndStripAiActions cleanly separate A2UI JSONL from prose without leaking JSON or colliding with legacy action", () => {
@@ -122,13 +131,38 @@ test("compactA2uiMessagesForPersistence preserves valid envelopes and caps overs
   assert.equal(compactA2uiMessagesForPersistence([]), undefined);
 });
 
-test("classifyAndValidateA2uiAction enforces isRealAdmin, role-change block, and 10,000 stock/amount caps", () => {
+test("classifyAndValidateA2uiAction enforces isRealAdmin, role-change RBAC, and 10,000 stock/amount caps", () => {
   const storeContext = {
     products: [
       { id: "prod_paratha", name: "Paratha", price: 20, stock: 120, category: "fresh" },
     ],
     recentBills: [{ id: "bill_12345678", total: 150, items: [{ name: "Paratha", quantity: 3 }] }],
     otherCosts: [{ id: "exp_1", title: "Ice", amount: 50, category: "expense" }],
+    accounts: [
+      {
+        uid: "uid_owner",
+        displayName: "Suman Das",
+        email: "suman.das.199972@gmail.com",
+        isAdmin: true,
+        isSuperAdmin: true,
+        role: "admin",
+      },
+      {
+        uid: "uid_staff",
+        displayName: "Bishal Mondal",
+        email: "staff@example.com",
+        isAdmin: false,
+        isSuperAdmin: false,
+        role: "user",
+      },
+    ],
+    currentUser: {
+      uid: "uid_owner",
+      displayName: "Suman Das",
+      email: "suman.das.199972@gmail.com",
+      isAdmin: true,
+      isSuperAdmin: true,
+    },
   };
 
   // 1. Non-admin attempting POS mutation -> blocked
@@ -142,8 +176,30 @@ test("classifyAndValidateA2uiAction enforces isRealAdmin, role-change block, and
   );
   assert.equal(nonAdminRes.kind, "blocked");
 
-  // 2. Admin attempting role escalation -> blocked
-  const roleRes = classifyAndValidateA2uiAction(
+  // 2a. Non-admin attempting role escalation -> strictly blocked
+  const staffRoleRes = classifyAndValidateA2uiAction(
+    {
+      name: "promote_user",
+      surfaceId: "s1",
+      context: { email: "staff@example.com", role: "admin" },
+    },
+    { isRealAdmin: false, storeContext }
+  );
+  assert.equal(staffRoleRes.kind, "blocked");
+
+  // 2b. Admin attempting to demote primary owner / self -> strictly blocked
+  const ownerDemoteRes = classifyAndValidateA2uiAction(
+    {
+      name: "demote_user",
+      surfaceId: "s1",
+      context: { email: "suman.das.199972@gmail.com", role: "user" },
+    },
+    { isRealAdmin: true, storeContext }
+  );
+  assert.equal(ownerDemoteRes.kind, "blocked");
+
+  // 2c. Permanent Admin promoting a valid non-owner user -> UPDATE_ROLE pos_mutation
+  const adminRoleRes = classifyAndValidateA2uiAction(
     {
       name: "promote_user",
       surfaceId: "s1",
@@ -151,7 +207,30 @@ test("classifyAndValidateA2uiAction enforces isRealAdmin, role-change block, and
     },
     { isRealAdmin: true, storeContext }
   );
-  assert.equal(roleRes.kind, "blocked");
+  assert.equal(adminRoleRes.kind, "pos_mutation");
+  if (adminRoleRes.kind === "pos_mutation") {
+    assert.equal(adminRoleRes.action.type, "UPDATE_ROLE");
+    assert.equal(adminRoleRes.action.userId, "uid_staff");
+    assert.equal(adminRoleRes.action.isAdminRole, true);
+  }
+
+  // 2d. Permanent Admin using A2UI role picker (sendAsMessage: true) -> agent_followup
+  const rolePickerRes = classifyAndValidateA2uiAction(
+    {
+      name: "select_user_for_role",
+      surfaceId: "s1",
+      context: {
+        sendAsMessage: true,
+        sendTemplate: "Change role of {choice}",
+        choice: ["Bishal Mondal"],
+      },
+    },
+    { isRealAdmin: true, storeContext }
+  );
+  assert.equal(rolePickerRes.kind, "agent_followup");
+  if (rolePickerRes.kind === "agent_followup") {
+    assert.equal(rolePickerRes.prompt, "Change role of Bishal Mondal");
+  }
 
   // 3. Stock exceeding MAX_A2UI_PRODUCT_STOCK (10,000) -> blocked
   const overStockRes = classifyAndValidateA2uiAction(
@@ -222,17 +301,35 @@ test("classifyAndValidateA2uiAction enforces isRealAdmin, role-change block, and
   }
 });
 
-test("Cloudflare Worker buildGeminiChatPayload includes zero-assumption and autonomous compact A2UI card rules even on open-ended prompts", () => {
+test("Cloudflare Worker buildGeminiChatPayload includes autonomous A2UI v0.9 designer prompt, full catalog, and zero-assumption rules", () => {
   const suggestionPayload = buildGeminiChatPayload(
     "Which product should I add to my store?",
     [],
-    { appVersion: "1.4.6", products: [{ id: "p1", name: "Paratha", price: 20, stock: 10 }] },
+    {
+      appVersion: "1.4.6",
+      products: [{ id: "p1", name: "Paratha", price: 20, stock: 10 }],
+      currentUser: {
+        uid: "owner_1",
+        displayName: "Suman",
+        email: "suman.das.199972@gmail.com",
+        isAdmin: true,
+        isSuperAdmin: true,
+        role: "Owner & Super Admin",
+      },
+    },
     []
   );
-  assert.equal(suggestionPayload.generationConfig.maxOutputTokens, 3072);
+  assert.equal(suggestionPayload.generationConfig.maxOutputTokens, 4096);
   assert.equal(suggestionPayload.generationConfig.thinkingConfig.thinkingLevel, "MINIMAL");
   const sysText = suggestionPayload.systemInstruction.parts[0].text;
   assert.ok(sysText.includes("ZERO ASSUMPTIONS"));
+  assert.ok(sysText.includes("ACT LIKE AN INTERFACE DESIGNER"));
+  assert.ok(sysText.includes("KpiCard"));
+  assert.ok(sysText.includes("Chart (Recharts)"));
+  assert.ok(sysText.includes("Table"));
+  assert.ok(sysText.includes("Accordion"));
+  assert.ok(sysText.includes("ProgressBar"));
+  assert.ok(sysText.includes("Modal"));
   assert.ok(sysText.includes("sendTemplate"));
   assert.ok(sysText.includes("customMode"));
 });
@@ -363,7 +460,13 @@ test("classifyAndValidateA2uiAction unwraps ChoicePicker arrays for stock quick-
   }
 });
 
-test("normalizeA2uiEnvelopes enforces strictly 1 surface per message and max 3 options preserving Custom as the 3rd option", () => {
+test("normalizeA2uiEnvelopes supports multi-surface (up to 3) and large searchable ChoicePicker lists (>3 options, capped at 40)", () => {
+  const manyOptions = Array.from({ length: 10 }, (_, idx) => ({
+    label: `Product ${idx + 1}`,
+    value: `prod_${idx + 1}`,
+  }));
+  manyOptions.push({ label: "Custom", value: "custom" });
+
   const normalized = normalizeA2uiEnvelopes(
     [
       {
@@ -380,19 +483,12 @@ test("normalizeA2uiEnvelopes enforces strictly 1 surface per message and max 3 o
               id: "picker",
               component: "ChoicePicker",
               variant: "mutuallyExclusive",
-              options: [
-                { label: "+10 units", value: "10" },
-                { label: "+25 units", value: "25" },
-                { label: "+50 units", value: "50" },
-                { label: "+100 units", value: "100" },
-                { label: "Custom", value: "custom" },
-              ],
+              options: manyOptions,
               value: { path: "/qty" },
             },
           ],
         },
       },
-      // Second surface must be dropped so strictly 1 card renders at a time
       {
         version: "v0.9",
         createSurface: { surfaceId: "card_two", catalogId: BUZZ_A2UI_CATALOG_ID },
@@ -401,33 +497,78 @@ test("normalizeA2uiEnvelopes enforces strictly 1 surface per message and max 3 o
         version: "v0.9",
         updateComponents: {
           surfaceId: "card_two",
-          components: [{ id: "root", component: "Text", text: "Should be ignored" }],
+          components: [{ id: "root", component: "Text", text: "Second surface" }],
+        },
+      },
+      {
+        version: "v0.9",
+        createSurface: { surfaceId: "card_three", catalogId: BUZZ_A2UI_CATALOG_ID },
+      },
+      {
+        version: "v0.9",
+        updateComponents: {
+          surfaceId: "card_three",
+          components: [{ id: "root", component: "Text", text: "Third surface" }],
+        },
+      },
+      // Fourth surface exceeds MAX_A2UI_SURFACES_PER_MESSAGE (3) and must be dropped
+      {
+        version: "v0.9",
+        createSurface: { surfaceId: "card_four", catalogId: BUZZ_A2UI_CATALOG_ID },
+      },
+      {
+        version: "v0.9",
+        updateComponents: {
+          surfaceId: "card_four",
+          components: [{ id: "root", component: "Text", text: "Overflow surface" }],
         },
       },
     ],
     "fallback"
   );
 
-  const surfaceIds = new Set(
-    normalized.map((env) => {
-      if ("createSurface" in env) return env.createSurface.surfaceId;
-      if ("updateComponents" in env) return env.updateComponents.surfaceId;
-      if ("updateDataModel" in env) return env.updateDataModel.surfaceId;
-      return env.deleteSurface.surfaceId;
-    })
+  const surfaceIds = Array.from(
+    new Set(
+      normalized.map((env) => {
+        if ("createSurface" in env) return env.createSurface.surfaceId;
+        if ("updateComponents" in env) return env.updateComponents.surfaceId;
+        if ("updateDataModel" in env) return env.updateDataModel.surfaceId;
+        return env.deleteSurface.surfaceId;
+      })
+    )
   );
-  assert.deepEqual(Array.from(surfaceIds), ["card_one"]);
+  assert.equal(MAX_A2UI_SURFACES_PER_MESSAGE, 3);
+  assert.deepEqual(surfaceIds, ["card_one", "card_two", "card_three"]);
 
-  const updateMsg = normalized.find((m) => "updateComponents" in m) as
-    | { updateComponents: { components: Array<Record<string, unknown>> } }
-    | undefined;
+  const updateMsg = normalized.find(
+    (m) => "updateComponents" in m && m.updateComponents.surfaceId === "card_one"
+  ) as { updateComponents: { components: Array<Record<string, unknown>> } } | undefined;
   assert.ok(updateMsg);
   const picker = updateMsg.updateComponents.components.find((c) => c.id === "picker");
   const opts = picker?.options as Array<{ label: string; value: string }>;
-  assert.equal(opts.length, 3);
-  assert.equal(opts[0].value, "10");
-  assert.equal(opts[1].value, "25");
-  assert.equal(opts[2].value, "custom");
+  assert.equal(opts.length, 11);
+  assert.equal(picker?.filterable, true, "Lists with >6 options auto-enable search filtering");
+  assert.equal(opts[10].value, "custom");
+
+  // Options exceeding MAX_A2UI_CHOICE_OPTIONS (40) are capped while preserving Custom
+  const hugeOptions = [
+    ...Array.from({ length: 45 }, (_, idx) => ({ label: `Item ${idx}`, value: `i_${idx}` })),
+    { label: "Custom", value: "custom" },
+  ];
+  const cappedNorm = normalizeA2uiEnvelopes([
+    {
+      updateComponents: {
+        surfaceId: "huge_pick",
+        components: [
+          { id: "root", component: "ChoicePicker", options: hugeOptions, value: [] },
+        ],
+      },
+    },
+  ]);
+  const hugeUpd = cappedNorm.find((m) => "updateComponents" in m) as any;
+  const hugeOpts = hugeUpd.updateComponents.components[0].options;
+  assert.equal(hugeOpts.length, MAX_A2UI_CHOICE_OPTIONS);
+  assert.equal(hugeOpts[MAX_A2UI_CHOICE_OPTIONS - 1].value, "custom");
 });
 
 test("classifyAndValidateA2uiAction handles Custom stock values, blocks blank Custom, and sends natural follow-up messages", () => {
@@ -773,8 +914,10 @@ test("product category pickers ALWAYS enforce exact order Fresh -> Frozen -> Col
       { label: "Cold Drinks", value: "cold drinks" },
     ]
   );
-  // Preserves valid AI hint on Frozen even after reordering
-  assert.equal(opts[1].hint, "Freezer items");
+  // Strips uneven/redundant hints on fixed Product Category options so all 3 rows look uniform
+  assert.equal(opts[0].hint, undefined);
+  assert.equal(opts[1].hint, undefined);
+  assert.equal(opts[2].hint, undefined);
   // Default selection is Fresh (1st option)
   const dataMsg = extracted.a2uiMessages.find((m) => "updateDataModel" in m) as
     | { updateDataModel: { value: { choice: string[] } } }
@@ -897,7 +1040,17 @@ test("product category pickers ALWAYS enforce exact order Fresh -> Frozen -> Col
   const workerPayload = buildGeminiChatPayload(
     "Add Duck",
     [],
-    { appVersion: "1.4.6", products: [] },
+    {
+      appVersion: "1.4.6",
+      products: [],
+      currentUser: {
+        uid: "owner_1",
+        displayName: "Suman",
+        email: "suman.das.199972@gmail.com",
+        isAdmin: true,
+        role: "Admin",
+      },
+    },
     []
   );
   const workerSys = workerPayload.systemInstruction.parts[0].text;
@@ -919,7 +1072,17 @@ test("multi-turn ADD_PRODUCT flow (cat -> ₹99 -> 67 units -> frozen) retains f
   const turn4Payload = buildGeminiChatPayload(
     "Put cat in frozen category",
     historyBeforeCategory,
-    { appVersion: "1.4.6", products: [{ id: "p1", name: "Paratha", price: 20, stock: 12 }] },
+    {
+      appVersion: "1.4.6",
+      products: [{ id: "p1", name: "Paratha", price: 20, stock: 12 }],
+      currentUser: {
+        uid: "owner_1",
+        displayName: "Suman",
+        email: "suman.das.199972@gmail.com",
+        isAdmin: true,
+        role: "Admin",
+      },
+    },
     []
   );
   const turn4Sys = turn4Payload.systemInstruction.parts[0].text;
@@ -1090,6 +1253,441 @@ test("synthesizeA2uiQuickPickFromReply catches 'What should be the initial stock
   );
   assert.equal(infoReply, undefined);
 });
+
+test("reproduces user screenshots: strips lopsided 'Fresh items'/'Frozen items' category hints AND continues product-add wizard when AI jokes/stalls after 'Cat category is Cold Drinks'", () => {
+  // Screenshot 1: Old worker emits Fresh (Fresh items), Frozen (Frozen items), Custom -> client outputs clean uniform 3 options with ZERO hints
+  const screenshot1Card = extractAndStripAiActions(
+    [
+      'To add "cat", I need to know the selling price, initial stock quantity, and category.',
+      "```a2ui",
+      JSON.stringify({
+        kicker: "PRODUCT CATEGORY",
+        title: "Select Category for Cat",
+        subtitle: "Choose the store category",
+        options: [
+          { label: "Fresh", value: "fresh", hint: "Fresh items" },
+          { label: "Frozen", value: "frozen", hint: "Frozen items" },
+          { label: "Custom", value: "custom" },
+        ],
+        confirmLabel: "Confirm",
+        sendTemplate: "Cat category is {choice}",
+      }),
+      "```",
+    ].join("\n")
+  );
+  const s1Update = screenshot1Card.a2uiMessages?.find((m) => "updateComponents" in m) as
+    | { updateComponents: { components: Array<Record<string, unknown>> } }
+    | undefined;
+  const s1Picker = s1Update?.updateComponents.components.find((c) => c.component === "ChoicePicker");
+  assert.deepEqual(s1Picker?.options, [
+    { label: "Fresh", value: "fresh" },
+    { label: "Frozen", value: "frozen" },
+    { label: "Cold Drinks", value: "cold drinks" },
+  ]);
+
+  // Screenshot 2: User says "Add cat", picks Cold Drinks ("Cat category is Cold Drinks"), AI jokes "Meow-velous! ... How else can I help you?" and stops
+  const historyTurn1 = [
+    { role: "user", content: "Add cat" },
+    {
+      role: "assistant",
+      content:
+        'To add "cat", I need to know the selling price, initial stock quantity, and category.\n\nPlease pick a category for cat:',
+    },
+  ];
+  const jokeReply =
+    'Meow-velous! "Cat" is now set as a Cold Drinks item — though I suspect it might be more of a feline friend than a beverage! 🐾 How else can I help you manage SmartRooti today, Boss?';
+
+  const step2Price = continueIncompleteProductAddFromConversation(
+    "Cat category is Cold Drinks",
+    jokeReply,
+    historyTurn1,
+    ["Paratha"],
+    "buzz_cat_price"
+  );
+  assert.ok(step2Price, "Must advance stalled wizard to PRICE card after Cold Drinks is picked");
+  assert.equal(step2Price.missingField, "price");
+  assert.ok(step2Price.promptReply.includes("Cold Drinks"));
+  assert.ok(step2Price.promptReply.includes("selling price"));
+  const pUpdate = step2Price.a2uiMessages.find((m) => "updateComponents" in m) as
+    | { updateComponents: { components: Array<Record<string, unknown>> } }
+    | undefined;
+  const pPicker = pUpdate?.updateComponents.components.find((c) => c.component === "ChoicePicker");
+  assert.equal(pPicker?.customMode, "currency");
+
+  // Turn 3: User provides price ₹99 -> even if AI stalls again, wizard advances to INITIAL STOCK
+  const historyTurn2 = [
+    ...historyTurn1,
+    { role: "user", content: "Cat category is Cold Drinks" },
+    { role: "assistant", content: step2Price.promptReply },
+  ];
+  const step3Stock = continueIncompleteProductAddFromConversation(
+    "Add Cat at ₹99 (Cold Drinks category)",
+    "Purr-fect price! Anything else today?",
+    historyTurn2,
+    ["Paratha"],
+    "buzz_cat_stock"
+  );
+  assert.ok(step3Stock, "Must advance stalled wizard to INITIAL STOCK card after price is picked");
+  assert.equal(step3Stock.missingField, "stock");
+  const stUpdate = step3Stock.a2uiMessages.find((m) => "updateComponents" in m) as
+    | { updateComponents: { components: Array<Record<string, unknown>> } }
+    | undefined;
+  const stPicker = stUpdate?.updateComponents.components.find((c) => c.component === "ChoicePicker");
+  assert.equal(stPicker?.customMode, "units");
+
+  // Turn 4: User provides 67 stock -> inferAddProductFromConversation completes ADD_PRODUCT immediately!
+  const historyTurn3 = [
+    ...historyTurn2,
+    { role: "user", content: "Add Cat at ₹99 (Cold Drinks category)" },
+    { role: "assistant", content: step3Stock.promptReply },
+  ];
+  const finalAction = inferAddProductFromConversation(
+    "Add Cat ₹99 with 67 stock (Cold Drinks category)",
+    "All done!",
+    historyTurn3,
+    ["Paratha"]
+  );
+  assert.deepEqual(finalAction, {
+    type: "ADD_PRODUCT",
+    name: "cat",
+    price: 99,
+    stock: 67,
+    category: "cold drinks",
+  });
+
+  // Safety guards: does NOT fire on unrelated sales Q, cancel, or already-existing product
+  assert.equal(
+    continueIncompleteProductAddFromConversation(
+      "How much sales today?",
+      "Today's sales are ₹500.",
+      historyTurn1,
+      ["Paratha"]
+    ),
+    null
+  );
+  assert.equal(
+    continueIncompleteProductAddFromConversation(
+      "Cancel",
+      "Okay, cancelled!",
+      historyTurn1,
+      ["Paratha"]
+    ),
+    null
+  );
+  assert.equal(
+    continueIncompleteProductAddFromConversation(
+      "Cat category is Cold Drinks",
+      jokeReply,
+      historyTurn1,
+      ["cat"]
+    ),
+    null
+  );
+});
+
+test("low-stock list ('BIG Matarsuti Kochuri') followed by 'i wanna make a new roduct dog' -> 'Set price to ₹67 for Dog' NEVER hijacks BIG Matarsuti Kochuri with UPDATE_PRICE and preserves card summary titles", () => {
+  const storeContext = {
+    products: [
+      { id: "p1", name: "BIG Matarsuti Kochuri", price: 7, stock: 30, category: "frozen" },
+      { id: "p2", name: "Dalpuri", price: 10, stock: 40, category: "frozen" },
+      { id: "p3", name: "ReadyMade Roti", price: 15, stock: 10, category: "fresh" },
+      { id: "p4", name: "Roll Base", price: 12, stock: 33, category: "frozen" },
+    ],
+    recentBills: [],
+    otherCosts: [],
+    totalRevenueToday: 0,
+    billsCountToday: 0,
+  };
+
+  const historyFromScreenshots: Array<{ role: "user" | "assistant"; content: string }> = [
+    { role: "user", content: "Which products are low on stock or out of stock right now?" },
+    {
+      role: "assistant",
+      content:
+        "There are 4 products running low on stock (<=5 for non-frozen, <=50 for frozen items):\n1. **BIG Matarsuti Kochuri** - Stock: 30\n2. **Dalpuri** - Stock: 40\n3. **ReadyMade Roti** - Stock: 10\n4. **Roll Base** - Stock: 33\n\nAll other products are well-stocked, and 0 products are completely out of stock. Would you like to restock any of these items?",
+    },
+    { role: "user", content: "i wanna make a new roduct dog" },
+    {
+      role: "assistant",
+      content:
+        "To add **Dog** as a new product, we need the missing details. What should be the selling price for Dog?",
+    },
+  ];
+
+  const replyTurn3 =
+    "Got it! Dog selling price is set to ₹67. What should be the initial stock quantity for Dog?";
+
+  // 1. Draft detects "dog" with price 67 even with the typo "roduct" and earlier low-stock list
+  const draft = extractPendingProductAddDraft(
+    "Set price to ₹67 for Dog",
+    replyTurn3,
+    historyFromScreenshots,
+    storeContext.products.map((p) => p.name)
+  );
+  assert.ok(draft);
+  assert.equal(draft.name.toLowerCase(), "dog");
+  assert.equal(draft.price, 67);
+  assert.equal(draft.stock, undefined);
+
+  // 2. inferClientActionFromTurn MUST return null (NOT UPDATE_PRICE for BIG Matarsuti Kochuri!)
+  const inferred = inferClientActionFromTurn(
+    "Set price to ₹67 for Dog",
+    replyTurn3,
+    storeContext,
+    historyFromScreenshots
+  );
+  assert.equal(inferred, null, "Must NEVER emit bogus UPDATE_PRICE for BIG Matarsuti Kochuri");
+
+  // 3. Because effectiveAction is null, synthesizeA2uiQuickPickFromReply produces INITIAL STOCK card for Dog
+  const stockCard = synthesizeA2uiQuickPickFromReply(
+    replyTurn3,
+    "Set price to ₹67 for Dog",
+    storeContext,
+    "buzz_dog_stock",
+    [
+      "Which products are low on stock or out of stock right now?",
+      "i wanna make a new roduct dog",
+      "Set price to ₹67 for Dog",
+    ]
+  );
+  assert.ok(stockCard && stockCard.length === 3);
+  assert.equal(getA2uiCardSummaryTitle(stockCard), "Choose stock quantity");
+
+  // 4. Legitimate price update on an existing catalog item STILL works when explicitly requested
+  const legitUpdate = inferClientActionFromTurn(
+    "Change price of Dalpuri to ₹15",
+    "Ready to update Dalpuri price to ₹15.",
+    storeContext,
+    []
+  );
+  assert.ok(legitUpdate);
+  assert.equal(legitUpdate.type, "UPDATE_PRICE");
+  assert.equal(legitUpdate.productName, "Dalpuri");
+  assert.equal(legitUpdate.newPrice, 15);
+});
+
+test("buzzA2uiCatalog registers all 25 components and hydrates rich analytical dashboard (Grid, KpiCard, Chart, Table, ProgressBar, Alert, Accordion, titled Modal) in MessageProcessor", () => {
+  const registeredNames = Array.from(buzzA2uiCatalog.components.keys());
+  for (const required of [
+    "Card",
+    "Column",
+    "Row",
+    "Grid",
+    "KpiCard",
+    "ProgressBar",
+    "Alert",
+    "Accordion",
+    "Table",
+    "Chart",
+    "MetricRow",
+    "Modal",
+    "Tabs",
+    "ChoicePicker",
+    "Slider",
+    "TextField",
+    "DateTimeInput",
+    "CheckBox",
+    "Button",
+    "Badge",
+    "Text",
+    "List",
+    "Divider",
+    "Icon",
+    "Image",
+  ]) {
+    assert.ok(
+      registeredNames.includes(required),
+      `Expected ${required} to be registered in buzzA2uiCatalog`
+    );
+  }
+
+  const normalized = normalizeA2uiEnvelopes([
+    {
+      version: "v0.9",
+      createSurface: { surfaceId: "rich_dash", catalogId: BUZZ_A2UI_CATALOG_ID },
+    },
+    {
+      version: "v0.9",
+      updateComponents: {
+        surfaceId: "rich_dash",
+        components: [
+          {
+            id: "root",
+            component: "Card",
+            kicker: "ANALYTICS",
+            title: "Store Pulse",
+            icon: "sales",
+            tone: "indigo",
+            child: "col",
+          },
+          {
+            id: "col",
+            component: "Column",
+            children: ["kpi_grid", "sales_chart", "stock_prog", "inv_table", "acc", "tip_alert", "detail_modal"],
+          },
+          { id: "kpi_grid", component: "Grid", columns: 2, children: ["k1", "k2"] },
+          {
+            id: "k1",
+            component: "KpiCard",
+            label: "Today Revenue",
+            value: "₹6,420",
+            delta: "+14%",
+            trend: "up",
+            tone: "emerald",
+            icon: "rupee",
+          },
+          {
+            id: "k2",
+            component: "KpiCard",
+            label: "Low Stock",
+            value: "4 items",
+            tone: "amber",
+            icon: "warning",
+          },
+          {
+            id: "sales_chart",
+            component: "BarChart",
+            title: "Revenue by Category",
+            xKey: "category",
+            valuePrefix: "₹",
+            series: [{ key: "revenue", label: "Revenue", tone: "indigo" }],
+            data: [
+              { category: "Fresh", revenue: 3200 },
+              { category: "Frozen", revenue: 2100 },
+              { category: "Cold Drinks", revenue: 1120 },
+            ],
+          },
+          {
+            id: "stock_prog",
+            component: "ProgressBar",
+            label: "Catalog Stock Health",
+            value: 78,
+            max: 100,
+            tone: "emerald",
+          },
+          {
+            id: "inv_table",
+            component: "Table",
+            title: "Low Stock Breakdown",
+            columns: [
+              { key: "name", label: "Item" },
+              { key: "stock", label: "Stock", align: "right", format: "number" },
+              { key: "status", label: "Status", format: "badge" },
+            ],
+            rows: [
+              { name: "ReadyMade Roti", stock: 10, status: "Low" },
+              { name: "Dalpuri", stock: 40, status: "Watch" },
+            ],
+          },
+          {
+            id: "acc",
+            component: "Accordion",
+            items: [{ title: "Restock Notes", badge: "2 tips", child: "acc_body", defaultOpen: true }],
+          },
+          { id: "acc_body", component: "Text", text: "Order Roti before 4 PM." },
+          {
+            id: "tip_alert",
+            component: "Alert",
+            tone: "warning",
+            title: "Evening Rush",
+            message: "Frozen items move fastest after 6 PM.",
+          },
+          { id: "modal_btn_txt", component: "Text", text: "Inspect Details" },
+          {
+            id: "modal_btn",
+            component: "Button",
+            child: "modal_btn_txt",
+            variant: "default",
+            tone: "indigo",
+            action: { event: { name: "open_modal" } },
+          },
+          { id: "modal_body", component: "Text", text: "Full breakdown inside dialog." },
+          {
+            id: "detail_modal",
+            component: "Modal",
+            title: "Category Breakdown",
+            size: "lg",
+            trigger: "modal_btn",
+            content: "modal_body",
+          },
+        ],
+      },
+    },
+  ]);
+
+  assert.equal(isAnalyticalOrInformationalA2ui(normalized), true);
+
+  const processor = new MessageProcessor([buzzA2uiCatalog], async () => {}, {
+    version: "v0.9",
+    reportErrorsOnly: true,
+  });
+  processor.processMessages(normalized as unknown as A2uiMessage[]);
+
+  const surface = processor.model.getSurface("rich_dash");
+  assert.ok(surface, "Surface rich_dash should hydrate in MessageProcessor");
+  assert.equal(surface.componentsModel.get("sales_chart")?.type, "Chart");
+  assert.equal(surface.componentsModel.get("inv_table")?.type, "Table");
+  assert.equal(surface.componentsModel.get("kpi_grid")?.type, "Grid");
+  assert.equal(surface.componentsModel.get("k1")?.type, "KpiCard");
+  assert.equal(surface.componentsModel.get("stock_prog")?.type, "ProgressBar");
+  assert.equal(surface.componentsModel.get("tip_alert")?.type, "Alert");
+  assert.equal(surface.componentsModel.get("acc")?.type, "Accordion");
+  assert.equal((surface.componentsModel.get("detail_modal")?.properties as any)?.title, "Category Breakdown");
+  assert.equal((surface.componentsModel.get("detail_modal")?.properties as any)?.size, "lg");
+});
+
+test("normalizeA2uiEnvelopes enforces component count cap (80), cycle/depth pruning (12), and strips unsafe Image URLs", () => {
+  // 1. Cycle + excessive depth + unsafe javascript: URL
+  const cyclicAndDeep: Array<Record<string, unknown>> = [
+    { id: "root", component: "Column", children: ["c1", "bad_img"] },
+    { id: "c1", component: "Column", children: ["root", "d1"] }, // direct cycle back to root!
+    { id: "bad_img", component: "Image", url: "javascript:alert(1)" },
+  ];
+  for (let d = 1; d <= MAX_A2UI_NESTING_DEPTH + 4; d++) {
+    cyclicAndDeep.push({
+      id: `d${d}`,
+      component: "Column",
+      children: d < MAX_A2UI_NESTING_DEPTH + 4 ? [`d${d + 1}`] : [],
+    });
+  }
+
+  const safeNorm = normalizeA2uiEnvelopes([
+    { updateComponents: { surfaceId: "guard_1", components: cyclicAndDeep } },
+  ]);
+  const upd = safeNorm.find((e) => "updateComponents" in e) as any;
+  assert.ok(upd);
+  const c1 = upd.updateComponents.components.find((c: any) => c.id === "c1");
+  assert.ok(!c1.children.includes("root"), "Cyclic child reference back to root must be pruned");
+  const badImg = upd.updateComponents.components.find((c: any) => c.id === "bad_img");
+  assert.equal(badImg.url, "", "Unsafe javascript: image URL must be stripped");
+
+  // Node beyond MAX_A2UI_NESTING_DEPTH must be pruned from its parent
+  const deepParent = upd.updateComponents.components.find(
+    (c: any) => c.id === `d${MAX_A2UI_NESTING_DEPTH - 1}`
+  );
+  assert.ok(deepParent);
+  assert.equal(deepParent.children.length, 0, "Children deeper than MAX_A2UI_NESTING_DEPTH must be pruned");
+
+  // 2. Oversized component array capped at MAX_A2UI_COMPONENTS_PER_SURFACE (80)
+  const manyComps = [
+    {
+      id: "root",
+      component: "Column",
+      children: Array.from({ length: 100 }, (_, i) => `t_${i}`),
+    },
+    ...Array.from({ length: 100 }, (_, i) => ({
+      id: `t_${i}`,
+      component: "Text",
+      text: `Row ${i}`,
+    })),
+  ];
+  const capped = normalizeA2uiEnvelopes([
+    { updateComponents: { surfaceId: "cap_80", components: manyComps } },
+  ]);
+  const cappedUpd = capped.find((e) => "updateComponents" in e) as any;
+  assert.equal(cappedUpd.updateComponents.components.length, MAX_A2UI_COMPONENTS_PER_SURFACE);
+});
+
 
 
 

@@ -1,4 +1,4 @@
-import React, { Component, useEffect, useMemo, useRef, useState } from "react";
+import React, { Component, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   A2uiSurface,
   type ReactCatalogComponent,
@@ -8,7 +8,7 @@ import {
   type A2uiMessage,
   type SurfaceModel,
 } from "@a2ui/web_core/v0_9";
-import { CheckCircle2, RefreshCw } from "lucide-react";
+import { AlertTriangle, CheckCircle2, RefreshCw } from "lucide-react";
 import {
   normalizeA2uiEnvelopes,
   type A2uiActionEventPayload,
@@ -16,6 +16,7 @@ import {
 import { buzzA2uiCatalog } from "./a2uiCatalog";
 
 interface BuzzA2uiErrorBoundaryProps {
+  resetKey: string;
   children: React.ReactNode;
 }
 
@@ -36,13 +37,36 @@ class BuzzA2uiErrorBoundary extends Component<
     return { hasError: true };
   }
 
+  componentDidUpdate(prevProps: BuzzA2uiErrorBoundaryProps) {
+    if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ hasError: false });
+    }
+  }
+
   componentDidCatch() {
     // Isolate malformed generative UI trees so the chat thread never crashes
   }
 
   render() {
     if (this.state.hasError) {
-      return null;
+      return (
+        <div
+          role="alert"
+          className="mt-2.5 flex items-center justify-between gap-2.5 rounded-xl border border-amber-200/85 dark:border-amber-500/25 bg-amber-50/75 dark:bg-amber-500/[0.08] px-3 py-2 text-xs text-amber-900 dark:text-amber-200"
+        >
+          <span className="inline-flex items-center gap-2 min-w-0">
+            <AlertTriangle size={14} className="shrink-0 text-amber-600 dark:text-amber-400" />
+            <span className="truncate">Interactive view could not render cleanly.</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => this.setState({ hasError: false })}
+            className="text-[11px] font-semibold underline underline-offset-2 shrink-0 cursor-pointer hover:opacity-80"
+          >
+            Retry
+          </button>
+        </div>
+      );
     }
     return this.props.children;
   }
@@ -76,21 +100,39 @@ export const BuzzA2uiMessageSurface: React.FC<BuzzA2uiMessageSurfaceProps> = ({
   const [surfaceList, setSurfaceList] = useState<
     SurfaceModel<ReactCatalogComponent>[]
   >([]);
+  const [processorError, setProcessorError] = useState<string | null>(null);
 
   const normalizedEnvelopes = useMemo(
     () => normalizeA2uiEnvelopes(a2uiMessages, `buzz_${messageId}`),
     [a2uiMessages, messageId]
   );
 
+  const serializedEnvelopes = useMemo(
+    () => normalizedEnvelopes.map((env) => JSON.stringify(env)),
+    [normalizedEnvelopes]
+  );
+
   const processorRef = useRef<MessageProcessor<ReactCatalogComponent> | null>(null);
-  const processedCountRef = useRef<number>(0);
-  const lastFingerprintRef = useRef<string>("");
+  const unsubsRef = useRef<Array<{ unsubscribe: () => void }>>([]);
+  const processedSerializedRef = useRef<string[]>([]);
 
-  const syncSurfaceList = (proc: MessageProcessor<ReactCatalogComponent>) => {
+  const syncSurfaceList = useCallback((proc: MessageProcessor<ReactCatalogComponent>) => {
     setSurfaceList(Array.from(proc.model.surfacesMap.values()));
-  };
+  }, []);
 
-  useEffect(() => {
+  const destroyProcessor = useCallback(() => {
+    for (const sub of unsubsRef.current) {
+      try {
+        sub.unsubscribe();
+      } catch {}
+    }
+    unsubsRef.current = [];
+    processorRef.current = null;
+    processedSerializedRef.current = [];
+  }, []);
+
+  const createProcessor = useCallback(() => {
+    destroyProcessor();
     const proc = new MessageProcessor<ReactCatalogComponent>(
       [buzzA2uiCatalog],
       async (action) => {
@@ -126,10 +168,6 @@ export const BuzzA2uiMessageSurface: React.FC<BuzzA2uiMessageSurfaceProps> = ({
       }
     );
 
-    processorRef.current = proc;
-    processedCountRef.current = 0;
-    lastFingerprintRef.current = "";
-
     const unsubCreated = proc.model.onSurfaceCreated.subscribe(() => {
       syncSurfaceList(proc);
     });
@@ -137,56 +175,83 @@ export const BuzzA2uiMessageSurface: React.FC<BuzzA2uiMessageSurfaceProps> = ({
       syncSurfaceList(proc);
     });
 
-    return () => {
-      unsubCreated.unsubscribe();
-      unsubDeleted.unsubscribe();
-      processorRef.current = null;
-      processedCountRef.current = 0;
-    };
-  }, [messageId]);
+    unsubsRef.current = [unsubCreated, unsubDeleted];
+    processorRef.current = proc;
+    return proc;
+  }, [destroyProcessor, messageId, syncSurfaceList]);
 
   useEffect(() => {
-    const proc = processorRef.current;
-    if (!proc || normalizedEnvelopes.length === 0) return;
+    createProcessor();
+    return () => {
+      destroyProcessor();
+    };
+  }, [createProcessor, destroyProcessor]);
 
-    const fingerprint = JSON.stringify(normalizedEnvelopes);
-    if (fingerprint === lastFingerprintRef.current) return;
+  useEffect(() => {
+    if (normalizedEnvelopes.length === 0) {
+      setSurfaceList([]);
+      setProcessorError(null);
+      return;
+    }
 
-    // If new envelopes were appended during streaming, process only the delta;
-    // otherwise replay cleanly onto the processor.
-    const startIdx =
-      processedCountRef.current > 0 &&
-      normalizedEnvelopes.length >= processedCountRef.current
-        ? processedCountRef.current
-        : 0;
+    const prev = processedSerializedRef.current;
+    const isExactMatch =
+      prev.length === serializedEnvelopes.length &&
+      prev.every((item, idx) => item === serializedEnvelopes[idx]);
+    if (isExactMatch) return;
 
+    // Check if incoming envelopes strictly append to already-processed envelopes;
+    // if streaming mutated or replaced an earlier envelope, recreate the processor cleanly.
+    const isAppendOnly =
+      prev.length > 0 &&
+      serializedEnvelopes.length > prev.length &&
+      prev.every((item, idx) => item === serializedEnvelopes[idx]);
+
+    const proc = isAppendOnly && processorRef.current ? processorRef.current : createProcessor();
+    const startIdx = isAppendOnly ? prev.length : 0;
     const batch = normalizedEnvelopes.slice(startIdx);
+
     if (batch.length > 0) {
       try {
         proc.processMessages(batch as unknown as A2uiMessage[]);
-        processedCountRef.current = normalizedEnvelopes.length;
-        lastFingerprintRef.current = fingerprint;
+        processedSerializedRef.current = serializedEnvelopes;
+        setProcessorError(null);
         syncSurfaceList(proc);
-      } catch {
-        // Ignore transient partial envelopes while streaming
+      } catch (err: any) {
+        if (!isStreaming) {
+          setProcessorError(
+            String(err?.message || "Unable to render generated interface.")
+          );
+        }
       }
     }
-  }, [normalizedEnvelopes, messageId]);
+  }, [normalizedEnvelopes, serializedEnvelopes, isStreaming, createProcessor, syncSurfaceList]);
 
   const visibleSurfaces = surfaceList.filter(
     (s) => !dismissedSurfaces.has(s.id)
   );
 
   if (visibleSurfaces.length === 0) {
+    if (processorError && !isStreaming) {
+      return (
+        <div
+          role="alert"
+          className="mt-2.5 flex items-center gap-2 rounded-xl border border-amber-200/85 dark:border-amber-500/25 bg-amber-50/75 dark:bg-amber-500/[0.08] px-3 py-2 text-xs text-amber-900 dark:text-amber-200"
+        >
+          <AlertTriangle size={14} className="shrink-0 text-amber-600 dark:text-amber-400" />
+          <span className="[overflow-wrap:anywhere]">{processorError}</span>
+        </div>
+      );
+    }
     return null;
   }
 
   return (
-    <BuzzA2uiErrorBoundary>
+    <BuzzA2uiErrorBoundary resetKey={`${messageId}:${serializedEnvelopes.length}`}>
       <div
         data-no-chat-select="true"
         data-testid={`buzz-a2ui-container-${messageId}`}
-        className="mt-3 w-full min-w-0 max-w-full overflow-x-hidden space-y-2"
+        className="mt-3 w-full min-w-0 max-w-full overflow-x-hidden space-y-2.5"
       >
         {visibleSurfaces.map((surface) => (
           <div
@@ -231,7 +296,7 @@ export const BuzzA2uiMessageSurface: React.FC<BuzzA2uiMessageSurfaceProps> = ({
 
         {isStreaming ? (
           <div className="text-[11px] text-slate-400 dark:text-slate-500 px-1">
-            Preparing options...
+            Building interface...
           </div>
         ) : null}
       </div>

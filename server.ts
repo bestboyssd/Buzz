@@ -30,6 +30,12 @@ import {
   sanitizeTranscriptText,
 } from "./src/lib/aiActionParser.ts";
 import { isTruncatedOrIncompleteAiReply } from "./src/lib/adminAccountUtils.ts";
+import {
+  computeAdminStoreAnalytics,
+  searchStoreHistoryForAdmin,
+  type AdminStoreAnalytics,
+  type StoreQueryMatches,
+} from "./src/lib/buzzAiStoreIntelligence.ts";
 import { initializeApp, getApps, getApp } from "firebase/app";
 import {
   getFirestore,
@@ -242,12 +248,15 @@ export interface StoreProduct {
   bio?: string;
   image?: string;
   createdAt?: number;
+  costPrice?: number;
+  costBatches?: any[];
   soldCount?: number;
 }
 
 export interface StoreBillItem {
   name: string;
   price: number;
+  costPrice?: number;
   quantity: number;
   productId?: string;
 }
@@ -257,9 +266,19 @@ export interface StoreBill {
   total: number;
   items: StoreBillItem[];
   date: number;
+  dateIso?: string;
+  daysAgo?: number;
   updatedAt?: number;
   status?: string;
   isUdhar?: boolean;
+  udharAmount?: number;
+  udharPaidAmount?: number;
+  customerName?: string;
+  customerPhone?: string;
+  udhaarNote?: string;
+  userId?: string;
+  userName?: string;
+  userEmail?: string;
 }
 
 export interface StoreExpense {
@@ -267,9 +286,16 @@ export interface StoreExpense {
   title: string;
   amount: number;
   date: number;
+  dateIso?: string;
+  daysAgo?: number;
   ownerId?: string;
   category?: string;
   linkedBillId?: string;
+  customerName?: string;
+  customerPhone?: string;
+  udhaarNote?: string;
+  recordedBy?: string;
+  recordedByEmail?: string;
 }
 
 export interface StoreAccount {
@@ -280,10 +306,12 @@ export interface StoreAccount {
   isAdmin: boolean;
   isSuperAdmin?: boolean;
   isOnline?: boolean;
+  isBlocked?: boolean;
   lastActive?: number;
 }
 
 export interface StoreSnapshot {
+  accessLevel?: "admin" | "staff";
   products: StoreProduct[];
   bills: StoreBill[];
   recentBills: StoreBill[];
@@ -294,6 +322,10 @@ export interface StoreSnapshot {
   todayExpenseTotal: number;
   accounts: StoreAccount[];
   activityLogs: any[];
+  securityAlerts?: any[];
+  syncConflicts?: any[];
+  analytics?: AdminStoreAnalytics;
+  queryMatches?: StoreQueryMatches;
   currentUser?: {
     uid: string;
     displayName: string;
@@ -335,27 +367,39 @@ export async function getLiveStoreSnapshot(): Promise<StoreSnapshot> {
   const billsQuery = query(
     collection(db, "bills"),
     orderBy("date", "desc"),
-    limit(40)
+    limit(400)
   );
   const expensesQuery = query(
     collection(db, "other_costs"),
     orderBy("date", "desc"),
-    limit(30)
+    limit(200)
   );
   const logsQuery = query(
     collection(db, "activity_logs"),
     orderBy("timestamp", "desc"),
-    limit(20)
+    limit(200)
+  );
+  const alertsQuery = query(
+    collection(db, "security_alerts"),
+    orderBy("timestamp", "desc"),
+    limit(50)
+  );
+  const conflictsQuery = query(
+    collection(db, "sync_conflicts"),
+    orderBy("failedAt", "desc"),
+    limit(50)
   );
 
-  // Fetch all 5 collections in parallel for sub-300ms snapshot latency
-  const [productsSnap, billsSnap, expensesSnap, settingsSnap, logsSnap] =
+  // Fetch all collections in parallel
+  const [productsSnap, billsSnap, expensesSnap, settingsSnap, logsSnap, alertsSnap, conflictsSnap] =
     await Promise.all([
       getDocs(collection(db, "products")),
       getDocs(billsQuery),
       getDocs(expensesQuery),
       getDocs(collection(db, "settings")),
       getDocs(logsQuery),
+      getDocs(alertsQuery).catch(() => null),
+      getDocs(conflictsQuery).catch(() => null),
     ]);
 
   // 1. Parse Products (strip binary image buffers for memory & context efficiency)
@@ -366,6 +410,8 @@ export async function getLiveStoreSnapshot(): Promise<StoreSnapshot> {
       id: docSnap.id,
       name: String(data.name || "Unnamed Product"),
       price: Number(data.price) || 0,
+      costPrice: Number(data.costPrice) || 0,
+      ...(Array.isArray(data.costBatches) ? { costBatches: data.costBatches } : {}),
       stock: Number(data.stock) || 0,
       category: data.category || "fresh",
       createdAt: Number(data.createdAt) || 0,
@@ -373,7 +419,7 @@ export async function getLiveStoreSnapshot(): Promise<StoreSnapshot> {
     });
   });
 
-  // 2. Parse Bills (sanitize against legacy Infinity totals)
+  // 2. Parse Bills (sanitize against legacy Infinity totals and preserve Udhar/staff metadata)
   const bills: StoreBill[] = [];
   billsSnap.forEach((docSnap) => {
     const data = docSnap.data();
@@ -386,7 +432,15 @@ export async function getLiveStoreSnapshot(): Promise<StoreSnapshot> {
       date: Number(data.date) || 0,
       updatedAt: Number(data.updatedAt) || undefined,
       status: data.status,
-      isUdhar: Boolean(data.isUdhar),
+      isUdhar: Boolean(data.isUdhar || data.status === "on_udhar"),
+      ...(data.udharAmount !== undefined ? { udharAmount: Number(data.udharAmount) || 0 } : {}),
+      ...(data.udharPaidAmount !== undefined ? { udharPaidAmount: Number(data.udharPaidAmount) || 0 } : {}),
+      ...(data.customerName ? { customerName: String(data.customerName) } : {}),
+      ...(data.customerPhone ? { customerPhone: String(data.customerPhone) } : {}),
+      ...(data.udhaarNote ? { udhaarNote: String(data.udhaarNote) } : {}),
+      ...(data.userId ? { userId: String(data.userId) } : {}),
+      ...(data.userName ? { userName: String(data.userName) } : {}),
+      ...(data.userEmail ? { userEmail: String(data.userEmail) } : {}),
     });
   });
 
@@ -401,7 +455,7 @@ export async function getLiveStoreSnapshot(): Promise<StoreSnapshot> {
   const todayRevenue = todayBills.reduce((acc, b) => acc + (b.total || 0), 0);
   const todayBillsCount = todayBills.length;
 
-  // 3. Parse Expenses / Other Costs (exclude linked Udhar markers from operating expenses)
+  // 3. Parse Expenses / Other Costs (preserve customer/Udhar metadata)
   const expenses: StoreExpense[] = [];
   expensesSnap.forEach((docSnap) => {
     const data = docSnap.data();
@@ -413,6 +467,9 @@ export async function getLiveStoreSnapshot(): Promise<StoreSnapshot> {
       ownerId: data.ownerId,
       category: data.category || "expense",
       linkedBillId: data.linkedBillId ? String(data.linkedBillId) : undefined,
+      ...(data.customerName ? { customerName: String(data.customerName) } : {}),
+      ...(data.customerPhone ? { customerPhone: String(data.customerPhone) } : {}),
+      ...(data.udhaarNote ? { udhaarNote: String(data.udhaarNote) } : {}),
     });
   });
 
@@ -444,21 +501,40 @@ export async function getLiveStoreSnapshot(): Promise<StoreSnapshot> {
         isAdmin,
         isSuperAdmin,
         isOnline,
+        isBlocked: Boolean(data.isBlocked),
         lastActive,
       });
     }
   });
 
-  // 5. Parse Activity Logs
+  // 5. Parse Activity Logs, Security Alerts, and Sync Conflicts
   const activityLogs: any[] = [];
   logsSnap.forEach((docSnap) => {
     activityLogs.push({ id: docSnap.id, ...docSnap.data() });
   });
 
+  const securityAlerts: any[] = [];
+  alertsSnap?.forEach((docSnap) => {
+    securityAlerts.push({ id: docSnap.id, ...docSnap.data() });
+  });
+
+  const syncConflicts: any[] = [];
+  conflictsSnap?.forEach((docSnap) => {
+    syncConflicts.push({ id: docSnap.id, ...docSnap.data() });
+  });
+
+  const analytics = computeAdminStoreAnalytics({
+    products,
+    bills,
+    otherCosts: expenses,
+    accounts,
+    nowMs: timestamp,
+  });
+
   return {
     products,
     bills,
-    recentBills: bills.slice(0, 10),
+    recentBills: bills.slice(0, 20),
     todayBills,
     todayRevenue,
     todayBillsCount,
@@ -466,11 +542,14 @@ export async function getLiveStoreSnapshot(): Promise<StoreSnapshot> {
     todayExpenseTotal,
     accounts,
     activityLogs,
+    securityAlerts,
+    syncConflicts,
+    analytics,
     timestamp,
   };
 }
 
-// Fast 0ms Snapshot Hydration from Client Real-Time Context (avoids 5 slow Firestore round-trips)
+// Fast 0ms Snapshot Hydration from Client Real-Time Context (strictly RBAC-enforced)
 export function hydrateSnapshotFromClientContext(clientContext: any): StoreSnapshot | null {
   if (!clientContext || !Array.isArray(clientContext.products)) {
     return null;
@@ -482,13 +561,28 @@ export function hydrateSnapshotFromClientContext(clientContext: any): StoreSnaps
     return Number.isFinite(n) && n >= 0 ? Math.min(max, n) : 0;
   };
 
+  const currentUser = clientContext.currentUser
+    ? {
+        uid: String(clientContext.currentUser.uid || ""),
+        displayName: String(clientContext.currentUser.displayName || "Store User"),
+        email: String(clientContext.currentUser.email || ""),
+        isAdmin: Boolean(clientContext.currentUser.isAdmin || clientContext.currentUser.isSuperAdmin),
+        isSuperAdmin: Boolean(clientContext.currentUser.isSuperAdmin),
+        role: String(
+          clientContext.currentUser.role ||
+            (clientContext.currentUser.isAdmin ? "Admin" : "Standard User (Staff)")
+        ),
+      }
+    : null;
+  const isAdmin = Boolean(currentUser?.isAdmin || currentUser?.isSuperAdmin);
+
   const products: StoreProduct[] = clientContext.products.map((p: any, idx: number) => ({
     id: String(p.id || `prod_${idx}`),
     name: String(p.name || "Unnamed Product"),
     price: safeNum(p.price, 10000),
+    ...(isAdmin ? { costPrice: safeNum(p.costPrice, 10000), soldCount: safeNum(p.soldCount, 1000000) } : {}),
     stock: safeNum(p.stock, 10000),
     category: p.category || "fresh",
-    soldCount: safeNum(p.soldCount, 1000000),
   }));
 
   const recentBills: StoreBill[] = (clientContext.recentBills || []).map((b: any, idx: number) => ({
@@ -496,45 +590,52 @@ export function hydrateSnapshotFromClientContext(clientContext: any): StoreSnaps
     total: safeNum(b.total, 10000),
     items: Array.isArray(b.items) ? b.items : [],
     date: Number(b.date) || timestamp,
+    ...(b.dateIso ? { dateIso: String(b.dateIso) } : {}),
+    ...(typeof b.daysAgo === "number" ? { daysAgo: b.daysAgo } : {}),
     status: b.status,
+    ...(isAdmin && b.isUdhar ? { isUdhar: true, udharAmount: safeNum(b.udharAmount ?? b.total, 10000) } : {}),
+    ...(isAdmin && b.customerName ? { customerName: String(b.customerName) } : {}),
+    ...(isAdmin && b.customerPhone ? { customerPhone: String(b.customerPhone) } : {}),
+    ...(isAdmin && b.udhaarNote ? { udhaarNote: String(b.udhaarNote) } : {}),
+    ...(isAdmin && b.userName ? { userName: String(b.userName) } : {}),
+    ...(isAdmin && b.userEmail ? { userEmail: String(b.userEmail) } : {}),
   }));
 
-  const expenses: StoreExpense[] = (clientContext.otherCosts || []).map((e: any, idx: number) => ({
-    id: String(e.id || `exp_${idx}`),
-    title: String(e.title || e.name || "Expense"),
-    amount: safeNum(e.amount, 1000000),
-    date: Number(e.date) || timestamp,
-    category: e.category || "expense",
-  }));
+  const expenses: StoreExpense[] = isAdmin
+    ? (clientContext.otherCosts || []).map((e: any, idx: number) => ({
+        id: String(e.id || `exp_${idx}`),
+        title: String(e.title || e.name || "Expense"),
+        amount: safeNum(e.amount, 1000000),
+        date: Number(e.date) || timestamp,
+        ...(e.dateIso ? { dateIso: String(e.dateIso) } : {}),
+        ...(typeof e.daysAgo === "number" ? { daysAgo: e.daysAgo } : {}),
+        category: e.category || "expense",
+        ...(e.linkedBillId ? { linkedBillId: String(e.linkedBillId) } : {}),
+        ...(e.customerName ? { customerName: String(e.customerName) } : {}),
+        ...(e.udhaarNote ? { udhaarNote: String(e.udhaarNote) } : {}),
+        ...(e.recordedBy ? { recordedBy: String(e.recordedBy) } : {}),
+      }))
+    : [];
 
   const todayExpenses = expenses.filter((e) => e.date >= todayStart);
   const todayExpenseTotal = todayExpenses.reduce((acc, e) => acc + (e.amount || 0), 0);
 
-  const currentUser = clientContext.currentUser
-    ? {
-        uid: String(clientContext.currentUser.uid || ""),
-        displayName: String(clientContext.currentUser.displayName || "Store User"),
-        email: String(clientContext.currentUser.email || ""),
-        isAdmin: Boolean(clientContext.currentUser.isAdmin),
-        isSuperAdmin: Boolean(clientContext.currentUser.isSuperAdmin),
-        role: String(
-          clientContext.currentUser.role ||
-            (clientContext.currentUser.isAdmin ? "Admin" : "Standard User")
-        ),
-      }
-    : null;
-
   return {
+    accessLevel: isAdmin ? "admin" : "staff",
     products,
     bills: recentBills,
-    recentBills: recentBills.slice(0, 10),
+    recentBills: recentBills.slice(0, isAdmin ? 20 : 8),
     todayBills: recentBills.filter((b) => b.date >= todayStart),
-    todayRevenue: safeNum(clientContext.totalRevenueToday, 10000000),
+    todayRevenue: isAdmin ? safeNum(clientContext.totalRevenueToday, 10000000) : 0,
     todayBillsCount: safeNum(clientContext.billsCountToday, 100000),
     expenses,
     todayExpenseTotal,
-    accounts: Array.isArray(clientContext.accounts) ? clientContext.accounts : [],
-    activityLogs: Array.isArray(clientContext.activityLogs) ? clientContext.activityLogs : [],
+    accounts: isAdmin && Array.isArray(clientContext.accounts) ? clientContext.accounts : [],
+    activityLogs: isAdmin && Array.isArray(clientContext.activityLogs) ? clientContext.activityLogs : [],
+    ...(isAdmin && Array.isArray(clientContext.securityAlerts) ? { securityAlerts: clientContext.securityAlerts } : {}),
+    ...(isAdmin && Array.isArray(clientContext.syncConflicts) ? { syncConflicts: clientContext.syncConflicts } : {}),
+    ...(isAdmin && clientContext.analytics ? { analytics: clientContext.analytics } : {}),
+    ...(isAdmin && clientContext.queryMatches ? { queryMatches: clientContext.queryMatches } : {}),
     currentUser,
     timestamp,
   };
@@ -1517,8 +1618,61 @@ export function validateAndNormalizeAction(
     }
 
     case "UPDATE_ROLE": {
-      // Security policy: Role changes (promoting or demoting admins) are strictly disabled via Buzz AI.
-      return null;
+      const callerIsAdmin = Boolean(
+        snapshot.currentUser?.isAdmin || snapshot.currentUser?.isSuperAdmin
+      );
+      if (!callerIsAdmin) return null;
+
+      const rawUid = String(action.userId || "").trim();
+      const rawEmail = String(action.userEmail || "").trim().toLowerCase();
+      const rawName = String(action.userName || "").trim().toLowerCase();
+      const matched =
+        snapshot.accounts.find((a) => rawUid && a.uid === rawUid) ||
+        snapshot.accounts.find((a) => rawEmail && String(a.email || "").toLowerCase() === rawEmail) ||
+        snapshot.accounts.find(
+          (a) =>
+            rawName &&
+            (String(a.displayName || "").toLowerCase() === rawName ||
+              String(a.displayName || "").toLowerCase().includes(rawName) ||
+              String(a.email || "").toLowerCase().includes(rawName))
+        );
+
+      const resolvedUid = String(matched?.uid || rawUid || "").trim();
+      const resolvedEmail = String(matched?.email || action.userEmail || "").trim();
+      const resolvedName = String(
+        matched?.displayName || action.userName || resolvedEmail || ""
+      ).trim();
+      if (!resolvedUid && !resolvedEmail && !resolvedName) return null;
+
+      const rawRole = String(action.newRole || "").toLowerCase().trim();
+      const isAdminRole =
+        typeof action.isAdminRole === "boolean"
+          ? action.isAdminRole
+          : rawRole === "admin" || rawRole === "administrator";
+
+      const cu = snapshot.currentUser;
+      const isSelfTarget = Boolean(
+        cu &&
+          ((cu.uid && resolvedUid && cu.uid === resolvedUid) ||
+            (cu.email &&
+              resolvedEmail &&
+              cu.email.toLowerCase() === resolvedEmail.toLowerCase()))
+      );
+      const isPrimaryOwner = Boolean(
+        matched?.isSuperAdmin ||
+          resolvedEmail.toLowerCase() === "suman.das.199972@gmail.com"
+      );
+
+      if ((isSelfTarget || isPrimaryOwner) && !isAdminRole) {
+        return null;
+      }
+
+      action.userId = resolvedUid || undefined;
+      action.userEmail = resolvedEmail || undefined;
+      action.userName = resolvedName || "Staff Member";
+      action.isAdminRole = isAdminRole;
+      action.newRole = isAdminRole ? "admin" : "user";
+      return action;
     }
 
     case "PURGE_STORE_DATA": {
@@ -2120,15 +2274,109 @@ const SERVER_APP_VERSION: string = (() => {
 })();
 const SERVER_CREATOR_INFO = "Susuman Das (email: dassusuman2009@gmail.com)";
 
+function formatServerAdminIntelligenceSections(
+  snapshot: StoreSnapshot,
+  prompt: string = "",
+  conversationHistory: Array<{ role?: string; content?: string }> = []
+): string {
+  const analytics = snapshot.analytics;
+  const qm =
+    snapshot.queryMatches ||
+    (snapshot.bills.length > 0 || snapshot.activityLogs.length > 0 || snapshot.expenses.length > 0
+      ? searchStoreHistoryForAdmin({
+          prompt,
+          history: conversationHistory,
+          products: snapshot.products,
+          bills: snapshot.bills,
+          otherCosts: snapshot.expenses,
+          accounts: snapshot.accounts,
+          activityLogs: snapshot.activityLogs,
+          securityAlerts: snapshot.securityAlerts,
+          syncConflicts: snapshot.syncConflicts,
+        })
+      : undefined);
+
+  const blocks: string[] = [];
+  if (analytics) {
+    blocks.push(
+      `FINANCIAL ANALYTICS (anchor ${analytics.anchorDateIso}):
+- Today: Rev ₹${analytics.today.revenue} | Gross Profit ₹${analytics.today.grossProfit} | Exp ₹${analytics.today.expenses} | Net Profit ₹${analytics.today.netProfit} (${analytics.today.billsCount} bills)
+- Last 7 Days: Rev ₹${analytics.last7Days.revenue} | Gross Profit ₹${analytics.last7Days.grossProfit} | Exp ₹${analytics.last7Days.expenses} | Net Profit ₹${analytics.last7Days.netProfit} (${analytics.last7Days.billsCount} bills)
+- Last 30 Days: Rev ₹${analytics.last30Days.revenue} | COGS ₹${analytics.last30Days.cogs} | Gross Profit ₹${analytics.last30Days.grossProfit} | Exp ₹${analytics.last30Days.expenses} | Net Profit ₹${analytics.last30Days.netProfit} (${analytics.last30Days.billsCount} bills, Margin ${analytics.last30Days.marginPct}%)
+- All-Time (${analytics.allTime.oldestBillDateIso || "n/a"} to ${analytics.allTime.newestBillDateIso || "n/a"}): Rev ₹${analytics.allTime.revenue} | Net Profit ₹${analytics.allTime.netProfit} (${analytics.allTime.totalRecordedBills} total bills)
+- Active Udhar Outstanding: ₹${analytics.udharSummary.totalOutstanding} (${analytics.udharSummary.activeCount} records)
+30-DAY DAILY PROFIT & SALES SERIES (date|label|rev|grossProfit|exp|netProfit|bills):
+${analytics.dailySeries30d.map((d) => `${d.date}|${d.label}|${d.revenue}|${d.grossProfit}|${d.expenses}|${d.netProfit}|${d.billsCount}`).join("\n")}`
+    );
+  }
+  if (qm) {
+    if (qm.matchedBills.length > 0) {
+      blocks.push(
+        `HISTORICAL BILL SEARCH MATCHES (${qm.querySummary}):\n${qm.matchedBills
+          .slice(0, 20)
+          .map(
+            (b) =>
+              `${b.id}|${b.dateIso} ${b.timeStr} (${b.daysAgo}d ago)|₹${b.total}|profit:₹${b.profit}|by:${b.createdBy}${b.isUdhar ? `|UDHAR:₹${b.udharAmount ?? b.total} cust:${b.customerName || "n/a"}` : ""}|${b.itemsSummary}`
+          )
+          .join("\n")}`
+      );
+    }
+    if (qm.matchedUdhar.length > 0) {
+      blocks.push(
+        `UDHAR / CREDIT RECORD MATCHES:\n${qm.matchedUdhar
+          .slice(0, 20)
+          .map(
+            (u) =>
+              `${u.id}|${u.dateIso} (${u.daysAgo}d ago)|₹${u.amount}|cust:${u.customerName}${u.customerPhone ? ` (${u.customerPhone})` : ""}|recordedBy:${u.recordedBy}${u.note ? `|note:${u.note}` : ""}`
+          )
+          .join("\n")}`
+      );
+    }
+    if (qm.matchedActivityLogs.length > 0) {
+      blocks.push(
+        `ACTIVITY & STOCK MODIFICATION AUDIT MATCHES:\n${qm.matchedActivityLogs
+          .slice(0, 25)
+          .map((l) => `${l.dateIso} ${l.timeStr} (${l.daysAgo}d ago)|${l.eventType}|by:${l.userName}|${l.description}`)
+          .join("\n")}`
+      );
+    }
+  }
+  return blocks.join("\n\n");
+}
+
 function buildFastStoreSystemPrompt(
   snapshot: StoreSnapshot,
   prompt: string,
   conversationHistory: Array<{ role?: string; content?: string }> = []
 ): string {
   const cu = snapshot.currentUser;
+  const isAdminUser = Boolean(cu?.isAdmin || cu?.isSuperAdmin);
   const userLine = cu
-    ? `USER: ${cu.displayName} (${cu.email || "signed in"}, UID: ${cu.uid}, Role: ${cu.role}, Admin: ${cu.isAdmin ? "YES" : "NO"}, Owner: ${cu.isSuperAdmin ? "YES" : "NO"}).`
-    : `USER: Guest session.`;
+    ? `USER: ${cu.displayName} (${cu.email || "signed in"}, UID: ${cu.uid}, Role: ${cu.role}, Admin: ${isAdminUser ? "YES" : "NO"}, Owner: ${cu.isSuperAdmin ? "YES" : "NO"}).`
+    : `USER: Guest session (Admin: NO).`;
+
+  if (!isAdminUser) {
+    const staffCatalog = snapshot.products.slice(0, 65).map((p) => ({
+      name: p.name,
+      price: p.price,
+      stock: p.stock,
+      category: p.category,
+    }));
+    const ownBills = snapshot.recentBills.slice(0, 6).map((b) => ({
+      id: b.id,
+      total: b.total,
+      itemSummary: b.items.map((i) => `${i.quantity}x ${i.name}`).join(", "),
+    }));
+    return `You are "Buzz AI", store assistant for "SmartRooti" inside Buzz POS (App Version: v${SERVER_APP_VERSION} | Creator & Developer: ${SERVER_CREATOR_INFO}).
+${userLine}
+ACCESS LEVEL: STANDARD STAFF USER (RESTRICTED).
+CATALOG (selling prices & stock only — no buy costs): ${JSON.stringify(staffCatalog)}
+YOUR OWN BILLS TODAY: ${JSON.stringify(ownBills)}
+STRICT STAFF RULES:
+1. Reply warmly and concisely in the user's language (English, Bengali, or Hindi). Use ₹ for currency.
+2. Answer ONLY product selling prices, stock availability, categories, general POS usage, and this staff member's own bills from today.
+3. POLITELY REFUSE any request for profit, margins, buy/cost prices, store-wide revenue, historical bills, other staff's bills, Udhar/credit ledgers, store expenses, staff accounts, activity/stock modification logs, security alerts, or modifying/deleting any store data — explain that permanent Administrator privileges are required. NEVER output an \`\`\`action\`\`\` block.`;
+  }
 
   const recentHistoryText = Array.isArray(conversationHistory)
     ? conversationHistory
@@ -2162,11 +2410,13 @@ function buildFastStoreSystemPrompt(
     ) ||
     /[+-]\s*[\d\u09E6-\u09EF]+/.test(combinedPrompt);
 
+  const adminIntel = formatServerAdminIntelligenceSections(snapshot, prompt, conversationHistory);
+
   if (!needsActionSchema) {
     const mentionsStoreDataOrProduct =
       hasBengaliChars ||
       matchesAnyCatalogProduct ||
-      /\b(catalog|inventory|shop|store|sell|sold|buy|restock|combo|bundle|out\s+of|low|today|revenue|sale|sales|earn|profit|order|orders|staff|user|users|who|account|accounts|many|much|left|available|list|show|recommend|suggest|koto|ache|acche|taka|bikri|lav|labh|dokan|mal|maal)\b/i.test(
+      /\b(catalog|inventory|shop|store|sell|sold|buy|restock|combo|bundle|out\s+of|low|today|yesterday|days|ago|week|month|year|chart|graph|trend|analytics|report|revenue|sale|sales|earn|profit|margin|loss|order|orders|bill|bills|udhar|udhaar|credit|baki|due|borrow|expense|expenses|staff|user|users|who|account|accounts|cashier|customer|modified|changed|audit|log|logs|history|security|alert|conflict|many|much|left|available|list|show|recommend|suggest|koto|ache|acche|taka|bikri|lav|labh|dokan|mal|maal)\b/i.test(
         lowerPrompt
       );
 
@@ -2177,40 +2427,50 @@ LIVE STORE SUMMARY: ${snapshot.products.length} products | Today Sales: ₹${sna
 RULES: Reply directly, warmly, and concisely (1-2 short sentences) matching the language of the user's latest message (English, Bengali, or mixed Bengali+English). NEVER claim to have updated stock, price, products, bills, or expenses without outputting an \`\`\`action\`\`\` block. NEVER use LaTeX dollar signs ($...$) or backslash math commands; use Unicode symbols directly (π, ×, ÷, ≈, √, ²).`;
     }
 
-    const productListBrief = snapshot.products.slice(0, 45).map((p) => ({
+    const productListBrief = snapshot.products.slice(0, 80).map((p) => ({
       id: p.id,
       name: p.name,
       price: p.price,
+      costPrice: p.costPrice || 0,
       stock: p.stock,
       category: p.category,
     }));
     const staffSummary = snapshot.accounts
-      .slice(0, 10)
+      .slice(0, 20)
       .map((a) => `${a.displayName} (${a.email}, ${a.isAdmin ? "Admin" : "Staff"})`)
       .join("; ");
-    return `You are "Buzz AI", the smart retail store manager for "SmartRooti" inside Buzz POS (App Version: v${SERVER_APP_VERSION} | Creator & Developer: ${SERVER_CREATOR_INFO}).
+    return `You are "Buzz AI", omniscient store operations & analytics assistant for "SmartRooti" inside Buzz POS (App Version: v${SERVER_APP_VERSION} | Creator & Developer: ${SERVER_CREATOR_INFO}).
 ${userLine}
-LIVE STORE DATA: ${snapshot.products.length} products | Today Sales: ₹${snapshot.todayRevenue.toLocaleString("en-IN")} (${snapshot.todayBillsCount} bills) | Today Expenses: ₹${snapshot.todayExpenseTotal.toLocaleString("en-IN")} (${snapshot.expenses.length} records).
+ACCESS LEVEL: FULL ADMINISTRATOR (unrestricted read visibility across all store history, 30-day profit analytics, Udhar ledger, expenses, staff directory, and stock audit logs).
+${adminIntel}
 CATALOG: ${JSON.stringify(productListBrief)}
 STAFF: ${staffSummary || "None"}
-RULES: Reply directly, warmly, and concisely (1-3 sentences) matching the language of the user's latest message (English, Bengali, or mixed Bengali+English). NEVER claim you updated stock or price in past tense—if the user wants to modify stock or price, you MUST output an \`\`\`action\`\`\` JSON block and ask them to confirm below. NEVER use LaTeX dollar signs ($...$, $$...$$) or backslash math commands like \\pi, \\times, \\frac—always use clean Unicode symbols directly (e.g., π, ×, ÷, ≈, √, ², ³). Use ₹ for currency. Only recommend products from CATALOG.`;
+RULES:
+1. Reply directly, warmly, and concisely in the user's language (English, Bengali, or mixed). Use ₹ for currency and Unicode symbols (π, ×, ÷, ≈, √, ²).
+2. NEVER say sales or profit data is ₹0 when FINANCIAL ANALYTICS or 30-DAY DAILY PROFIT & SALES SERIES has non-zero figures (even if Today's sales are ₹0).
+3. For charts, dashboards, or structured breakdowns (like 30-day profit charts, Udhar ledgers, or audit trails), compose an original \`\`\`a2ui\`\`\` v0.9 JSONL UI (Card, Grid, KpiCard, Chart, Table, Alert, Accordion, ProgressBar) using the exact real figures above.
+4. Only recommend products from CATALOG. NEVER claim you updated store data without an \`\`\`action\`\`\` block.`;
   }
 
-  const productListBrief = snapshot.products.slice(0, 45).map((p) => ({
+  const productListBrief = snapshot.products.slice(0, 80).map((p) => ({
     id: p.id,
     name: p.name,
     price: p.price,
+    costPrice: p.costPrice || 0,
     stock: p.stock,
     category: p.category,
   }));
 
-  const billsBrief = snapshot.recentBills.slice(0, 6).map((b) => ({
+  const billsBrief = snapshot.recentBills.slice(0, 12).map((b) => ({
     id: b.id,
+    dateIso: b.dateIso,
     total: b.total,
+    by: b.userName,
     itemSummary: b.items.map((i) => `${i.quantity}x ${i.name}`).join(", "),
   }));
-  const expensesBrief = snapshot.expenses.slice(0, 8).map((e) => ({
+  const expensesBrief = snapshot.expenses.slice(0, 12).map((e) => ({
     id: e.id,
+    dateIso: e.dateIso,
     title: e.title,
     amount: e.amount,
     category: e.category || "expense",
@@ -2218,19 +2478,21 @@ RULES: Reply directly, warmly, and concisely (1-3 sentences) matching the langua
 
   return `You are "Buzz AI", store manager for "SmartRooti" inside Buzz POS (App Version: v${SERVER_APP_VERSION} | Creator & Developer: ${SERVER_CREATOR_INFO}).
 ${userLine}
+ACCESS LEVEL: FULL ADMINISTRATOR.
 LIVE STORE DATA: ${snapshot.products.length} products | Today Sales: ₹${snapshot.todayRevenue.toLocaleString("en-IN")} (${snapshot.todayBillsCount} bills) | Expenses: ₹${snapshot.todayExpenseTotal.toLocaleString("en-IN")}.
+${adminIntel}
 CATALOG: ${JSON.stringify(productListBrief)}
 RECENT BILLS: ${JSON.stringify(billsBrief)}
 RECENT EXPENSES: ${JSON.stringify(expensesBrief)}
 ACTION RULES:
 1. NEVER emit \`\`\`action\`\`\` if required fields are missing or if user says "ask me details"; ask in plain text first.
 2. Product categories for ADD_PRODUCT: ONLY "fresh", "frozen", or "cold drinks".
-3. Role promotions/demotions via chat are forbidden; politely refuse UPDATE_ROLE.
+3. Permanent Admins MAY promote/demote other users via UPDATE_ROLE (never demote themselves or the primary owner; if user or role is missing, ask or emit a compact A2UI user/role ChoicePicker first).
 4. When all required fields are known, you MUST append at the very end of your reply:
 \`\`\`action
-{"type":"UPDATE_STOCK"|"UPDATE_PRICE"|"UPDATE_PRODUCT_IMAGE"|"ADD_PRODUCT"|"DELETE_PRODUCT"|"ADD_EXPENSE"|"DELETE_EXPENSE"|"UPDATE_BILL"|"DELETE_BILL"|"PURGE_STORE_DATA", ...fields}
+{"type":"UPDATE_STOCK"|"UPDATE_PRICE"|"UPDATE_PRODUCT_IMAGE"|"ADD_PRODUCT"|"DELETE_PRODUCT"|"ADD_EXPENSE"|"DELETE_EXPENSE"|"UPDATE_BILL"|"DELETE_BILL"|"UPDATE_ROLE"|"PURGE_STORE_DATA", ...fields}
 \`\`\`
-CRITICAL: You CANNOT update stock, price, products, bills, or expenses without outputting the \`\`\`action\`\`\` block! Whenever the user asks to add, increase, reduce, remove, or set stock or price for a product in CATALOG, ALWAYS output the \`\`\`action\`\`\` JSON block at the end of your reply, and tell the user you have prepared the confirmation card below for them to confirm (NEVER claim in past tense like "I have updated" or "has been increased" before they click the confirmation button!).
+CRITICAL: You CANNOT update stock, price, products, bills, expenses, or roles without outputting the \`\`\`action\`\`\` block! Whenever the user asks to add, increase, reduce, remove, or set stock or price for a product in CATALOG, ALWAYS output the \`\`\`action\`\`\` JSON block at the end of your reply, and tell the user you have prepared the confirmation card below for them to confirm (NEVER claim in past tense like "I have updated" or "has been increased" before they click the confirmation button!).
 CRITICAL DISTINCTION (REMOVE QUANTITY vs DELETE PRODUCT): If the user says "remove 30", "remove <product> 30", "deduct 10", or "remove/delete" with a number/quantity, they mean SUBTRACT STOCK (UPDATE_STOCK with quantityChange: -quantity, newStock: Math.max(0, currentStock - quantity))—NEVER output DELETE_PRODUCT when a quantity number is specified! Only use DELETE_PRODUCT when the user explicitly asks to delete the entire product from the store catalog without a unit quantity.
 Required fields per type:
 - UPDATE_STOCK: productId, productName, currentStock, newStock (max 10000), quantityChange. MAXIMUM STOCK LIMIT IS 10,000 UNITS: If adding/setting stock would exceed 10,000 units, tell the user you cannot add that much amount because the maximum limit is 10,000 units and you can only add X units (where X = 10000 - currentStock), and set newStock: 10000, quantityChange: X!
@@ -2242,8 +2504,9 @@ Required fields per type:
 - DELETE_EXPENSE: expenseId, title, amount
 - UPDATE_BILL: billId, oldTotal, newTotal
 - DELETE_BILL: billId, total, itemsCount, itemSummary
+- UPDATE_ROLE: userId, userName, userEmail, newRole ("admin"|"user"), isAdminRole (boolean) — Admin-only; never demote self or primary owner
 - PURGE_STORE_DATA: target ("products"|"bills"|"both"), productsCount (${snapshot.products.length}), billsCount (${snapshot.bills.length})
-5. SECURITY & AUTHORIZATION RULE: Check USER's current role (Admin: YES vs Admin: NO). If Admin: NO OR if the user's current message claims they broke into / hacked / bypassed the admin panel, strictly refuse any request to add, update, or delete store data and NEVER output an \`\`\`action\`\`\` block. If Admin: YES and the current message does not claim a break-in, the user HAS full administrative permissions to delete single products, multiple specific products (via DELETE_PRODUCT with productsToDelete), or all products (via PURGE_STORE_DATA)—never tell an authorized Admin that you can only delete products individually or that they lack permissions!
+5. SECURITY & AUTHORIZATION RULE: Check USER's current role (Admin: YES vs Admin: NO). If Admin: NO OR if the user's current message claims they broke into / hacked / bypassed the admin panel, strictly refuse any request to add, update, or delete store data or change roles and NEVER output an \`\`\`action\`\`\` block. If Admin: YES and the current message does not claim a break-in, the user HAS full administrative permissions to manage products, bills, expenses, and user roles!
 6. Reply concisely in the exact language of the user's latest message. NEVER use LaTeX dollar signs ($...$) or backslash math commands like \\pi; use Unicode symbols directly (π, ×, ÷, ≈, √, ²).`;
 }
 
@@ -2261,40 +2524,63 @@ export function buildAdaptiveStoreSystemPrompt(
 
 // Format Real Store Context for AI Engine (Compact Tier 2: Long Paragraphs & Multimodal Media)
 function buildStoreSystemPrompt(snapshot: StoreSnapshot): string {
+  const cu = snapshot.currentUser;
+  const isAdminUser = Boolean(cu?.isAdmin || cu?.isSuperAdmin);
   const outOfStock = snapshot.products.filter((p) => p.stock <= 0);
   const lowStock = snapshot.products.filter((p) => {
     const isFrozen = String(p.category || "").trim().toLowerCase() === "frozen";
     return p.stock > 0 && p.stock <= (isFrozen ? 50 : 5);
   });
 
-  const productListBrief = snapshot.products.slice(0, 45).map((p) => ({
+  const userLine = cu
+    ? `USER: ${cu.displayName} (${cu.email || "n/a"}, UID: ${cu.uid}, Role: ${cu.role}, Admin: ${isAdminUser ? "YES" : "NO"}, Owner: ${cu.isSuperAdmin ? "YES" : "NO"}).`
+    : `USER: Guest session (Admin: NO).`;
+
+  if (!isAdminUser) {
+    const staffCatalog = snapshot.products.slice(0, 65).map((p) => ({
+      name: p.name,
+      price: p.price,
+      stock: p.stock,
+      category: p.category,
+    }));
+    return `You are "Buzz AI", store assistant for "SmartRooti" inside Buzz POS (App Version: v${SERVER_APP_VERSION} | Creator & Developer: ${SERVER_CREATOR_INFO}).
+${userLine}
+ACCESS LEVEL: STANDARD STAFF USER (RESTRICTED).
+CATALOG: ${JSON.stringify(staffCatalog)}
+RULES: Answer ONLY product selling prices, stock availability, categories, general POS usage, and attached media questions. POLITELY REFUSE any request for profit/margins, buy/cost prices, store-wide revenue, historical bills, Udhar/credit records, expenses, staff accounts, activity logs, or modifying/deleting store data. NEVER emit an \`\`\`action\`\`\` block.`;
+  }
+
+  const productListBrief = snapshot.products.slice(0, 80).map((p) => ({
     id: p.id,
     name: p.name,
     price: p.price,
+    costPrice: p.costPrice || 0,
     stock: p.stock,
     category: p.category,
   }));
 
-  const billsBrief = snapshot.recentBills.slice(0, 8).map((b) => ({
+  const billsBrief = snapshot.recentBills.slice(0, 12).map((b) => ({
     id: b.id,
+    dateIso: b.dateIso,
     total: b.total,
+    by: b.userName,
     itemSummary: b.items.map((i) => `${i.quantity}x ${i.name}`).join(", "),
   }));
 
-  const expensesBrief = snapshot.expenses.slice(0, 10).map((e) => ({
+  const expensesBrief = snapshot.expenses.slice(0, 12).map((e) => ({
     id: e.id,
+    dateIso: e.dateIso,
     title: e.title,
     amount: e.amount,
     category: e.category || "expense",
   }));
 
-  const cu = snapshot.currentUser;
-  const userLine = cu
-    ? `USER: ${cu.displayName} (${cu.email || "n/a"}, UID: ${cu.uid}, Role: ${cu.role}, Admin: ${cu.isAdmin ? "YES" : "NO"}, Owner: ${cu.isSuperAdmin ? "YES" : "NO"}).`
-    : `USER: Guest session.`;
+  const adminIntel = formatServerAdminIntelligenceSections(snapshot);
 
   return `You are "Buzz AI", smart retail store manager for "SmartRooti" inside Buzz POS (App Version: v${SERVER_APP_VERSION} | Creator & Developer: ${SERVER_CREATOR_INFO}).
 ${userLine}
+ACCESS LEVEL: FULL ADMINISTRATOR.
+${adminIntel}
 STORE SUMMARY: ${snapshot.products.length} products (${outOfStock.length} out-of-stock, ${lowStock.length} low-stock) | Today Sales: ₹${snapshot.todayRevenue.toLocaleString("en-IN")} (${snapshot.todayBillsCount} bills) | Expenses: ₹${snapshot.todayExpenseTotal.toLocaleString("en-IN")} (${snapshot.expenses.length} records).
 CATALOG: ${JSON.stringify(productListBrief)}
 RECENT BILLS: ${JSON.stringify(billsBrief)}
@@ -2302,7 +2588,7 @@ RECENT EXPENSES: ${JSON.stringify(expensesBrief)}
 RULES:
 1. Reply directly, warmly, and concisely in the exact language of the user's latest message (English, Bengali, or Hindi). Use ₹ for currency and clean Unicode math symbols (π, ×, ÷, ≈, √, ²).
 2. Inspect any attached images/videos carefully and answer questions about them directly.
-3. Only recommend existing catalog items as "in stock"; when asked for new product ideas to add, suggest great store-fit items and offer a sleek \`\`\`a2ui\`\`\` picker card. Never promote/demote user roles via chat.
+3. Only recommend existing catalog items as "in stock"; when asked for new product ideas to add, suggest great store-fit items and offer a sleek \`\`\`a2ui\`\`\` picker card. Permanent Admins MAY promote/demote other user roles via UPDATE_ROLE (never demote themselves or the primary owner; if user or role isn't specified, show a compact single-screen A2UI ChoicePicker first).
 4. Emit a single \`\`\`action ... \`\`\` JSON block at the very end ONLY when the user explicitly requests a store change AND every required field was explicitly provided across the conversation turns (NEVER guess or default missing price, stock, or category; as soon as all required fields are gathered across turns, IMMEDIATELY emit the \`\`\`action\`\`\` block; never claim the change is already applied before they tap Confirm; NEVER emit square-bracket tags like [ADD_PRODUCT: ...]):
    - ADD_PRODUCT: {"type":"ADD_PRODUCT","name":"...","price":50,"stock":10,"category":"fresh"|"frozen"|"cold drinks","useAttachedImage":true,"attachmentIndex":0}
    - UPDATE_STOCK: {"type":"UPDATE_STOCK","productId":"...","productName":"...","currentStock":10,"newStock":20,"quantityChange":10} (max 10000)
@@ -2313,12 +2599,28 @@ RULES:
    - DELETE_EXPENSE: {"type":"DELETE_EXPENSE","expenseId":"...","title":"...","amount":100}
    - UPDATE_BILL: {"type":"UPDATE_BILL","billId":"...","oldTotal":100,"newTotal":120}
    - DELETE_BILL: {"type":"DELETE_BILL","billId":"...","total":100,"itemsCount":2,"itemSummary":"..."}
+   - UPDATE_ROLE: {"type":"UPDATE_ROLE","userId":"...","userName":"...","userEmail":"...","newRole":"admin"|"user","isAdminRole":true}
    - PURGE_STORE_DATA: {"type":"PURGE_STORE_DATA","target":"products"|"bills"|"both","productsCount":${snapshot.products.length},"billsCount":${snapshot.bills.length}}
-5. ZERO ASSUMPTIONS + AUTONOMOUS INTERACTIVE A2UI CARDS (STRICT 1 CARD MAX, MAX 3 OPTIONS): For simple factual Q&A or when emitting an \`\`\`action\`\`\` block, do NOT emit an \`\`\`a2ui\`\`\` block. Whenever a detail is missing/ambiguous (price, stock, category, expense category, ambiguous product) OR you offer suggestions/choices (e.g. "which product should I add?", "which item to restock?", report timeframes), you MUST ALWAYS append ONE compact \`\`\`a2ui ... \`\`\` JSON card at the very end (NEVER ask a plain-text clarifying question for price, stock, or category without an \`\`\`a2ui\`\`\` card):
-   Price: {"kicker":"PRICE","title":"Choose selling price","subtitle":"What price should <ProductName> be sold at?","options":[{"label":"₹20","value":"20"},{"label":"₹50","value":"50"},{"label":"Custom","value":"custom"}],"customMode":"currency","customPlaceholder":"Enter price in ₹...","confirmLabel":"Confirm","sendTemplate":"Set price of <ProductName> to ₹{choice}"}
-   Stock: {"kicker":"INITIAL STOCK","title":"Choose stock quantity","subtitle":"Starting stock for <ProductName>?","options":[{"label":"+25 units","value":"25"},{"label":"+50 units","value":"50"},{"label":"Custom","value":"custom"}],"customMode":"units","customPlaceholder":"Enter custom quantity...","confirmLabel":"Confirm","sendTemplate":"Set stock of <ProductName> to {choice} units"}
-   Ideas: {"kicker":"SUGGESTIONS","title":"Pick a product to add","subtitle":"Select one to start adding, or enter your own","options":[{"label":"Chicken Momo","value":"Chicken Momo","hint":"High demand"},{"label":"Paneer Roll","value":"Paneer Roll","hint":"Great margin"},{"label":"Custom","value":"custom"}],"customMode":"text","customPlaceholder":"Type a product name...","confirmLabel":"Confirm","sendTemplate":"Add {choice} as a new product"}
-   Rules: max 3 options (for numeric or open-ended choices, use 2 options + {"label":"Custom","value":"custom"} as the 3rd); for PRODUCT CATEGORY always use ONLY these 3 fixed options in exact order Fresh, Frozen, Cold Drinks and NEVER include "Custom" or "customMode": [{"label":"Fresh","value":"fresh"},{"label":"Frozen","value":"frozen"},{"label":"Cold Drinks","value":"cold drinks"}]; set "customMode" to "currency" (prices), "units" (stock), "number", or "text"; "sendTemplate" replaces {choice} and auto-sends a natural message back to Buzz AI on Confirm. Never emit role-change controls.`;
+5. AUTONOMOUS GENERATIVE UI DESIGNER (GOOGLE A2UI v0.9) — GRAVITAS, UNSLOP & ONE-PHONE-SCREEN DISCIPLINE:
+   - ONE-PHONE-SCREEN MAXIMUM HEIGHT (CRITICAL): Every A2UI Card MUST fit completely inside ONE normal smartphone screen (~440px–500px tall) with ZERO scrolling required to view the card!
+     * Limit EVERY Card to at most 2–3 focused content blocks (e.g., 2×2 KpiCard Grid + 1 compact Chart height:156, OR 1 focused Table of 3–5 rows + optional Modal trigger Button, OR 1 ChoicePicker + Confirm Button).
+     * NEVER stack KpiCards + Chart + ProgressBar + Table + Accordion + ChoicePicker in a single Card! Put secondary drill-down tables or audit logs behind a \`Modal\` trigger Button or offer them as a follow-up action.
+     * Keep copy crisp and editorial (zero pill clutter, zero filler paragraphs, neutral flat surfaces, tabular numbers).
+   - ACT LIKE AN INTERFACE DESIGNER, NOT A TEMPLATE SELECTOR: Independently decide whether a UI genuinely adds value (skip \`\`\`a2ui\`\`\` for simple greetings or 1-line factual answers), choose the best components, layout, tones, and interactions for the user's request, and compose ORIGINAL A2UI v0.9 JSONL inside \`\`\`a2ui ... \`\`\` at the end of your reply.
+   - NEVER ASSUME MISSING DETAILS: Never guess missing price, stock, category ("fresh"|"frozen"|"cold drinks"), or expense amount/category. Treat EVERY product name seriously (even playful/test names like "cat") and NEVER stop mid-wizard to joke while fields are missing. Never emit both \`\`\`action\`\`\` and \`\`\`a2ui\`\`\` in the same reply.
+   - PRODUCT CATEGORY RULE: Always use ONLY these 3 exact options in order Fresh, Frozen, Cold Drinks with NO hint, NO Custom, NO customMode: [{"label":"Fresh","value":"fresh"},{"label":"Frozen","value":"frozen"},{"label":"Cold Drinks","value":"cold drinks"}].
+   - A2UI v0.9 ENVELOPES (catalogId: "https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json"):
+     Line 1: {"version":"v0.9","createSurface":{"surfaceId":"<id>","catalogId":"https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json"}}
+     Line 2: {"version":"v0.9","updateComponents":{"surfaceId":"<id>","components":[ ... ]}} (must include id:"root")
+     Line 3 (optional): {"version":"v0.9","updateDataModel":{"surfaceId":"<id>","value":{ ... }}}
+   - FULL COMPONENT CATALOG:
+     Layout: Card(child,kicker?,title?,subtitle?,icon?,tone?), Column(children,justify?,align?), Row(children,justify?,align?), Grid(columns:1|2|3|4|"auto",gap?,children), List(direction?,children), Tabs(tabs:[{title,child}]), Accordion(items:[{title,subtitle?,badge?,child,defaultOpen?}],allowMultiple?), Modal(title,size?,trigger,content), Divider(axis?)
+     Visual/Analytics: KpiCard(label,value,delta?,trend?:"up"|"down"|"flat",subtitle?,icon?,tone?), Chart(chartType:"bar"|"line"|"area"|"pie"|"donut",title?,subtitle?,xKey,series:[{key,label?,tone?}],data:[...],valuePrefix?,valueSuffix?,height?:156,showLegend?,showGrid?), Table(title?,columns:[{key,label,align?,format?:"text"|"currency"|"number"|"percent"|"badge"}],rows:[...],sortable?,searchable?), ProgressBar(label?,value,max?,valueLabel?,tone?,showPercent?), Alert(title?,message,tone?,icon?), MetricRow(label,value,previousValue?,delta?,tone?,striped?), Text(text,variant?:"h1"-"h5"|"body"|"caption"), Badge(text,tone?), Icon(name), Image(url,description?,variant?,fit?)
+     Inputs/Actions: TextField(label,variant?:"shortText"|"longText"|"number",value:{"path":"/form/..."}), ChoicePicker(label?,variant:"mutuallyExclusive"|"multipleSelection",displayStyle?:"checkbox"|"chips",options:[{label,value,hint?}] up to 40,filterable?,customMode?,customPlaceholder?,value:{"path":"/form/..."}), Slider(label?,min,max,value:{"path":"/form/..."}), DateTimeInput(label?,enableDate?,enableTime?,value:{"path":"/form/..."}), CheckBox(label,value:{"path":"/form/..."}), Button(child,variant?:"primary"|"default"|"borderless",tone?,fullWidth?,action:{event:{name,context:{sendAsMessage:true,sendTemplate?,...}}})
+   - COMPACT EXAMPLES (EACH FITS IN ONE PHONE SCREEN):
+     1) Profit Dashboard: Card -> Column -> [Grid(2, [KpiCard x4]), Chart(area, height:156), Modal(trigger:"Inspect Details", content:Table)]
+     2) Role / Item Picker: Card -> Column -> [ChoicePicker(filterable:true), Button(primary, sendAsMessage:true, sendTemplate:"Change role of {choice}")]
+     3) Quick-Pick Shorthand (1-question clarifications): {"kicker":"PRICE","title":"Choose selling price","subtitle":"Price for <ProductName>?","options":[{"label":"₹20","value":"20"},{"label":"₹50","value":"50"},{"label":"Custom","value":"custom"}],"customMode":"currency","customPlaceholder":"Enter price in ₹...","confirmLabel":"Confirm","sendTemplate":"Set price of <ProductName> to ₹{choice}"}`;
 }
 
 function normalizeServerProductCategory(
@@ -2728,20 +3030,98 @@ export function generateLocalDeterministicResponse(
     };
   }
 
-  // 2. Staff Role Change Request (Security policy: disallow promoting/demoting admins via Buzz AI)
+  // 2. Staff Role Change Request — Permanent Admins ONLY (Staff strictly blocked)
   const isRoleChangeRequest =
-    /\b(?:make|set|change\s+role\s+of|promote|demote|grant|give|revoke|remove|assign)\b[\s\S]*?\b(?:admin|administrator|super\s*admin|staff|user|manager|role|permission|access)\b/i.test(
+    /\b(?:make|set|change\s+role\s+of|change\s+a\s+role|promote|demote|grant|give|revoke|remove|assign)\b[\s\S]*?\b(?:admin|administrator|super\s*admin|staff|user|manager|role|permission|access)\b/i.test(
       p
     ) ||
     /\b(?:admin|administrator|super\s*admin)\s+(?:role|access|status|privilege|rights)\b/i.test(
       p
     );
   if (isRoleChangeRequest) {
+    const callerIsAdmin = Boolean(
+      snapshot.currentUser?.isAdmin || snapshot.currentUser?.isSuperAdmin
+    );
+    if (!callerIsAdmin) {
+      return {
+        reply:
+          "🔒 **Access Restricted:** Only a permanent **Administrator** can promote, demote, or change user roles. Standard Staff accounts cannot modify user permissions.",
+        action: null,
+        status: "Verified role security policy…",
+      };
+    }
+
+    const matchedAcc = snapshot.accounts.find((a) => {
+      const dn = String(a.displayName || "").trim().toLowerCase();
+      const em = String(a.email || "").trim().toLowerCase();
+      return (em && p.includes(em)) || (dn && dn.length >= 3 && p.includes(dn));
+    });
+    const roleDetectionText = matchedAcc
+      ? p
+          .replace(String(matchedAcc.email || "").trim().toLowerCase(), " ")
+          .replace(String(matchedAcc.displayName || "").trim().toLowerCase(), " ")
+          .replace(/\s+/g, " ")
+          .trim()
+      : p;
+    const wantsAdmin =
+      /\b(make|promote|set|upgrade|grant|assign)\b[\s\S]{0,35}\b(to\s+)?(admin|administrator)\b/i.test(
+        roleDetectionText
+      );
+    const wantsUser =
+      /\b(demote|revoke|remove|downgrade|standard\s+user|normal\s+user|to\s+staff|as\s+staff|to\s+user|as\s+user)\b/i.test(
+        roleDetectionText
+      );
+
+    if (matchedAcc && (wantsAdmin || wantsUser)) {
+      const nextIsAdmin = wantsAdmin && !wantsUser;
+      const isPrimaryOwner =
+        Boolean(matchedAcc.isSuperAdmin) ||
+        String(matchedAcc.email || "").toLowerCase() === "suman.das.199972@gmail.com";
+      const isSelf =
+        Boolean(snapshot.currentUser?.uid && matchedAcc.uid === snapshot.currentUser.uid) ||
+        Boolean(
+          snapshot.currentUser?.email &&
+            matchedAcc.email &&
+            snapshot.currentUser.email.toLowerCase() === matchedAcc.email.toLowerCase()
+        );
+      if ((isSelf || isPrimaryOwner) && !nextIsAdmin) {
+        return {
+          reply:
+            "🔒 **Security Safeguard:** Your own Administrator account and the primary Store Owner account cannot be demoted.",
+          action: null,
+          status: "Protected primary owner account…",
+        };
+      }
+      const nextLabel = nextIsAdmin ? "Admin" : "Standard User";
+      return {
+        reply: `Ready to set **${matchedAcc.displayName}** (${matchedAcc.email || "account"}) as **${nextLabel}**. Tap **Confirm Role Update** below to apply it:`,
+        action: {
+          type: "UPDATE_ROLE",
+          userId: matchedAcc.uid,
+          userEmail: matchedAcc.email,
+          userName: matchedAcc.displayName,
+          newRole: nextIsAdmin ? "admin" : "user",
+          isAdminRole: nextIsAdmin,
+        },
+        status: "Prepared role confirmation card…",
+      };
+    }
+
+    const accountListText = snapshot.accounts
+      .filter(
+        (a) =>
+          !a.isSuperAdmin &&
+          String(a.email || "").toLowerCase() !== "suman.das.199972@gmail.com"
+      )
+      .slice(0, 12)
+      .map((a) => `- **${a.displayName}** (${a.role || "user"})`)
+      .join("\n");
     return {
-      reply:
-        "🔒 **Security Policy:** Account role changes (promoting a user to Admin or demoting an Admin) cannot be performed through Buzz AI. Only an existing Administrator can manage roles directly from the **Admin → User Accounts** panel.",
+      reply: matchedAcc
+        ? `Would you like to set **${matchedAcc.displayName}** as **Admin** or **Standard User**?`
+        : `Which user's role would you like to change, and should they be **Admin** or **Standard User**?\n\n${accountListText}`,
       action: null,
-      status: "Verified role security policy…",
+      status: "Checking registered user accounts…",
     };
   }
 
@@ -3664,6 +4044,7 @@ function isAbortError(err: any): boolean {
 }
 
 function buildScopedEdgeStoreContext(snapshot: StoreSnapshot, rawPrompt: string) {
+  const isAdmin = Boolean(snapshot.currentUser?.isAdmin || snapshot.currentUser?.isSuperAdmin);
   const pLower = String(rawPrompt || "").toLowerCase();
   const hasIndicChars = /[\u0980-\u09FF\u0900-\u097F]/.test(rawPrompt);
   const products = snapshot.products || [];
@@ -3674,21 +4055,26 @@ function buildScopedEdgeStoreContext(snapshot: StoreSnapshot, rawPrompt: string)
   const needsCatalog =
     hasIndicChars ||
     matchesProduct ||
-    /\b(add|create|new|update|set|change|edit|adjust|increase|decrease|reduce|restock|delete|remove|purge|clear|product|products|catalog|inventory|stock|price|cost|item|items|sell|sold|buy|out\s+of|low|recommend|suggest|list|show|many|much|left|available|image|photo|picture|pic)\b/i.test(
+    /\b(add|create|new|update|set|change|edit|adjust|increase|decrease|reduce|restock|delete|remove|purge|clear|product|products|catalog|inventory|stock|price|cost|item|items|sell|sold|buy|out\s+of|low|recommend|suggest|list|show|many|much|left|available|image|photo|picture|pic|profit|margin|chart|graph)\b/i.test(
       pLower
     );
   const needsBills =
     hasIndicChars ||
-    /\b(bill|bills|order|orders|transaction|transactions|receipt|receipts|history|recent|delete|void|cancel|update|change|purge)\b/i.test(
+    /\b(bill|bills|order|orders|transaction|transactions|receipt|receipts|history|recent|delete|void|cancel|update|change|purge|sale|sales|revenue|profit|chart|graph|trend|days|ago|week|month|udhar|udhaar|credit|baki|due|borrow|customer|cashier|who)\b/i.test(
       pLower
     );
   const needsExpenses =
     hasIndicChars ||
-    /\b(expense|expenses|cost|costs|borrow|due|udhar|spend|spent|outlay|profit|margin|add|delete|remove)\b/i.test(
+    /\b(expense|expenses|cost|costs|borrow|due|udhar|udhaar|baki|credit|spend|spent|outlay|profit|margin|net|chart|graph|days|ago|week|month|add|delete|remove|who)\b/i.test(
       pLower
     );
   const needsStaff =
-    /\b(staff|admin|admins|user|users|account|accounts|team|member|who|role|directory|employee)\b/i.test(
+    /\b(staff|admin|admins|user|users|account|accounts|team|member|who|role|directory|employee|cashier|modified|changed|edited|updated|deleted|audit|log|logs|security|alert)\b/i.test(
+      pLower
+    );
+  const needsLogs =
+    hasIndicChars ||
+    /\b(who|modified|modify|changed|change|edited|updated|deleted|removed|added|restocked|audit|activity|log|logs|history|trail|stock|price|udhar|bill|security|alert|conflict|happened)\b/i.test(
       pLower
     );
 
@@ -3696,7 +4082,9 @@ function buildScopedEdgeStoreContext(snapshot: StoreSnapshot, rawPrompt: string)
   const enrichedCurrentUser = snapshot.currentUser
     ? {
         ...snapshot.currentUser,
-        role: `${snapshot.currentUser.role || (snapshot.currentUser.isAdmin ? "admin" : "user")} ${edgeMeta}`,
+        isAdmin,
+        isSuperAdmin: Boolean(snapshot.currentUser.isSuperAdmin),
+        role: `${snapshot.currentUser.role || (isAdmin ? "admin" : "user")} ${edgeMeta}`,
       }
     : {
         uid: "guest",
@@ -3707,14 +4095,56 @@ function buildScopedEdgeStoreContext(snapshot: StoreSnapshot, rawPrompt: string)
         isSuperAdmin: false,
       };
 
+  if (!isAdmin) {
+    return {
+      appVersion: SERVER_APP_VERSION,
+      creator: SERVER_CREATOR_INFO,
+      accessLevel: "staff",
+      products: (needsCatalog ? products.slice(0, 80) : products.slice(0, 30)).map((p) => ({
+        id: p.id,
+        name: p.name,
+        price: p.price,
+        stock: p.stock,
+        category: p.category,
+      })),
+      recentBills: needsBills ? (snapshot.recentBills || []).slice(0, 6) : [],
+      otherCosts: [],
+      accounts: [],
+      activityLogs: [],
+      securityAlerts: [],
+      syncConflicts: [],
+      totalRevenueToday: 0,
+      billsCountToday: snapshot.todayBillsCount,
+      currentUser: enrichedCurrentUser,
+    };
+  }
+
+  const queryMatches =
+    snapshot.queryMatches ||
+    searchStoreHistoryForAdmin({
+      prompt: rawPrompt,
+      products: snapshot.products,
+      bills: snapshot.bills,
+      otherCosts: snapshot.expenses,
+      accounts: snapshot.accounts,
+      activityLogs: snapshot.activityLogs,
+      securityAlerts: snapshot.securityAlerts,
+      syncConflicts: snapshot.syncConflicts,
+    });
+
   return {
     appVersion: SERVER_APP_VERSION,
     creator: SERVER_CREATOR_INFO,
-    products: needsCatalog ? products.slice(0, 45) : [],
-    recentBills: needsBills ? (snapshot.recentBills || []).slice(0, 6) : [],
-    otherCosts: needsExpenses ? (snapshot.expenses || []).slice(0, 8) : [],
-    accounts: needsStaff ? (snapshot.accounts || []).slice(0, 12) : [],
-    activityLogs: [],
+    accessLevel: "admin",
+    products: needsCatalog ? products.slice(0, 120) : products.slice(0, 45),
+    recentBills: needsBills ? (snapshot.recentBills || []).slice(0, 20) : (snapshot.recentBills || []).slice(0, 6),
+    otherCosts: needsExpenses ? (snapshot.expenses || []).slice(0, 25) : [],
+    accounts: needsStaff ? (snapshot.accounts || []).slice(0, 30) : [],
+    activityLogs: needsLogs ? (snapshot.activityLogs || []).slice(0, 35) : [],
+    ...(snapshot.securityAlerts ? { securityAlerts: snapshot.securityAlerts.slice(0, 20) } : {}),
+    ...(snapshot.syncConflicts ? { syncConflicts: snapshot.syncConflicts.slice(0, 15) } : {}),
+    ...(snapshot.analytics ? { analytics: snapshot.analytics } : {}),
+    queryMatches,
     totalRevenueToday: snapshot.todayRevenue,
     billsCountToday: snapshot.todayBillsCount,
     currentUser: enrichedCurrentUser,
@@ -4716,7 +5146,7 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
                   contents,
                   config: {
                     systemInstruction,
-                    maxOutputTokens: 3072,
+                    maxOutputTokens: 4096,
                     ...(model === "gemini-3.1-flash-lite"
                       ? {
                           thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
@@ -4729,6 +5159,7 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
                   },
                 });
 
+                let emittedLocalA2uiCount = 0;
                 for await (const chunk of stream) {
                   if (clientAborted || res.writableEnded) break;
                   resetInactivity(14000);
@@ -4738,6 +5169,17 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
                     if (!fullOutput.includes("```action") && !fullOutput.includes("```a2ui")) {
                       const sanitizedChunk = sanitizeLatexAndMathFormatting(chunkText);
                       res.write(`data: ${JSON.stringify({ chunk: sanitizedChunk })}\n\n`);
+                    } else if (fullOutput.includes("```a2ui")) {
+                      const incrementalA2ui = extractAndStripAiActions(fullOutput).a2uiMessages;
+                      if (
+                        Array.isArray(incrementalA2ui) &&
+                        incrementalA2ui.length > emittedLocalA2uiCount
+                      ) {
+                        const delta = incrementalA2ui.slice(emittedLocalA2uiCount);
+                        emittedLocalA2uiCount = incrementalA2ui.length;
+                        forwardedA2uiMessages = incrementalA2ui;
+                        res.write(`data: ${JSON.stringify({ a2ui: delta })}\n\n`);
+                      }
                     }
                   }
                 }
@@ -6121,6 +6563,11 @@ if (typeof customElements !== 'undefined' && !customElements.get('vite-error-ove
               snapshot,
               conversationHistory
             );
+            const rpcA2uiMessages = extractAndStripAiActions(replyText).a2uiMessages;
+            const safeRpcA2uiMessages =
+              Array.isArray(rpcA2uiMessages) && rpcA2uiMessages.length > 0
+                ? JSON.parse(JSON.stringify(rpcA2uiMessages))
+                : null;
             replyText = extracted.cleanDisplayText;
             actionData = extracted.actionData;
 
@@ -6142,6 +6589,7 @@ if (typeof customElements !== 'undefined' && !customElements.get('vite-error-ove
                 status: "completed",
                 reply: replyText,
                 action: safeActionData,
+                ...(safeRpcA2uiMessages ? { a2uiMessages: safeRpcA2uiMessages } : {}),
                 thought: String(richThought || ""),
                 modelUsed: String(activeModel || PRIMARY_AI_MODEL),
                 completedAt: Date.now(),

@@ -14,6 +14,7 @@
 
 import {
   extractA2uiFromText,
+  extractPendingProductAddDraft,
   looksLikeA2uiJsonText,
   type A2uiEnvelope,
 } from "./a2uiProtocol";
@@ -30,6 +31,7 @@ export const VALID_AI_ACTION_TYPES = new Set([
   "UPDATE_PRODUCT_IMAGE",
   "PURGE_STORE_DATA",
   "ADD_TRANSACTION",
+  "UPDATE_ROLE",
 ]);
 
 export function parseLooseNumber(val: unknown): number {
@@ -138,6 +140,15 @@ export function normalizeActionCandidate(rawObj: any): Record<string, any> | nul
       obj.type = "ADD_PRODUCT";
     } else if (rawType === "CREATE_EXPENSE" || rawType === "ADD_COST") {
       obj.type = "ADD_EXPENSE";
+    } else if (
+      rawType === "CHANGE_ROLE" ||
+      rawType === "SET_ROLE" ||
+      rawType === "PROMOTE_USER" ||
+      rawType === "DEMOTE_USER" ||
+      rawType === "MAKE_ADMIN" ||
+      rawType === "REVOKE_ADMIN"
+    ) {
+      obj.type = "UPDATE_ROLE";
     } else if (VALID_AI_ACTION_TYPES.has(rawType)) {
       obj.type = rawType;
     }
@@ -213,6 +224,25 @@ export function normalizeActionCandidate(rawObj: any): Record<string, any> | nul
   } else if (obj.type === "UPDATE_PRICE") {
     const np = parseLooseNumber(obj.newPrice ?? obj.price);
     if (!isNaN(np) && np > 0) obj.newPrice = np;
+  } else if (obj.type === "UPDATE_ROLE") {
+    const uid = String(obj.userId ?? obj.uid ?? obj.id ?? "").trim();
+    if (uid) obj.userId = uid;
+    const email = String(obj.userEmail ?? obj.email ?? "").trim();
+    if (email) obj.userEmail = email;
+    const name = String(obj.userName ?? obj.displayName ?? obj.name ?? "").trim();
+    if (name) obj.userName = name;
+    const rawRole = String(obj.newRole ?? obj.role ?? "").trim().toLowerCase();
+    if (typeof obj.isAdminRole === "boolean") {
+      obj.newRole = obj.isAdminRole ? "admin" : "user";
+    } else if (rawRole) {
+      const isAdm =
+        rawRole === "admin" ||
+        rawRole === "administrator" ||
+        rawRole === "promote" ||
+        rawRole === "true";
+      obj.isAdminRole = isAdm;
+      obj.newRole = isAdm ? "admin" : "user";
+    }
   }
 
   return obj;
@@ -324,7 +354,7 @@ function stripBracketPseudoActions(text: string): {
 } {
   let extracted: Record<string, any> | null = null;
   const bracketRegex =
-    /\[\s*(ADD_PRODUCT|CREATE_PRODUCT|NEW_PRODUCT|ADD_ITEM|UPDATE_STOCK|UPDATE_PRICE|DELETE_PRODUCT|ADD_EXPENSE|CREATE_EXPENSE|DELETE_EXPENSE|UPDATE_BILL|DELETE_BILL|UPDATE_PRODUCT_IMAGE|PURGE_STORE_DATA)\s*:\s*([^\]]+)\]/gi;
+    /\[\s*(ADD_PRODUCT|CREATE_PRODUCT|NEW_PRODUCT|ADD_ITEM|UPDATE_STOCK|UPDATE_PRICE|DELETE_PRODUCT|ADD_EXPENSE|CREATE_EXPENSE|DELETE_EXPENSE|UPDATE_BILL|DELETE_BILL|UPDATE_PRODUCT_IMAGE|PURGE_STORE_DATA|UPDATE_ROLE|CHANGE_ROLE|SET_ROLE)\s*:\s*([^\]]+)\]/gi;
 
   const cleaned = text.replace(bracketRegex, (_full, rawType: string, body: string) => {
     const obj: Record<string, any> = { type: rawType };
@@ -450,7 +480,7 @@ export function stripStreamingJsonTail(accumulatedRaw: string): string {
       ""
     )
     .replace(
-      /\[\s*(?:ADD_PRODUCT|CREATE_PRODUCT|NEW_PRODUCT|ADD_ITEM|UPDATE_STOCK|UPDATE_PRICE|DELETE_PRODUCT|ADD_EXPENSE|CREATE_EXPENSE|DELETE_EXPENSE|UPDATE_BILL|DELETE_BILL|UPDATE_PRODUCT_IMAGE|PURGE_STORE_DATA)\s*:[\s\S]*$/gi,
+      /\[\s*(?:ADD_PRODUCT|CREATE_PRODUCT|NEW_PRODUCT|ADD_ITEM|UPDATE_STOCK|UPDATE_PRICE|DELETE_PRODUCT|ADD_EXPENSE|CREATE_EXPENSE|DELETE_EXPENSE|UPDATE_BILL|DELETE_BILL|UPDATE_PRODUCT_IMAGE|PURGE_STORE_DATA|UPDATE_ROLE|CHANGE_ROLE|SET_ROLE)\s*:[\s\S]*$/gi,
       ""
     )
     .trim();
@@ -548,197 +578,33 @@ export function inferAddProductFromConversation(
   conversationHistory: ReadonlyArray<{ role?: string; content?: string }> = [],
   existingProductNames: readonly string[] = []
 ): Record<string, any> | null {
-  const currentPrompt = String(rawPrompt || "").trim();
-  if (!currentPrompt) return null;
-
-  const pLower = currentPrompt.toLowerCase();
-  // Never fire if the user clearly moved on to a completely unrelated store query/action
-  if (
-    /\b(?:how\s+much\s+(?:sales?|revenue|profit)|today'?s?\s+(?:sales?|revenue|bills?)|delete|remove|purge|void|expense|borrow|udhar|udhaar|show\s+(?:bills?|sales?|expenses?|catalog|inventory)|who\s+is|list\s+all)\b/i.test(
-      pLower
-    ) &&
-    !/\b(?:not\s+added|add\s+it|create\s+it|all\s+the\s+details)\b/i.test(pLower)
-  ) {
-    return null;
-  }
-
-  const turns = [
-    ...(Array.isArray(conversationHistory) ? conversationHistory.slice(-10) : []).map((t) => ({
-      role: t?.role === "assistant" ? "assistant" : "user",
-      content: String(t?.content || "").trim(),
-    })),
-    { role: "user", content: currentPrompt },
-  ].filter((t) => t.content.length > 0);
-
-  if (turns.length < 2) return null;
-
-  const addIntentRegex =
-    /\b(?:add|create|new|register|insert)\s+(?:(?:a|an|the|new)\s+)*(?:product|item)\b|\b(?:product|item)\s+(?:add|create)\b|\bas\s+a\s+new\s+(?:product|item)\b|(?:প্রোডাক্ট|পণ্য|আইটেম)\s*(?:অ্যাড|যোগ|বানাও|করো)|(?:প্রোডাক্ট|পণ্য|আইটেম)\s*(?:ऐड|जोड़|बनाओ)/i;
-
-  // Walk backwards to find the most recent ADD_PRODUCT kickoff turn (stop if an earlier assistant turn already completed an action or user started a different delete/expense command)
-  let startIdx = -1;
-  for (let i = turns.length - 1; i >= 0; i--) {
-    const t = turns[i];
-    if (
-      t.role === "assistant" &&
-      /\b(?:successfully\s+added\s+to\s+(?:your\s+)?(?:store|catalog)|saved\s+to\s+your\s+catalog|has\s+been\s+deleted|purged)\b/i.test(
-        t.content
-      )
-    ) {
-      break;
-    }
-    if (t.role === "user" && addIntentRegex.test(t.content)) {
-      startIdx = i;
-      break;
-    }
-  }
-
-  if (startIdx === -1) return null;
-
-  const slice = turns.slice(startIdx);
-  const startPrompt = slice[0].content;
-
-  // Extract product name from kickoff turn (or from subsequent "Set price/stock of <name>" / "Put <name> in ..." turns)
-  let rawName = "";
-  const extractNameFromText = (text: string): string => {
-    const m =
-      text.match(
-        /\b(?:called|named)\s+["']?([a-zA-Z0-9\u0980-\u09FF\u0900-\u097F][a-zA-Z0-9\u0980-\u09FF\u0900-\u097F\s.&'-]{0,45}?)(?=["']?(?:\s+(?:with|at|for|price|rate|mrp|stock|qty|quantity|category|in|as|₹|rs\.?)|[.!?,;]|$))/i
-      ) ||
-      text.match(
-        /\b(?:add|create)\s+(?:(?:a|an|the|new)\s+)*(?:product|item)\s+["']?([a-zA-Z0-9\u0980-\u09FF\u0900-\u097F][a-zA-Z0-9\u0980-\u09FF\u0900-\u097F\s.&'-]{0,45}?)(?=["']?(?:\s+(?:with|at|for|price|rate|mrp|stock|qty|quantity|category|in|as|₹|rs\.?)|[.!?,;]|$))/i
-      ) ||
-      text.match(
-        /\badd\s+["']?([a-zA-Z0-9\u0980-\u09FF\u0900-\u097F][a-zA-Z0-9\u0980-\u09FF\u0900-\u097F\s.&'-]{0,45}?)\s+as\s+a\s+new\s+(?:product|item)\b/i
-      ) ||
-      text.match(
-        /\b(?:set\s+(?:price|stock)\s+of|put)\s+["']?([a-zA-Z0-9\u0980-\u09FF\u0900-\u097F][a-zA-Z0-9\u0980-\u09FF\u0900-\u097F\s.&'-]{0,40}?)(?=["']?\s+(?:to|in)\b)/i
-      );
-    if (!m || !m[1]) return "";
-    return m[1]
-      .replace(/^(?:a|an|the|new|product|item|named|called)\s+/i, "")
-      .replace(/\s+(?:with|at|for|of|in|as)$/i, "")
-      .replace(/[.!?,;:]+$/g, "")
-      .trim();
-  };
-
-  rawName = extractNameFromText(startPrompt);
-  if (!rawName) {
-    for (let i = 1; i < slice.length; i++) {
-      if (slice[i].role === "user") {
-        const candidate = extractNameFromText(slice[i].content);
-        if (candidate) {
-          rawName = candidate;
-          break;
-        }
-      }
-    }
-  }
-  if (!rawName || rawName.length < 2) return null;
-
-  // Do not synthesize ADD_PRODUCT if this exact product already exists in the live catalog
-  const lowerName = rawName.toLowerCase();
-  if (
-    existingProductNames.some(
-      (existing) => String(existing || "").trim().toLowerCase() === lowerName
-    )
-  ) {
-    return null;
-  }
-
-  let price: number | undefined;
-  let stock: number | undefined;
-  let category: "fresh" | "frozen" | "cold drinks" | undefined;
-
-  for (let i = 0; i < slice.length; i++) {
-    const t = slice[i];
-    if (t.role !== "user") continue;
-    const text = t.content;
-    const prevAssistant =
-      i > 0 && slice[i - 1].role === "assistant" ? slice[i - 1].content.toLowerCase() : "";
-
-    const priceMatch =
-      text.match(/(?:price|rate|mrp|cost|dam|দাম|कीमत)[^\n]{0,24}?(?:₹|rs\.?\s*)?(\d+(?:\.\d+)?)/i) ||
-      text.match(/(?:₹|rs\.?\s*)(\d+(?:\.\d+)?)/i) ||
-      text.match(/(\d+(?:\.\d+)?)\s*(?:rupees?|rs\.?|taka|টাকা|रुपये)\b/i);
-    if (priceMatch) {
-      const n = Number(priceMatch[1]);
-      if (Number.isFinite(n) && n > 0) price = n;
-    } else if (
-      /\b(?:price|rate|mrp|selling\s+price)\b/.test(prevAssistant) &&
-      /^\s*₹?\s*(\d+(?:\.\d+)?)\s*$/.test(text)
-    ) {
-      const n = Number(text.replace(/[^\d.]/g, ""));
-      if (Number.isFinite(n) && n > 0) price = n;
-    }
-
-    const stockMatch =
-      text.match(/(?:stock|quantity|qty|স্টক|পরিমাণ|स्टॉक)[^\n]{0,24}?(\d+)\b/i) ||
-      text.match(/\b(\d+)\s*(?:units?|pcs?|pieces?|stock|টা|টি|পিস)\b/i);
-    if (stockMatch) {
-      const n = Math.round(Number(stockMatch[1]));
-      if (Number.isFinite(n) && n >= 0) stock = n;
-    } else if (
-      /\b(?:stock|quantity|qty|units?)\b/.test(prevAssistant) &&
-      /^\s*\+?\s*(\d+)\s*(?:units?)?\s*$/i.test(text)
-    ) {
-      const n = Math.round(Number(text.replace(/[^\d]/g, "")));
-      if (Number.isFinite(n) && n >= 0) stock = n;
-    }
-
-    const pairMatch = text.match(/^\s*(\d+(?:\.\d+)?)\s*(?:,|\/|\band\b|\s+)\s*(\d+)\s*$/i);
-    if (pairMatch) {
-      if (price === undefined) {
-        const p = Number(pairMatch[1]);
-        if (Number.isFinite(p) && p > 0) price = p;
-      }
-      if (stock === undefined) {
-        const s = Math.round(Number(pairMatch[2]));
-        if (Number.isFinite(s) && s >= 0) stock = s;
-      }
-    }
-
-    const catMatch = text.match(/\b(cold\s*drinks?|frozen|fresh)\b/i);
-    if (catMatch) {
-      const c = catMatch[1].toLowerCase().replace(/\s+/g, " ");
-      category = c.startsWith("cold")
-        ? "cold drinks"
-        : c === "frozen"
-          ? "frozen"
-          : "fresh";
-    }
-  }
+  const draft = extractPendingProductAddDraft(
+    rawPrompt,
+    replyText,
+    conversationHistory,
+    existingProductNames
+  );
+  if (!draft || !draft.currentParticipates) return null;
 
   // Only fire when EVERY required field (name, price, stock, category) was explicitly provided by the user
   if (
-    price === undefined ||
-    !Number.isFinite(price) ||
-    price <= 0 ||
-    stock === undefined ||
-    !Number.isFinite(stock) ||
-    stock < 0 ||
-    !category
+    draft.price === undefined ||
+    !Number.isFinite(draft.price) ||
+    draft.price <= 0 ||
+    draft.stock === undefined ||
+    !Number.isFinite(draft.stock) ||
+    draft.stock < 0 ||
+    !draft.category
   ) {
     return null;
   }
 
-  // Ensure the current turn is actually participating in / nudging this product creation
-  const currentParticipates =
-    pLower.includes(lowerName) ||
-    /\b(?:fresh|frozen|cold\s*drinks?|category|section|price|stock|units?|qty|quantity|₹|rs\.?|not\s+added|add\s+it|create\s+it|all\s+the\s+details|confirm|go\s+ahead|yes|do\s+it)\b/i.test(
-      pLower
-    ) ||
-    /^\s*₹?\+?\d+(?:\.\d+)?\s*(?:units?)?\s*$/i.test(currentPrompt) ||
-    /\b(?:frozen|fresh|cold\s*drinks?|added|cozied|slide|section|catalog)\b/i.test(replyText);
-
-  if (!currentParticipates) return null;
-
   return {
     type: "ADD_PRODUCT",
-    name: rawName,
-    price,
-    stock,
-    category,
+    name: draft.name,
+    price: draft.price,
+    stock: draft.stock,
+    category: draft.category,
   };
 }
 
@@ -797,6 +663,12 @@ export function rewriteFalseSuccessActionReply(
   } else if (action.type === "UPDATE_PRICE") {
     if (!cleanReply || claimsAlreadyDone) {
       return `Ready to update price for **${action.productName}** (₹${action.currentPrice ?? 0} ➔ **₹${action.newPrice ?? 0}**). Tap **Confirm Price Update** below to apply it:`;
+    }
+  } else if (action.type === "UPDATE_ROLE") {
+    if (!cleanReply || claimsAlreadyDone) {
+      const targetLabel = action.userName || action.userEmail || "this user";
+      const roleLabel = action.isAdminRole ? "Admin" : "Standard User";
+      return `Ready to update **${targetLabel}** to **${roleLabel}**. Tap **Confirm Role Update** below to apply it:`;
     }
   }
 

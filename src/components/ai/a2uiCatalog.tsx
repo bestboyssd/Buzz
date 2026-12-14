@@ -82,8 +82,10 @@ import {
   Wallet,
   X,
 } from "lucide-react";
-import { BUZZ_A2UI_CATALOG_ID } from "../../lib/a2uiProtocol";
+import { BUZZ_A2UI_CATALOG_ID, MAX_A2UI_CHOICE_OPTIONS } from "../../lib/a2uiProtocol";
 import { isPerformanceModeEnabled } from "../../lib/utils";
+import { BuzzChart } from "./a2uiChartComponents";
+import { createBuzzRichComponents } from "./a2uiRichComponents";
 
 type ChildToken = string | { id: string; basePath?: string };
 
@@ -314,6 +316,14 @@ const BadgeApi = {
   }),
 };
 
+const BuzzModalApi = {
+  name: ModalApi.name,
+  schema: ModalApi.schema.extend({
+    title: CommonSchemas.DynamicString.optional(),
+    size: z.enum(["sm", "md", "lg"]).optional(),
+  }),
+};
+
 const MetricRowApi = {
   name: "MetricRow",
   schema: z.object({
@@ -406,16 +416,34 @@ const BuzzMetricRow = createComponentImplementation(MetricRowApi, ({ props }) =>
   const isNegativeDelta = deltaText.startsWith("-");
   const hasPrevious =
     typeof props.previousValue === "string" && props.previousValue.trim().length > 0;
+  const tone = typeof props.tone === "string" ? props.tone : "neutral";
+  const striped = Boolean(props.striped);
+
+  const valueToneClass: Record<string, string> = {
+    neutral: "text-slate-900 dark:text-white",
+    indigo: "text-indigo-600 dark:text-indigo-300",
+    emerald: "text-emerald-600 dark:text-emerald-400",
+    blue: "text-blue-600 dark:text-blue-400",
+    amber: "text-amber-600 dark:text-amber-400",
+    rose: "text-rose-600 dark:text-rose-400",
+  };
 
   return (
-    <div className="flex items-center justify-between gap-3 py-2 w-full min-w-0 border-b border-slate-100 dark:border-white/[0.07] last:border-b-0">
+    <div
+      data-buzz-metric-tone={tone}
+      className={`flex items-center justify-between gap-3 py-1.5 w-full min-w-0 ${
+        striped
+          ? "px-2 rounded-lg bg-slate-50/80 dark:bg-white/[0.03] my-0.5"
+          : "border-b border-slate-100 dark:border-white/[0.07] last:border-b-0"
+      }`}
+    >
       <div className="flex items-center gap-2 min-w-0">
-        <span className="text-xs text-slate-500 dark:text-slate-400 [overflow-wrap:anywhere]">
+        <span className="text-[12px] text-slate-500 dark:text-slate-400 [overflow-wrap:anywhere]">
           {String(props.label ?? "")}
         </span>
         {deltaText ? (
           <span
-            className={`text-[11px] font-mono font-semibold shrink-0 ${
+            className={`text-[11px] font-mono font-semibold tabular-nums shrink-0 ${
               isNegativeDelta
                 ? "text-amber-600 dark:text-amber-400"
                 : "text-emerald-600 dark:text-emerald-400"
@@ -437,7 +465,11 @@ const BuzzMetricRow = createComponentImplementation(MetricRowApi, ({ props }) =>
             </span>
           </>
         ) : null}
-        <span className="text-[13px] font-semibold text-slate-900 dark:text-white [overflow-wrap:anywhere]">
+        <span
+          className={`text-[12.5px] font-semibold [overflow-wrap:anywhere] ${
+            valueToneClass[tone] || valueToneClass.neutral
+          }`}
+        >
           {String(props.value ?? "")}
         </span>
       </div>
@@ -454,34 +486,77 @@ const BuzzCard = createComponentImplementation(
         : typeof props.status === "string" && props.status.trim()
           ? props.status.trim()
           : "";
-    const hasHeader = Boolean(props.title || props.subtitle || kickerText);
+    const tone = typeof props.tone === "string" ? props.tone : "";
+    const IconComp =
+      typeof props.icon === "string" && props.icon.trim()
+        ? resolveIconComponent(props.icon)
+        : null;
+    const hasHeader = Boolean(props.title || props.subtitle || kickerText || IconComp);
+
+    const cardBorderTone: Record<string, string> = {
+      indigo: "border-slate-200/90 dark:border-white/[0.11]",
+      emerald: "border-emerald-200/80 dark:border-emerald-500/20",
+      blue: "border-slate-200/90 dark:border-white/[0.11]",
+      amber: "border-amber-200/85 dark:border-amber-500/25",
+      rose: "border-rose-200/85 dark:border-rose-500/25",
+    };
+
+    const kickerTone: Record<string, string> = {
+      indigo: "text-indigo-600/85 dark:text-indigo-400/90",
+      emerald: "text-emerald-600/85 dark:text-emerald-400/90",
+      blue: "text-blue-600/85 dark:text-blue-400/90",
+      amber: "text-amber-600/85 dark:text-amber-400/90",
+      rose: "text-rose-600/85 dark:text-rose-400/90",
+    };
 
     return (
       <div
         data-buzz-a2ui-card="true"
-        className="w-full min-w-0 max-w-full rounded-2xl bg-white dark:bg-[#0b0e17] border border-slate-200/90 dark:border-white/[0.11] shadow-xs shadow-slate-900/[0.04] dark:shadow-black/35 p-4 sm:p-[18px] overflow-hidden"
+        data-buzz-card-tone={tone || "neutral"}
+        className={`w-full min-w-0 max-w-full max-h-[540px] flex flex-col rounded-2xl bg-white dark:bg-[#0b0e17] border shadow-xs shadow-slate-900/[0.03] dark:shadow-black/30 p-3.5 overflow-hidden ${
+          cardBorderTone[tone] || "border-slate-200/90 dark:border-white/[0.11]"
+        }`}
       >
         {hasHeader ? (
-          <div className="mb-3.5 space-y-1">
-            {kickerText ? (
-              <p className="text-[10px] font-semibold uppercase tracking-[0.11em] text-slate-400 dark:text-slate-500 leading-tight [overflow-wrap:anywhere]">
-                {kickerText}
-              </p>
-            ) : null}
-            {props.title ? (
-              <h4 className="text-[15px] sm:text-base font-semibold tracking-[-0.015em] text-slate-900 dark:text-white leading-snug [overflow-wrap:anywhere]">
-                {String(props.title)}
-              </h4>
-            ) : null}
-            {props.subtitle ? (
-              <p className="text-[13px] text-slate-500 dark:text-slate-400 leading-relaxed [overflow-wrap:anywhere]">
-                {String(props.subtitle)}
-              </p>
-            ) : null}
+          <div className="pb-2.5 mb-2.5 border-b border-slate-100 dark:border-white/[0.07] shrink-0 min-w-0">
+            <div className="space-y-0.5 min-w-0">
+              {kickerText || IconComp ? (
+                <div className="flex items-center gap-1.5 min-w-0">
+                  {IconComp ? (
+                    <IconComp
+                      size={12}
+                      aria-hidden="true"
+                      className={`shrink-0 ${
+                        kickerTone[tone] || "text-slate-400 dark:text-slate-500"
+                      }`}
+                    />
+                  ) : null}
+                  {kickerText ? (
+                    <p
+                      className={`text-[10px] font-semibold uppercase tracking-[0.11em] leading-tight [overflow-wrap:anywhere] ${
+                        kickerTone[tone] || "text-slate-400 dark:text-slate-500"
+                      }`}
+                    >
+                      {kickerText}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+              {props.title ? (
+                <h4 className="text-[14.5px] sm:text-[15px] font-semibold tracking-[-0.015em] text-slate-900 dark:text-white leading-snug [overflow-wrap:anywhere]">
+                  {String(props.title)}
+                </h4>
+              ) : null}
+              {props.subtitle ? (
+                <p className="text-[12px] text-slate-500 dark:text-slate-400 leading-snug [overflow-wrap:anywhere]">
+                  {String(props.subtitle)}
+                </p>
+              ) : null}
+            </div>
           </div>
         ) : null}
 
-        <div className="w-full min-w-0">
+        <div className="w-full min-w-0 min-h-0 flex-1 overflow-y-auto overscroll-contain pr-0.5">
           {renderChildToken(props.child as unknown as ChildToken, buildChild)}
         </div>
       </div>
@@ -494,7 +569,7 @@ const BuzzColumn = createComponentImplementation(
   ({ props, buildChild }) => {
     return (
       <div
-        className={`flex flex-col gap-3 w-full min-w-0 max-w-full ${justifyToClass(
+        className={`flex flex-col gap-2.5 w-full min-w-0 max-w-full ${justifyToClass(
           props.justify
         )} ${alignToClass(props.align ?? "stretch")}`}
       >
@@ -560,14 +635,40 @@ const BuzzButton = createComponentImplementation(
     const perfMode = isPerformanceModeEnabled();
     const isValid = props.isValid !== false;
 
+    const primaryToneClasses: Record<string, string> = {
+      indigo:
+        "w-full bg-indigo-600 hover:bg-indigo-500 active:bg-indigo-700 text-white border-transparent font-semibold",
+      emerald:
+        "w-full bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white border-transparent font-semibold",
+      blue:
+        "w-full bg-blue-600 hover:bg-blue-500 active:bg-blue-700 text-white border-transparent font-semibold",
+      amber:
+        "w-full bg-amber-500 hover:bg-amber-400 active:bg-amber-600 text-slate-950 border-transparent font-semibold",
+      rose:
+        "w-full bg-rose-600 hover:bg-rose-500 active:bg-rose-700 text-white border-transparent font-semibold",
+    };
+
+    const defaultToneClasses: Record<string, string> = {
+      indigo:
+        "bg-indigo-50/70 hover:bg-indigo-100/80 dark:bg-indigo-500/[0.12] dark:hover:bg-indigo-500/[0.2] text-indigo-700 dark:text-indigo-200 border-indigo-200/90 dark:border-indigo-400/30 font-medium",
+      emerald:
+        "bg-emerald-50/70 hover:bg-emerald-100/80 dark:bg-emerald-500/[0.12] dark:hover:bg-emerald-500/[0.2] text-emerald-700 dark:text-emerald-200 border-emerald-200/90 dark:border-emerald-400/30 font-medium",
+      blue:
+        "bg-blue-50/70 hover:bg-blue-100/80 dark:bg-blue-500/[0.12] dark:hover:bg-blue-500/[0.2] text-blue-700 dark:text-blue-200 border-blue-200/90 dark:border-blue-400/30 font-medium",
+      amber:
+        "bg-amber-50/80 hover:bg-amber-100/80 dark:bg-amber-500/[0.12] dark:hover:bg-amber-500/[0.2] text-amber-800 dark:text-amber-200 border-amber-200/90 dark:border-amber-400/30 font-medium",
+      rose:
+        "bg-rose-50/70 hover:bg-rose-100/80 dark:bg-rose-500/[0.12] dark:hover:bg-rose-500/[0.2] text-rose-700 dark:text-rose-200 border-rose-200/90 dark:border-rose-400/30 font-medium",
+    };
+
     const variantClass =
       variant === "primary"
-        ? tone === "rose"
-          ? "w-full bg-rose-600 hover:bg-rose-500 active:bg-rose-700 text-white border-transparent font-semibold"
-          : "w-full bg-slate-900 hover:bg-slate-800 active:bg-slate-950 dark:bg-white dark:hover:bg-slate-100 dark:active:bg-slate-200 text-white dark:text-slate-950 border-transparent font-semibold"
+        ? primaryToneClasses[tone] ||
+          "w-full bg-slate-900 hover:bg-slate-800 active:bg-slate-950 dark:bg-white dark:hover:bg-slate-100 dark:active:bg-slate-200 text-white dark:text-slate-950 border-transparent font-semibold"
         : variant === "borderless"
           ? "bg-transparent hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white border-transparent font-medium"
-          : "bg-transparent hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200 border-slate-200/90 dark:border-white/[0.14] font-medium";
+          : defaultToneClasses[tone] ||
+            "bg-transparent hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200 border-slate-200/90 dark:border-white/[0.14] font-medium";
 
     const handleClick = () => {
       if (!isValid) return;
@@ -752,7 +853,7 @@ function isCustomChoiceOption(opt: { value?: unknown; label?: unknown }): boolea
 
 function capChoiceOptions<T extends { value?: unknown; label?: unknown }>(
   opts: readonly T[],
-  maxOptions: number = 3
+  maxOptions: number = MAX_A2UI_CHOICE_OPTIONS
 ): T[] {
   if (opts.length <= maxOptions) return [...opts];
   const customIdx = opts.findIndex((o) => isCustomChoiceOption(o));
@@ -797,7 +898,11 @@ const BuzzChoicePicker = createComponentImplementation(
       value: string;
       hint?: unknown;
     }>;
-    const cappedOptions = useMemo(() => capChoiceOptions(rawOptions, 3), [rawOptions]);
+    const cappedOptions = useMemo(
+      () => capChoiceOptions(rawOptions, MAX_A2UI_CHOICE_OPTIONS),
+      [rawOptions]
+    );
+    const isSearchable = Boolean(props.filterable) || cappedOptions.length > 6;
     const errors = Array.isArray(props.validationErrors) ? props.validationErrors : [];
 
     const customOption = useMemo(
@@ -861,12 +966,14 @@ const BuzzChoicePicker = createComponentImplementation(
     }, [props.customPlaceholder, resolvedCustomMode]);
 
     const filteredOptions = useMemo(() => {
-      if (!props.filterable || !query.trim()) return cappedOptions;
+      if (!isSearchable || !query.trim()) return cappedOptions;
       const q = query.trim().toLowerCase();
-      return cappedOptions.filter((opt) =>
-        String(opt.label ?? opt.value).toLowerCase().includes(q)
+      return cappedOptions.filter(
+        (opt) =>
+          String(opt.label ?? opt.value).toLowerCase().includes(q) ||
+          String(opt.hint ?? "").toLowerCase().includes(q)
       );
-    }, [cappedOptions, props.filterable, query]);
+    }, [cappedOptions, isSearchable, query]);
 
     const commitSelection = (next: string[]) => {
       setLocalSelection(next);
@@ -957,19 +1064,34 @@ const BuzzChoicePicker = createComponentImplementation(
           </legend>
         ) : null}
 
-        {props.filterable ? (
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search options..."
-            aria-label={props.label ? `Filter ${String(props.label)}` : "Filter options"}
-            className="w-full min-h-[38px] mb-1 rounded-xl border border-slate-200/90 dark:border-white/[0.12] bg-slate-50/80 dark:bg-white/[0.04] px-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-slate-400 dark:focus:border-white/35"
-          />
+        {isSearchable ? (
+          <div className="relative flex items-center w-full mb-1">
+            <Search
+              size={14}
+              aria-hidden="true"
+              className="pointer-events-none absolute left-3 text-slate-400 dark:text-slate-500"
+            />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={`Search ${cappedOptions.length} options...`}
+              aria-label={props.label ? `Filter ${String(props.label)}` : "Filter options"}
+              className="w-full min-h-[38px] rounded-xl border border-slate-200/90 dark:border-white/[0.12] bg-slate-50/80 dark:bg-white/[0.04] pl-8 pr-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-indigo-400 dark:focus:border-indigo-400/60"
+            />
+          </div>
         ) : null}
 
-        {isChips ? (
-          <div className="flex flex-wrap gap-2 w-full py-0.5">
+        {filteredOptions.length === 0 ? (
+          <p className="text-xs text-slate-500 dark:text-slate-400 px-2 py-3 text-center">
+            No options match "{query.trim()}".
+          </p>
+        ) : isChips ? (
+          <div
+            className={`flex flex-wrap gap-2 w-full py-0.5 ${
+              cappedOptions.length > 8 ? "max-h-[220px] overflow-y-auto pr-0.5" : ""
+            }`}
+          >
             {filteredOptions.map((opt) => {
               const isCustom = isCustomChoiceOption(opt);
               const isSelected = isCustom ? isCustomSelected : selected.includes(opt.value);
@@ -991,7 +1113,13 @@ const BuzzChoicePicker = createComponentImplementation(
             })}
           </div>
         ) : (
-          <div className="flex flex-col gap-1 w-full">
+          <div
+            className={`flex flex-col gap-0.5 w-full ${
+              cappedOptions.length > 4
+                ? "max-h-[176px] overflow-y-auto overscroll-contain py-1 border-y border-slate-100 dark:border-white/[0.06] pr-0.5"
+                : ""
+            }`}
+          >
             {filteredOptions.map((opt, idx) => {
               const isCustom = isCustomChoiceOption(opt);
               const isSelected = isCustom ? isCustomSelected : selected.includes(opt.value);
@@ -1002,7 +1130,7 @@ const BuzzChoicePicker = createComponentImplementation(
                 <label
                   key={opt.value}
                   htmlFor={optId}
-                  className={`flex items-center gap-3 min-h-[42px] px-3 py-2 rounded-xl cursor-pointer transition-all select-none ${
+                  className={`flex items-center gap-2.5 min-h-[40px] px-2.5 py-1.5 rounded-xl cursor-pointer transition-all select-none ${
                     isSelected
                       ? "bg-slate-100/90 dark:bg-white/[0.075] ring-1 ring-slate-900/[0.08] dark:ring-white/[0.12]"
                       : "bg-transparent hover:bg-slate-100/60 dark:hover:bg-white/[0.04]"
@@ -1307,8 +1435,18 @@ const BuzzTabs = createComponentImplementation(TabsApi, ({ props, buildChild }) 
   );
 });
 
-const BuzzModal = createComponentImplementation(ModalApi, ({ props, buildChild }) => {
+const BuzzModal = createComponentImplementation(BuzzModalApi, ({ props, buildChild }) => {
   const [open, setOpen] = useState(false);
+  const modalTitle =
+    typeof props.title === "string" && props.title.trim()
+      ? props.title.trim()
+      : "Details";
+  const modalWidthClass =
+    props.size === "sm"
+      ? "max-w-sm"
+      : props.size === "lg"
+        ? "max-w-xl"
+        : "max-w-md";
 
   useEffect(() => {
     if (!open) return;
@@ -1327,16 +1465,18 @@ const BuzzModal = createComponentImplementation(ModalApi, ({ props, buildChild }
           <div
             role="dialog"
             aria-modal="true"
-            aria-label="Buzz AI Interactive Dialog"
+            aria-label={modalTitle}
             className="fixed inset-0 z-[10050] flex items-end sm:items-center justify-center p-3 sm:p-5 bg-black/60 backdrop-blur-[2px]"
             onClick={(e) => {
               if (e.target === e.currentTarget) setOpen(false);
             }}
           >
-            <div className="relative w-full max-w-md max-h-[84dvh] flex flex-col rounded-2xl bg-white dark:bg-[#0c0f18] border border-slate-200/90 dark:border-white/[0.11] shadow-2xl overflow-hidden">
+            <div
+              className={`relative w-full ${modalWidthClass} max-h-[84dvh] flex flex-col rounded-2xl bg-white dark:bg-[#0c0f18] border border-slate-200/90 dark:border-white/[0.11] shadow-2xl overflow-hidden`}
+            >
               <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-100 dark:border-white/[0.08] shrink-0">
-                <span className="text-xs font-semibold tracking-tight text-slate-900 dark:text-white truncate">
-                  Details
+                <span className="text-[13px] font-semibold tracking-tight text-slate-900 dark:text-white truncate">
+                  {modalTitle}
                 </span>
                 <button
                   type="button"
@@ -1357,13 +1497,13 @@ const BuzzModal = createComponentImplementation(ModalApi, ({ props, buildChild }
       : null;
 
   return (
-    <div className="inline-flex max-w-full">
+    <div className="flex w-full min-w-0 max-w-full">
       <div
         onClickCapture={(e) => {
           e.stopPropagation();
           setOpen(true);
         }}
-        className="inline-flex max-w-full"
+        className="flex w-full min-w-0 max-w-full"
       >
         {renderChildToken(props.trigger as unknown as ChildToken, buildChild)}
       </div>
@@ -1435,6 +1575,15 @@ const BuzzImage = createComponentImplementation(ImageApi, ({ props }) => {
   );
 });
 
+const {
+  BuzzGrid,
+  BuzzKpiCard,
+  BuzzProgressBar,
+  BuzzAlert,
+  BuzzAccordion,
+  BuzzTable,
+} = createBuzzRichComponents(resolveIconComponent);
+
 export const BUZZ_A2UI_COMPONENTS: ReactCatalogComponent[] = [
   BuzzText,
   BuzzBadge,
@@ -1442,6 +1591,13 @@ export const BUZZ_A2UI_COMPONENTS: ReactCatalogComponent[] = [
   BuzzCard,
   BuzzColumn,
   BuzzRow,
+  BuzzGrid,
+  BuzzKpiCard,
+  BuzzProgressBar,
+  BuzzAlert,
+  BuzzAccordion,
+  BuzzTable,
+  BuzzChart,
   BuzzList,
   BuzzDivider,
   BuzzButton,

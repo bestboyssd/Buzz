@@ -6,13 +6,17 @@ import { extractAndStripAiActions, rewriteFalseSuccessActionReply } from "../lib
 import {
   classifyAndValidateA2uiAction,
   compactA2uiMessagesForPersistence,
+  continueIncompleteProductAddFromConversation,
+  getA2uiCardSummaryTitle,
   getPrimaryA2uiSurfaceId,
   interceptAssumedProductAction,
+  isAnalyticalOrInformationalA2ui,
   normalizeA2uiEnvelopes,
   synthesizeA2uiQuickPickFromReply,
   type A2uiActionEventPayload,
 } from "../lib/a2uiProtocol";
 import { BuzzA2uiMessageSurface } from "./ai/BuzzA2uiMessageSurface";
+import { buildRoleAwareStoreContext } from "../lib/buzzAiStoreIntelligence";
 import {
   Send,
   X,
@@ -214,6 +218,7 @@ function mergeChatMessageLists(
               ? existing.a2uiMessages
               : undefined,
           a2uiSurfaceId: msg.a2uiSurfaceId || existing.a2uiSurfaceId,
+          a2uiStatus: msg.a2uiStatus || existing.a2uiStatus,
           ...((existing as any).actionExecuted || (msg as any).actionExecuted
             ? { actionExecuted: true, actionStatus: (msg as any).actionStatus || (existing as any).actionStatus || "executed" }
             : {}),
@@ -249,6 +254,12 @@ export function AdminAIAssistant({
   const [otherCosts, setOtherCosts] = useState<any[]>([]);
   const [internalAccounts, setInternalAccounts] = useState<any[]>([]);
   const [internalLogs, setInternalLogs] = useState<any[]>([]);
+  const [securityAlerts, setSecurityAlerts] = useState<any[]>([]);
+  const [syncConflicts, setSyncConflicts] = useState<any[]>([]);
+
+  const isPrimaryOwnerUser =
+    user?.email?.toLowerCase().trim() === "suman.das.199972@gmail.com";
+  const effectiveUserIsAdmin = Boolean(isPrimaryOwnerUser || isRealAdmin);
 
   const canonicalEmail = useMemo(() => getCanonicalUserEmail(user), [user, user?.email, user?.uid]);
 
@@ -322,6 +333,18 @@ export function AdminAIAssistant({
         continue;
       }
 
+      const validA2uiStatus =
+        m?.a2uiStatus &&
+        typeof m.a2uiStatus === "object" &&
+        typeof m.a2uiStatus.text === "string" &&
+        m.a2uiStatus.text.trim() &&
+        (m.a2uiStatus.tone === "success" || m.a2uiStatus.tone === "info")
+          ? {
+              tone: m.a2uiStatus.tone as "success" | "info",
+              text: m.a2uiStatus.text.trim(),
+            }
+          : undefined;
+
       filtered.push({
         ...m,
         ...(validAtts && validAtts.length > 0 ? { attachments: validAtts } : { attachments: undefined }),
@@ -331,6 +354,7 @@ export function AdminAIAssistant({
               a2uiSurfaceId: m?.a2uiSurfaceId || getPrimaryA2uiSurfaceId(compactA2ui),
             }
           : { a2uiMessages: undefined, a2uiSurfaceId: undefined }),
+        ...(validA2uiStatus ? { a2uiStatus: validA2uiStatus } : { a2uiStatus: undefined }),
         action:
           m.action && !isAiRefusalReply(text)
             ? validateClientAction(m.action, "", text)
@@ -492,14 +516,14 @@ export function AdminAIAssistant({
         // Merge local & remote messages by ID so messages sent on either PC or Phone are combined seamlessly
         const combined = mergeChatMessageLists([prev, mergedRemote], maxClearedAt);
         const combinedSig = JSON.stringify(
-          combined.map((m) => `${m.id}:${m.role}:${(m.content || "").length}:${m.a2uiMessages?.length || 0}`)
+          combined.map((m) => `${m.id}:${m.role}:${(m.content || "").length}:${m.a2uiMessages?.length || 0}:${m.a2uiStatus?.text || ""}`)
         );
         const prevSig = JSON.stringify(
-          prev.map((m) => `${m.id}:${m.role}:${(m.content || "").length}:${m.a2uiMessages?.length || 0}`)
+          prev.map((m) => `${m.id}:${m.role}:${(m.content || "").length}:${m.a2uiMessages?.length || 0}:${m.a2uiStatus?.text || ""}`)
         );
         const primaryRemoteList = remoteListsByDoc.get(cloudChatDocId) || [];
         const primaryRemoteSig = JSON.stringify(
-          primaryRemoteList.map((m) => `${m.id}:${m.role}:${(m.content || "").length}:${m.a2uiMessages?.length || 0}`)
+          primaryRemoteList.map((m) => `${m.id}:${m.role}:${(m.content || "").length}:${m.a2uiMessages?.length || 0}:${m.a2uiStatus?.text || ""}`)
         );
         // Only mark lastRemoteSignatureRef as synced if the primary email doc already has the full combined list;
         // otherwise let the persist effect write the merged history back to the unified email doc!
@@ -697,7 +721,7 @@ export function AdminAIAssistant({
         // Sync to Firestore & Cloudflare Edge once initial cloud snapshot has hydrated
         if (cloudChatDocId && cloudHydratedAccountKeyRef.current === currentAccountKey) {
           const currentSig = JSON.stringify(
-            nonStreaming.map((m) => `${m.id}:${m.role}:${(m.content || "").length}:${m.a2uiMessages?.length || 0}`)
+            nonStreaming.map((m) => `${m.id}:${m.role}:${(m.content || "").length}:${m.a2uiMessages?.length || 0}:${m.a2uiStatus?.text || ""}`)
           );
           if (currentSig !== lastRemoteSignatureRef.current) {
             lastRemoteSignatureRef.current = currentSig;
@@ -721,6 +745,9 @@ export function AdminAIAssistant({
                 cleanMsg.a2uiMessages = compactA2ui;
                 cleanMsg.a2uiSurfaceId =
                   m.a2uiSurfaceId || getPrimaryA2uiSurfaceId(compactA2ui);
+              }
+              if (m.a2uiStatus && m.a2uiStatus.text) {
+                cleanMsg.a2uiStatus = m.a2uiStatus;
               }
               if (rawMsg.quotedText) cleanMsg.quotedText = rawMsg.quotedText;
               if (rawMsg.replyTo) {
@@ -1323,9 +1350,12 @@ export function AdminAIAssistant({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isOpen, onClose, previewLightbox, selectionPopup, isRecording]);
 
-  // Sync Accounts Directory
+  // Sync Accounts Directory (Admin only)
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || !effectiveUserIsAdmin) {
+      if (!effectiveUserIsAdmin) setInternalAccounts([]);
+      return;
+    }
 
     if (propAccounts && propAccounts.length > 0) {
       setInternalAccounts(propAccounts);
@@ -1355,6 +1385,7 @@ export function AdminAIAssistant({
                   data.role === "admin" ||
                   data.email === "suman.das.199972@gmail.com"
               ),
+              isBlocked: Boolean(data.isBlocked),
               isOnline:
                 uid === user?.uid ||
                 (Boolean(data.isOnline) &&
@@ -1369,21 +1400,19 @@ export function AdminAIAssistant({
     );
 
     return () => unsubSettings();
-  }, [isOpen, propAccounts]);
+  }, [isOpen, propAccounts, effectiveUserIsAdmin, user?.uid]);
 
-  // Sync Activity Logs
+  // Sync Full Activity / Audit Logs (Admin only — up to 300 entries for stock/price/bill audit lookups)
   useEffect(() => {
-    if (!isOpen) return;
-
-    if (propActivityLogs && propActivityLogs.length > 0) {
-      setInternalLogs(propActivityLogs);
+    if (!isOpen || !effectiveUserIsAdmin) {
+      if (!effectiveUserIsAdmin) setInternalLogs([]);
       return;
     }
 
     const q = query(
       collection(db, "activity_logs"),
       orderBy("timestamp", "desc"),
-      limit(25)
+      limit(300)
     );
     const unsubLogs = onSnapshot(
       q,
@@ -1396,7 +1425,7 @@ export function AdminAIAssistant({
     );
 
     return () => unsubLogs();
-  }, [isOpen, propActivityLogs]);
+  }, [isOpen, effectiveUserIsAdmin]);
 
   // Intercept Android hardware back button when AI Assistant drawer is open
   useEffect(() => {
@@ -1447,27 +1476,85 @@ export function AdminAIAssistant({
     return () => window.removeEventListener("androidBackPress", handleAndroidBack);
   }, [isOpen, onClose, previewLightbox, selectionPopup, isRecording, isKeyboardOpen]);
 
-  // Sync Other Expenses in real-time for financial context
+  // Sync Other Expenses & Udhar Records in real-time (Admin only — up to 300 entries + local fallback merge)
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || !effectiveUserIsAdmin) {
+      if (!effectiveUserIsAdmin) setOtherCosts([]);
+      return;
+    }
+    const mergeLocalCostsFallback = (remoteList: any[]) => {
+      const map = new Map<string, any>();
+      try {
+        const rawLocal = localStorage.getItem("local_other_costs_fallback");
+        if (rawLocal) {
+          const parsed = JSON.parse(rawLocal);
+          if (Array.isArray(parsed)) {
+            for (const c of parsed) {
+              if (c && c.id) map.set(String(c.id), c);
+            }
+          }
+        }
+      } catch {}
+      for (const c of remoteList) {
+        if (c && c.id) map.set(String(c.id), c);
+      }
+      return Array.from(map.values()).sort((a, b) => (Number(b.date) || 0) - (Number(a.date) || 0));
+    };
+
     const q = query(
       collection(db, "other_costs"),
       orderBy("date", "desc"),
-      limit(25)
+      limit(300)
     );
     const unsubCosts = onSnapshot(
       q,
       (snap) => {
         const list: any[] = [];
         snap.forEach((d) => list.push({ id: d.id, ...d.data() }));
-        setOtherCosts(list);
+        setOtherCosts(mergeLocalCostsFallback(list));
       },
       (e) => {
         console.warn("Could not listen to other costs for AI context", e);
+        setOtherCosts(mergeLocalCostsFallback([]));
       }
     );
     return () => unsubCosts();
-  }, [isOpen]);
+  }, [isOpen, effectiveUserIsAdmin]);
+
+  // One-time bounded fetch of Security Alerts & Offline Sync Conflicts (Admin only)
+  useEffect(() => {
+    if (!isOpen || !effectiveUserIsAdmin) {
+      if (!effectiveUserIsAdmin) {
+        setSecurityAlerts([]);
+        setSyncConflicts([]);
+      }
+      return;
+    }
+    let cancelled = false;
+    Promise.all([
+      getDocs(query(collection(db, "security_alerts"), orderBy("timestamp", "desc"), limit(50))).catch(
+        () => null
+      ),
+      getDocs(query(collection(db, "sync_conflicts"), orderBy("failedAt", "desc"), limit(50))).catch(
+        () => null
+      ),
+    ]).then(([alertsSnap, conflictsSnap]) => {
+      if (cancelled) return;
+      if (alertsSnap) {
+        const aList: any[] = [];
+        alertsSnap.forEach((d) => aList.push({ id: d.id, ...d.data() }));
+        setSecurityAlerts(aList);
+      }
+      if (conflictsSnap) {
+        const cList: any[] = [];
+        conflictsSnap.forEach((d) => cList.push({ id: d.id, ...d.data() }));
+        setSyncConflicts(cList);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, effectiveUserIsAdmin]);
 
   // Scroll to bottom of chat container only if user is near the bottom and not actively scrolling
   useEffect(() => {
@@ -1532,87 +1619,65 @@ export function AdminAIAssistant({
     return list;
   }, [propAccounts, internalAccounts, user]);
 
-  const effectiveLogs = propActivityLogs.length > 0 ? propActivityLogs : internalLogs;
-
-  const storeContext: StoreContext = useMemo(() => {
-    const startOfToday = new Date();
-    startOfToday.setHours(0, 0, 0, 0);
-    const todayTimestamp = startOfToday.getTime();
-
-    const safeBillTotal = (val: any) => {
-      const n = Number(val);
-      return Number.isFinite(n) && n >= 0 ? Math.min(10000, n) : 0;
-    };
-
-    const todayBills = bills.filter((b) => {
-      const st = String(b.status || "");
-      return (
-        (b.date || 0) >= todayTimestamp &&
-        !b.isUdhar &&
-        st !== "on_hold" &&
-        st !== "on_udhar" &&
-        st !== "cancelled"
-      );
-    });
-    const totalRevenueToday = todayBills.reduce(
-      (sum, b) => sum + safeBillTotal(b.total),
-      0
+  const effectiveLogs = useMemo(() => {
+    if (!effectiveUserIsAdmin) return [];
+    const mergedMap = new Map<string, any>();
+    for (const l of [...internalLogs, ...propActivityLogs]) {
+      if (!l || typeof l !== "object") continue;
+      const key = String(l.id || `${l.timestamp}_${l.eventType}_${l.description}`);
+      if (!mergedMap.has(key)) mergedMap.set(key, l);
+    }
+    return Array.from(mergedMap.values()).sort(
+      (a, b) => (Number(b.timestamp) || 0) - (Number(a.timestamp) || 0)
     );
+  }, [internalLogs, propActivityLogs, effectiveUserIsAdmin]);
 
-    // Strip binary/base64 image buffers from products to keep context ultra-compact
-    const compactProducts = products.map((p) => ({
-      id: p.id,
-      name: p.name,
-      price: Number.isFinite(Number(p.price)) ? Math.max(0, Number(p.price)) : 0,
-      stock: Number.isFinite(Number(p.stock)) ? Math.max(0, Number(p.stock)) : 0,
-      category: normalizeProductCategory(p.category, p.name),
-      soldCount: Number(p.soldCount) || 0,
-    }));
-
-    const sanitizedRecentBills = bills.slice(0, 12).map((b) => ({
-      ...b,
-      total: safeBillTotal(b.total),
-    }));
-
-    // Identify the currently logged-in operator so Buzz AI knows who is asking ("am i a admin?", "who am i?", etc.)
+  const resolvedCurrentUser = useMemo(() => {
     const matchedSelf = effectiveAccounts.find(
       (a) =>
         (user?.uid && a.uid === user.uid) ||
         (user?.email && a.email?.toLowerCase().trim() === user.email.toLowerCase().trim())
     );
     const isPrimaryOwner =
-      user?.email?.toLowerCase().trim() === "suman.das.199972@gmail.com" ||
-      Boolean(matchedSelf?.isSuperAdmin);
-    // Strict security: only permanent Admins/SuperAdmins are marked as Admin in AI storeContext.
-    // Standard staff accounts that entered the PIN remain isAdmin: false so Buzz AI knows they are staff.
-    const effectiveUserIsAdmin = Boolean(isPrimaryOwner || isRealAdmin);
-
-    const currentUser = user
+      isPrimaryOwnerUser || Boolean(matchedSelf?.isSuperAdmin);
+    const isAdminFlag = Boolean(isPrimaryOwner || isRealAdmin);
+    return user
       ? {
           uid: user.uid,
           displayName: matchedSelf?.displayName || user.displayName || "Store User",
           email: user.email || matchedSelf?.email || "",
-          isAdmin: effectiveUserIsAdmin,
+          isAdmin: isAdminFlag,
           isSuperAdmin: isPrimaryOwner,
           role: isPrimaryOwner
             ? "Owner & Super Admin"
-            : effectiveUserIsAdmin
+            : isAdminFlag
             ? "Admin"
             : "Standard User (Staff)",
         }
       : null;
+  }, [effectiveAccounts, user, isPrimaryOwnerUser, isRealAdmin]);
 
-    return {
-      products: compactProducts,
-      recentBills: sanitizedRecentBills,
-      otherCosts: otherCosts.slice(0, 10),
+  const storeContext: StoreContext = useMemo(() => {
+    return buildRoleAwareStoreContext({
+      products,
+      bills,
+      otherCosts,
       accounts: effectiveAccounts,
-      activityLogs: effectiveLogs.slice(0, 15),
-      totalRevenueToday,
-      billsCountToday: todayBills.length,
-      currentUser,
-    };
-  }, [products, bills, otherCosts, effectiveAccounts, effectiveLogs, user, isAdmin, isRealAdmin]);
+      activityLogs: effectiveLogs,
+      securityAlerts,
+      syncConflicts,
+      currentUser: resolvedCurrentUser,
+    });
+  }, [
+    products,
+    bills,
+    otherCosts,
+    effectiveAccounts,
+    effectiveLogs,
+    securityAlerts,
+    syncConflicts,
+    resolvedCurrentUser,
+  ]);
 
   const drawWaveformFrame = (levels: Float32Array) => {
     const canvas = waveformCanvasRef.current;
@@ -2705,10 +2770,17 @@ export function AdminAIAssistant({
 
     const cleanedPrevMessages = messagesRef.current
       .map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m))
-      .filter((m) => !(m.role === "assistant" && !m.content?.trim()));
+      .filter(
+        (m) =>
+          !(
+            m.role === "assistant" &&
+            !m.content?.trim() &&
+            !(Array.isArray(m.a2uiMessages) && m.a2uiMessages.length > 0)
+          )
+      );
     const newHistory = [...cleanedPrevMessages, userMessage];
 
-    if (isRoleModificationPrompt(promptText)) {
+    if (!effectiveUserIsAdmin && isRoleModificationPrompt(promptText)) {
       const refusalMessage: ChatMessage = {
         id: assistantMsgId,
         role: "assistant",
@@ -2716,7 +2788,7 @@ export function AdminAIAssistant({
         timestamp: Date.now(),
         action: null,
         isStreaming: false,
-        thought: "Verified security policy: account role promotions and demotions are restricted from AI execution.",
+        thought: "Verified security policy: only permanent Administrators can modify user roles.",
         thoughtDuration: 1,
       };
       setMessages([...newHistory, refusalMessage]);
@@ -2859,10 +2931,24 @@ export function AdminAIAssistant({
           };
         });
 
+      // Compute turn-specific role-aware context (runs full historical search for Admins across ALL bills, Udhar, stock audit logs, expenses, alerts; strictly stripped for Standard Staff)
+      const turnStoreContext: StoreContext = buildRoleAwareStoreContext({
+        products,
+        bills,
+        otherCosts,
+        accounts: effectiveAccounts,
+        activityLogs: effectiveLogs,
+        securityAlerts,
+        syncConflicts,
+        currentUser: resolvedCurrentUser,
+        prompt: promptText,
+        history: historyPayload,
+      });
+
       await askGeminiAssistantStream(
         promptText,
         historyPayload,
-        storeContext,
+        turnStoreContext,
         (cleanChunkText) => {
           if (watchdogSettled || abortController.signal.aborted) return;
           window.clearTimeout(watchdogTimer);
@@ -3000,9 +3086,28 @@ export function AdminAIAssistant({
                   recentUserPrompts
                 )
               : undefined;
+          const continuedMissing =
+            !isBlockedOrRefused &&
+            !effectiveAction &&
+            rawFinalA2ui.length === 0 &&
+            !synthesizedA2ui &&
+            !isAiRefusalReply(effectiveReply)
+              ? continueIncompleteProductAddFromConversation(
+                  rawPrompt,
+                  effectiveReply,
+                  historyPayload,
+                  storeContext.products.map((p) => p.name),
+                  `buzz_${assistantMsgId}`
+                )
+              : null;
+          if (continuedMissing) {
+            effectiveReply = continuedMissing.promptReply;
+          }
           const finalA2ui = !effectiveAction
             ? compactA2uiMessagesForPersistence(
-                rawFinalA2ui.length > 0 ? rawFinalA2ui : synthesizedA2ui
+                rawFinalA2ui.length > 0
+                  ? rawFinalA2ui
+                  : synthesizedA2ui || continuedMissing?.a2uiMessages
               )
             : undefined;
 
@@ -3782,9 +3887,138 @@ export function AdminAIAssistant({
 
         triggerHaptic("success");
       } else if (action.type === "UPDATE_ROLE") {
-        throw new Error(
-          "Account role changes (promoting or demoting admins) cannot be performed via Buzz AI."
+        if (!effectiveUserIsAdmin) {
+          throw new Error(
+            "Access Denied: Only permanent Administrators can change user roles."
+          );
+        }
+        const rawUid = String(action.userId || "").trim();
+        const rawEmail = String(action.userEmail || "").trim().toLowerCase();
+        const rawName = String(action.userName || "").trim().toLowerCase();
+
+        const targetAccount =
+          effectiveAccounts.find(
+            (a: any) =>
+              rawUid &&
+              (a.uid === rawUid || (Array.isArray(a.allUids) && a.allUids.includes(rawUid)))
+          ) ||
+          effectiveAccounts.find(
+            (a: any) => rawEmail && String(a.email || "").toLowerCase() === rawEmail
+          ) ||
+          effectiveAccounts.find(
+            (a: any) =>
+              rawName &&
+              (String(a.displayName || "").toLowerCase() === rawName ||
+                String(a.displayName || "").toLowerCase().includes(rawName))
+          );
+
+        const resolvedUid = String(targetAccount?.uid || rawUid || "").trim();
+        if (!resolvedUid) {
+          throw new Error("Could not find the target user's UID to update their role.");
+        }
+
+        const newIsAdmin =
+          typeof action.isAdminRole === "boolean"
+            ? action.isAdminRole
+            : String(action.newRole || "").toLowerCase() === "admin";
+
+        const targetUids: string[] =
+          Array.isArray((targetAccount as any)?.allUids) && (targetAccount as any).allUids.length > 0
+            ? (targetAccount as any).allUids
+            : [resolvedUid];
+        const targetEmail = String(targetAccount?.email || action.userEmail || "").toLowerCase();
+        const targetName = String(
+          targetAccount?.displayName || action.userName || targetEmail || "User"
         );
+
+        const isSelfTarget = Boolean(
+          user &&
+            (targetUids.includes(user.uid) ||
+              (user.email && targetEmail && user.email.toLowerCase() === targetEmail))
+        );
+        const isPrimaryOwnerTarget = Boolean(
+          targetAccount?.isSuperAdmin || targetEmail === "suman.das.199972@gmail.com"
+        );
+
+        if (isSelfTarget && !newIsAdmin) {
+          throw new Error("Security Safeguard: You cannot demote your own Administrator account.");
+        }
+        if (isPrimaryOwnerTarget && !newIsAdmin) {
+          throw new Error("Security Safeguard: The primary Store Owner account cannot be demoted.");
+        }
+
+        const nowMs = Date.now();
+        await Promise.all(
+          targetUids.map(async (tUid) => {
+            await setDoc(
+              doc(db, "settings", `profile_${tUid}`),
+              {
+                isAdmin: newIsAdmin,
+                role: newIsAdmin ? "admin" : "user",
+                tempAdminAuth: false,
+                updatedAt: nowMs,
+              },
+              { merge: true }
+            );
+            if (newIsAdmin) {
+              await setDoc(
+                doc(db, "settings", `attempts_${tUid}`),
+                {
+                  failedCount: 0,
+                  lockedByAdmin: false,
+                  reason: "reset",
+                },
+                { merge: true }
+              ).catch(() => {});
+            }
+            try {
+              localStorage.setItem(`is_admin_cached_${tUid}`, newIsAdmin ? "true" : "false");
+              localStorage.setItem(`is_real_admin_cached_${tUid}`, newIsAdmin ? "true" : "false");
+            } catch {}
+          })
+        );
+
+        setInternalAccounts((prev) =>
+          prev.map((acc: any) =>
+            targetUids.includes(acc.uid) ||
+            (targetEmail && String(acc.email || "").toLowerCase() === targetEmail)
+              ? { ...acc, isAdmin: newIsAdmin, role: newIsAdmin ? "admin" : "user" }
+              : acc
+          )
+        );
+
+        try {
+          const cachedRaw = localStorage.getItem("admin_cached_accounts");
+          if (cachedRaw) {
+            const parsed = JSON.parse(cachedRaw);
+            if (Array.isArray(parsed)) {
+              const updatedCache = parsed.map((acc: any) =>
+                targetUids.includes(acc?.uid) ||
+                (targetEmail && String(acc?.email || "").toLowerCase() === targetEmail)
+                  ? { ...acc, isAdmin: newIsAdmin, role: newIsAdmin ? "admin" : "user" }
+                  : acc
+              );
+              localStorage.setItem("admin_cached_accounts", JSON.stringify(updatedCache));
+            }
+          }
+        } catch {}
+
+        if (user) {
+          logActivity(
+            "privilege_change",
+            `Buzz AI changed role of "${targetName}" to ${newIsAdmin ? "Admin" : "Standard User"}.`,
+            user.uid,
+            user.displayName || "Admin",
+            user.email || ""
+          ).catch(() => {});
+        }
+
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === messageId ? { ...msg, actionApplied: true } : msg
+          )
+        );
+        triggerHaptic("success");
       } else if (action.type === "PURGE_STORE_DATA") {
         if (!isRealAdmin) {
           throw new Error(
@@ -3902,12 +4136,14 @@ export function AdminAIAssistant({
       products,
       recentBills: bills,
       otherCosts,
+      accounts: effectiveUserIsAdmin ? effectiveAccounts : [],
+      currentUser: resolvedCurrentUser,
       totalRevenueToday: 0,
       billsCountToday: bills.length,
     };
 
     const route = classifyAndValidateA2uiAction(actionPayload, {
-      isRealAdmin: Boolean(isRealAdmin),
+      isRealAdmin: Boolean(effectiveUserIsAdmin),
       storeContext: liveContext,
       alreadyApplied: Boolean(targetMsg?.actionApplied),
       validateAction: (cand, p, r) =>
@@ -3935,22 +4171,36 @@ export function AdminAIAssistant({
         return next;
       });
       await handleExecuteAction(messageId, route.action as unknown as AssistantAction);
+      const nextStatus = { tone: "success" as const, text: route.summary };
       setA2uiStatusByMessage((prev) => ({
         ...prev,
-        [messageId]: { tone: "success", text: route.summary },
+        [messageId]: nextStatus,
       }));
+      setMessages((prev) => {
+        const next = prev.map((m) =>
+          m.id === messageId ? { ...m, a2uiStatus: nextStatus } : m
+        );
+        messagesRef.current = next;
+        return next;
+      });
       return;
     }
 
     // Structured agent follow-up turn with interactive form / choice context
     triggerHaptic("light");
+    const confirmedStatus = {
+      tone: "info" as const,
+      text: `Confirmed · ${route.displayLabel}`,
+    };
     setA2uiStatusByMessage((prev) => ({
       ...prev,
-      [messageId]: {
-        tone: "info",
-        text: `Confirmed · ${route.displayLabel}`,
-      },
+      [messageId]: confirmedStatus,
     }));
+    const updatedWithStatus = messagesRef.current.map((m) =>
+      m.id === messageId ? { ...m, a2uiStatus: confirmedStatus } : m
+    );
+    messagesRef.current = updatedWithStatus;
+    setMessages(updatedWithStatus);
     handleSendMessage(route.prompt);
   };
 
@@ -4597,25 +4847,44 @@ export function AdminAIAssistant({
                       />
                     </div>
 
-                    {/* Google A2UI Generative Interactive UI Surface — strictly ONE active card at a time */}
+                    {/* Google A2UI Generative Interactive UI Surface */}
                     {Array.isArray(msg.a2uiMessages) &&
                       msg.a2uiMessages.length > 0 &&
                       !msg.action &&
                       !isAiRefusalReply(msg.content) && (() => {
                         const isLatestMessage = messages[messages.length - 1]?.id === msg.id;
-                        const status = a2uiStatusByMessage[msg.id] || null;
+                        const status = a2uiStatusByMessage[msg.id] || msg.a2uiStatus || null;
                         const isAlreadyConfirmed =
                           Boolean(msg.actionApplied) ||
                           status?.tone === "info" ||
                           status?.tone === "success";
+                        const keepVisibleInHistory = isAnalyticalOrInformationalA2ui(
+                          msg.a2uiMessages
+                        );
 
-                        if (!isLatestMessage || isAlreadyConfirmed) {
-                          return status && status.tone !== "error" ? (
-                            <div className="mt-2.5 flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
-                              <CheckCircle2 size={13} className="text-emerald-500 shrink-0" />
-                              <span>{status.text}</span>
-                            </div>
-                          ) : null;
+                        if (!keepVisibleInHistory && (!isLatestMessage || isAlreadyConfirmed)) {
+                          if (status && status.tone !== "error") {
+                            return (
+                              <div className="mt-2.5 flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+                                <CheckCircle2 size={13} className="text-emerald-500 shrink-0" />
+                                <span>{status.text}</span>
+                              </div>
+                            );
+                          }
+                          if (!isLatestMessage) {
+                            const skippedTitle = getA2uiCardSummaryTitle(msg.a2uiMessages);
+                            return (
+                              <div className="mt-2.5 flex items-center gap-1.5 text-xs font-medium text-slate-400 dark:text-slate-500">
+                                <X size={12} className="shrink-0 opacity-75" />
+                                <span>
+                                  {skippedTitle
+                                    ? `Skipped · ${skippedTitle}`
+                                    : "Skipped quick-pick options"}
+                                </span>
+                              </div>
+                            );
+                          }
+                          return null;
                         }
 
                         return (
@@ -5602,79 +5871,86 @@ export function AdminAIAssistant({
                           </div>
                         )}
 
-                        {/* 8. UPDATE_ROLE */}
+                        {/* 8. UPDATE_ROLE — Gravitas Flat Single-Elevation Card */}
                         {msg.action.type === "UPDATE_ROLE" && (
-                          <div className="rounded-2xl bg-gradient-to-b from-purple-50/90 via-white to-purple-50/40 dark:from-purple-950/60 dark:via-slate-900/95 dark:to-slate-950 border border-purple-200/90 dark:border-purple-500/30 shadow-md shadow-purple-950/5 dark:shadow-purple-950/40 overflow-hidden">
+                          <div className="rounded-2xl bg-white dark:bg-[#0b0e17] border border-slate-200/90 dark:border-white/[0.11] shadow-xs overflow-hidden">
                             {/* Header */}
-                            <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-purple-500/[0.06] dark:bg-purple-500/[0.08] border-b border-purple-200/70 dark:border-purple-500/20">
-                              <div className="flex items-center gap-2.5 min-w-0">
-                                <div className="w-7 h-7 rounded-xl bg-purple-500/15 dark:bg-purple-500/25 flex items-center justify-center text-purple-600 dark:text-purple-300 shrink-0 border border-purple-400/30 shadow-2xs">
-                                  <ShieldCheck size={14} />
-                                </div>
+                            <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-slate-100 dark:border-white/[0.08]">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <ShieldCheck
+                                  size={14}
+                                  className="text-indigo-600 dark:text-indigo-400 shrink-0"
+                                />
                                 <div className="min-w-0">
-                                  <span className="text-xs font-extrabold tracking-tight text-slate-900 dark:text-white block leading-tight">
-                                    Role Assignment
+                                  <span className="text-[10px] font-semibold uppercase tracking-[0.11em] text-slate-400 dark:text-slate-500 block leading-tight">
+                                    ROLE ASSIGNMENT
                                   </span>
-                                  <span className="text-[10px] font-medium text-purple-600/80 dark:text-purple-300/70 block leading-tight mt-0.5">
-                                    Staff Permissions
+                                  <span className="text-[13.5px] font-semibold tracking-tight text-slate-900 dark:text-white block leading-snug">
+                                    Update Account Permission
                                   </span>
                                 </div>
                               </div>
-                              {msg.actionApplied ? (
-                                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 px-2 py-0.5 rounded-md border border-emerald-500/30 shrink-0">
-                                  <CheckCircle2 size={10} />
-                                  Updated
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center gap-1.5 text-[10px] font-bold text-purple-700 dark:text-purple-300 bg-purple-500/15 px-2 py-0.5 rounded-md border border-purple-500/30 shrink-0">
-                                  <span className="w-1.5 h-1.5 rounded-full bg-purple-500 dark:bg-purple-400 animate-pulse" />
-                                  Ready
-                                </span>
-                              )}
+                              <span
+                                className={`text-[11px] font-mono font-semibold shrink-0 ${
+                                  msg.actionApplied
+                                    ? "text-emerald-600 dark:text-emerald-400"
+                                    : "text-slate-500 dark:text-slate-400"
+                                }`}
+                              >
+                                {msg.actionApplied ? "Updated" : "Pending"}
+                              </span>
                             </div>
 
-                            {/* Structured Data Rows */}
-                            <div className="p-3 space-y-2.5">
-                              <div className="rounded-xl bg-white/95 dark:bg-slate-950/85 border border-slate-200/80 dark:border-slate-800/90 divide-y divide-slate-200/70 dark:divide-slate-800/80 overflow-hidden">
-                                <div className="flex items-center justify-between gap-3 px-3 py-2.5">
-                                  <div className="min-w-0">
-                                    <span className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white block truncate">
-                                      {msg.action.userName || msg.action.userEmail || "Staff Member"}
-                                    </span>
-                                    {msg.action.userEmail && (
-                                      <span className="text-[10px] text-slate-500 dark:text-slate-400 font-mono block truncate mt-0.5">
-                                        {msg.action.userEmail}
-                                      </span>
-                                    )}
-                                  </div>
-                                  <span className="px-2.5 py-1 rounded-md bg-purple-500/15 dark:bg-purple-500/20 text-purple-800 dark:text-purple-200 font-mono text-xs font-extrabold border border-purple-400/40 dark:border-purple-500/35 shrink-0">
-                                    {msg.action.isAdminRole ? "Admin" : "Staff"}
+                            {/* Target Account & New Role */}
+                            <div className="p-3.5 space-y-3">
+                              <div className="flex items-center justify-between gap-3 py-1 border-b border-slate-100 dark:border-white/[0.07]">
+                                <div className="min-w-0">
+                                  <span className="text-[13.5px] font-semibold text-slate-900 dark:text-white block truncate">
+                                    {msg.action.userName || msg.action.userEmail || "Staff Member"}
                                   </span>
+                                  {msg.action.userEmail && (
+                                    <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono block truncate">
+                                      {msg.action.userEmail}
+                                    </span>
+                                  )}
                                 </div>
+                                <span
+                                  className={`text-xs font-mono font-semibold shrink-0 ${
+                                    msg.action.isAdminRole
+                                      ? "text-indigo-600 dark:text-indigo-300"
+                                      : "text-slate-600 dark:text-slate-300"
+                                  }`}
+                                >
+                                  → {msg.action.isAdminRole ? "Admin" : "Standard User"}
+                                </span>
                               </div>
 
                               {!msg.actionApplied ? (
                                 <button
                                   disabled={executingActionId === msg.id}
                                   onClick={() => handleExecuteAction(msg.id, msg.action!)}
-                                  className="w-full py-2.5 px-3.5 bg-gradient-to-r from-purple-600 via-purple-500 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 active:scale-[0.98] text-white font-bold rounded-xl text-xs flex items-center justify-center gap-2 shadow-md shadow-purple-600/25 transition-all cursor-pointer border border-purple-400/25"
+                                  className="w-full min-h-[44px] py-2.5 px-4 bg-slate-900 hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-100 text-white dark:text-slate-950 active:scale-[0.985] font-semibold rounded-xl text-[13px] flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50"
                                 >
                                   {executingActionId === msg.id ? (
                                     <>
-                                      <RefreshCw size={13} className="animate-spin shrink-0" />
-                                      <span>Applying Permission Update...</span>
+                                      <RefreshCw size={14} className="animate-spin shrink-0" />
+                                      <span>Updating Role...</span>
                                     </>
                                   ) : (
                                     <>
                                       <CheckCircle2 size={14} className="shrink-0" />
-                                      <span>Confirm Role Update</span>
+                                      <span>
+                                        Confirm: Set as {msg.action.isAdminRole ? "Admin" : "Standard User"}
+                                      </span>
                                     </>
                                   )}
                                 </button>
                               ) : (
-                                <div className="flex items-center justify-center gap-2 py-2 px-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-emerald-700 dark:text-emerald-300 text-xs font-semibold">
-                                  <CheckCircle2 size={13} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
-                                  <span>Staff role updated in settings</span>
+                                <div className="flex items-center justify-center gap-1.5 py-2 text-emerald-600 dark:text-emerald-400 text-xs font-semibold">
+                                  <CheckCircle2 size={14} className="shrink-0" />
+                                  <span>
+                                    Role updated to {msg.action.isAdminRole ? "Admin" : "Standard User"}
+                                  </span>
                                 </div>
                               )}
                             </div>
@@ -5900,7 +6176,9 @@ export function AdminAIAssistant({
                   How can I assist your store today?
                 </h1>
                 <p className="text-xs sm:text-[13px] text-slate-500 dark:text-slate-400 max-w-[320px] sm:max-w-sm leading-relaxed mb-5 [text-wrap:balance]">
-                  Real-time inventory control, price updates, and revenue analytics powered by voice or text.
+                  {effectiveUserIsAdmin
+                    ? "Full-access store analytics, historical bill & Udhar search, audit logs, and inventory control."
+                    : "Product availability, selling rates, and your own billing assistance (Staff Access)."}
                 </p>
 
                 {/* Single-Level Live Store Ledger Strip */}
@@ -5921,11 +6199,11 @@ export function AdminAIAssistant({
                     <div className="flex items-center gap-1.5">
                       <Receipt size={13} className="text-purple-500 dark:text-purple-400 shrink-0" />
                       <span className="text-sm sm:text-base font-extrabold font-mono text-slate-900 dark:text-white tabular-nums leading-none">
-                        {bills.length}
+                        {effectiveUserIsAdmin ? bills.length : storeContext.billsCountToday}
                       </span>
                     </div>
                     <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400 tracking-wide whitespace-nowrap mt-1">
-                      Recorded Bills
+                      {effectiveUserIsAdmin ? "Recorded Bills" : "Your Bills Today"}
                     </span>
                   </div>
 
@@ -5965,48 +6243,73 @@ export function AdminAIAssistant({
                     </div>
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      triggerHaptic("light");
-                      handleSendMessage("Show me today's sales and revenue summary.");
-                    }}
-                    className="group p-3 rounded-2xl bg-white dark:bg-[#0d1424]/75 hover:bg-emerald-50/60 dark:hover:bg-emerald-500/[0.08] border border-slate-200/80 dark:border-white/[0.07] hover:border-emerald-500/35 dark:hover:border-emerald-400/30 transition-all flex items-start gap-2.5 active:scale-[0.98] cursor-pointer"
-                  >
-                    <div className="w-8 h-8 rounded-xl bg-emerald-500/10 dark:bg-emerald-500/15 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
-                      <TrendingUp size={15} />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs font-bold text-slate-900 dark:text-white group-hover:text-emerald-600 dark:group-hover:text-emerald-300 transition-colors truncate">
-                        Sales Summary
-                      </div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                        Today&apos;s revenue &amp; bills
-                      </div>
-                    </div>
-                  </button>
+                  {effectiveUserIsAdmin ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic("light");
+                          handleSendMessage("Show me the profit chart for the last 30 days with key insights.");
+                        }}
+                        className="group p-3 rounded-2xl bg-white dark:bg-[#0d1424]/75 hover:bg-emerald-50/60 dark:hover:bg-emerald-500/[0.08] border border-slate-200/80 dark:border-white/[0.07] hover:border-emerald-500/35 dark:hover:border-emerald-400/30 transition-all flex items-start gap-2.5 active:scale-[0.98] cursor-pointer"
+                      >
+                        <div className="w-8 h-8 rounded-xl bg-emerald-500/10 dark:bg-emerald-500/15 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
+                          <TrendingUp size={15} />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-bold text-slate-900 dark:text-white group-hover:text-emerald-600 dark:group-hover:text-emerald-300 transition-colors truncate">
+                            30-Day Profit Chart
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                            Revenue, costs &amp; net profit
+                          </div>
+                        </div>
+                      </button>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      triggerHaptic("light");
-                      setInput("Add 10 stock to ");
-                      setTimeout(() => inputRef.current?.focus(), 20);
-                    }}
-                    className="group p-3 rounded-2xl bg-white dark:bg-[#0d1424]/75 hover:bg-amber-50/60 dark:hover:bg-amber-500/[0.08] border border-slate-200/80 dark:border-white/[0.07] hover:border-amber-500/35 dark:hover:border-amber-400/30 transition-all flex items-start gap-2.5 active:scale-[0.98] cursor-pointer"
-                  >
-                    <div className="w-8 h-8 rounded-xl bg-amber-500/10 dark:bg-amber-500/15 border border-amber-500/20 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0 mt-0.5">
-                      <PlusCircle size={15} />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs font-bold text-slate-900 dark:text-white group-hover:text-amber-600 dark:group-hover:text-amber-300 transition-colors truncate">
-                        Adjust Stock
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic("light");
+                          setInput("Add 10 stock to ");
+                          setTimeout(() => inputRef.current?.focus(), 20);
+                        }}
+                        className="group p-3 rounded-2xl bg-white dark:bg-[#0d1424]/75 hover:bg-amber-50/60 dark:hover:bg-amber-500/[0.08] border border-slate-200/80 dark:border-white/[0.07] hover:border-amber-500/35 dark:hover:border-amber-400/30 transition-all flex items-start gap-2.5 active:scale-[0.98] cursor-pointer"
+                      >
+                        <div className="w-8 h-8 rounded-xl bg-amber-500/10 dark:bg-amber-500/15 border border-amber-500/20 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0 mt-0.5">
+                          <PlusCircle size={15} />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-bold text-slate-900 dark:text-white group-hover:text-amber-600 dark:group-hover:text-amber-300 transition-colors truncate">
+                            Adjust Stock
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                            Add or deduct units
+                          </div>
+                        </div>
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic("light");
+                        handleSendMessage("Show my bills from today.");
+                      }}
+                      className="group p-3 rounded-2xl bg-white dark:bg-[#0d1424]/75 hover:bg-emerald-50/60 dark:hover:bg-emerald-500/[0.08] border border-slate-200/80 dark:border-white/[0.07] hover:border-emerald-500/35 dark:hover:border-emerald-400/30 transition-all flex items-start gap-2.5 active:scale-[0.98] cursor-pointer"
+                    >
+                      <div className="w-8 h-8 rounded-xl bg-emerald-500/10 dark:bg-emerald-500/15 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
+                        <Receipt size={15} />
                       </div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                        Add or deduct units
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-bold text-slate-900 dark:text-white group-hover:text-emerald-600 dark:group-hover:text-emerald-300 transition-colors truncate">
+                          My Bills Today
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                          Your own recent receipts
+                        </div>
                       </div>
-                    </div>
-                  </button>
+                    </button>
+                  )}
 
                   <button
                     type="button"

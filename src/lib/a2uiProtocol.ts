@@ -10,7 +10,8 @@ export interface A2uiPosActionCandidate {
     | "PURGE_STORE_DATA"
     | "ADD_TRANSACTION"
     | "ADD_EXPENSE"
-    | "DELETE_EXPENSE";
+    | "DELETE_EXPENSE"
+    | "UPDATE_ROLE";
   [key: string]: unknown;
 }
 
@@ -21,6 +22,13 @@ export const BUZZ_A2UI_PROTOCOL_VERSION = "v0.9" as const;
 
 export const MAX_A2UI_PRODUCT_STOCK = 10000;
 export const MAX_A2UI_BILL_AMOUNT = 10000;
+export const MAX_A2UI_SURFACES_PER_MESSAGE = 3;
+export const MAX_A2UI_COMPONENTS_PER_SURFACE = 80;
+export const MAX_A2UI_NESTING_DEPTH = 12;
+export const MAX_A2UI_PAYLOAD_BYTES = 48000;
+export const MAX_A2UI_CHOICE_OPTIONS = 40;
+export const MAX_A2UI_TABLE_ROWS = 100;
+export const MAX_A2UI_CHART_POINTS = 60;
 
 export interface A2uiCreateSurfaceMessage {
   version: "v0.9";
@@ -89,6 +97,22 @@ export interface A2uiStoreContextLike {
     amount?: number;
     category?: string;
   }>;
+  accounts?: Array<{
+    uid?: string;
+    allUids?: string[];
+    displayName?: string;
+    email?: string;
+    isAdmin?: boolean;
+    isSuperAdmin?: boolean;
+    role?: string;
+  }>;
+  currentUser?: {
+    uid?: string;
+    displayName?: string;
+    email?: string;
+    isAdmin?: boolean;
+    isSuperAdmin?: boolean;
+  };
   billsCountToday?: number;
 }
 
@@ -646,27 +670,19 @@ function isProductCategoryPickerOptions(
   return matchedKeys.length === 1 && /\b(?:category|section)\b/.test(ctxLower);
 }
 
-function canonicalizeProductCategoryOptions(
-  opts: ReadonlyArray<{ label?: unknown; value?: unknown; hint?: unknown }>
-): QuickPickOptionSpec[] {
-  const hintsByKey = new Map<"fresh" | "frozen" | "cold drinks", string>();
-  for (const o of opts) {
-    if (isCustomQuickPickOption(o)) continue;
-    const key =
-      matchCanonicalProductCategory(o.value) || matchCanonicalProductCategory(o.label);
-    const hint = typeof o.hint === "string" && o.hint.trim() ? o.hint.trim().slice(0, 36) : "";
-    if (key && hint && !hintsByKey.has(key)) {
-      hintsByKey.set(key, hint);
-    }
-  }
-  return CANONICAL_PRODUCT_CATEGORIES.map((cat) => {
-    const hint = hintsByKey.get(cat.value);
-    return {
-      label: cat.label,
-      value: cat.value,
-      ...(hint ? { hint } : {}),
-    };
-  });
+function isRedundantOptionHint(label: unknown, hint: unknown): boolean {
+  if (typeof hint !== "string" || !hint.trim()) return true;
+  const l = String(label ?? "").trim().toLowerCase();
+  const h = hint.trim().toLowerCase();
+  if (!l) return false;
+  return h === l || h === `${l} item` || h === `${l} items` || h === `${l} section` || h === `${l} category`;
+}
+
+function canonicalizeProductCategoryOptions(): QuickPickOptionSpec[] {
+  return CANONICAL_PRODUCT_CATEGORIES.map((cat) => ({
+    label: cat.label,
+    value: cat.value,
+  }));
 }
 
 function capQuickPickOptions(
@@ -691,7 +707,7 @@ export function buildQuickPickA2uiCard(spec: QuickPickCardSpec): A2uiEnvelope[] 
     `${spec.kicker || ""} ${spec.title || ""} ${spec.subtitle || ""} ${spec.actionName || ""} ${spec.sendTemplate || ""}`
   );
   const capped = isProdCategory
-    ? canonicalizeProductCategoryOptions(spec.options)
+    ? canonicalizeProductCategoryOptions()
     : capQuickPickOptions(spec.options, 3);
   if (capped.length === 0) return [];
 
@@ -809,14 +825,17 @@ function compileCompactA2uiCardToEnvelopes(
         if (!label && !rawVal) return null;
         const isCustom =
           rawVal.toLowerCase() === "custom" || label.toLowerCase() === "custom";
-        const hint =
+        const rawHint =
           typeof opt.hint === "string" && opt.hint.trim()
             ? opt.hint.trim().slice(0, 36)
             : typeof opt.description === "string" && opt.description.trim()
               ? opt.description.trim().slice(0, 36)
               : undefined;
+        const resolvedLabel = isCustom ? "Custom" : label || rawVal;
+        const hint =
+          rawHint && !isRedundantOptionHint(resolvedLabel, rawHint) ? rawHint : undefined;
         return {
-          label: isCustom ? "Custom" : label || rawVal,
+          label: resolvedLabel,
           value: isCustom ? "custom" : rawVal || label,
           ...(hint ? { hint } : {}),
         };
@@ -912,20 +931,22 @@ export function normalizeA2uiEnvelopes(
 
   const normalized: A2uiEnvelope[] = [];
   const createdSurfaces = new Set<string>();
+  const acceptedSurfaces: string[] = [];
   const customRootAliasBySurface = new Map<string, string>();
   const productCategoryDataPathsBySurface = new Map<string, Set<string>>();
-  let primarySurfaceId: string | null = null;
   let syntheticCounter = 0;
   const nextId = (prefix: string) => `__buzz_${prefix}_${++syntheticCounter}`;
 
   const acceptSurfaceId = (candidateId: string): string | null => {
     const clean = String(candidateId || fallbackSurfaceId).trim() || fallbackSurfaceId;
-    if (!primarySurfaceId) {
-      primarySurfaceId = clean;
+    if (acceptedSurfaces.includes(clean)) {
       return clean;
     }
-    // Enforce strictly ONE active A2UI card/surface per assistant message
-    return clean === primarySurfaceId ? clean : null;
+    if (acceptedSurfaces.length < MAX_A2UI_SURFACES_PER_MESSAGE) {
+      acceptedSurfaces.push(clean);
+      return clean;
+    }
+    return null;
   };
 
   const ensureSurfaceCreated = (surfaceId: string) => {
@@ -1399,17 +1420,26 @@ export function normalizeA2uiEnvelopes(
               pickerContextHint
             );
 
-            // Enforce exact 3-option order (Fresh, Frozen, Cold Drinks) with NO Custom option on product category pickers;
-            // otherwise cap to max 3 options preserving any "Custom" option as the 3rd item.
+            // Enforce exact 3-option order (Fresh, Frozen, Cold Drinks) with NO Custom option strictly on
+            // product category pickers; for all other pickers support up to MAX_A2UI_CHOICE_OPTIONS (40).
             let options: Array<{ label: unknown; value: string; hint?: string }> = mappedOptions;
             if (isProdCategoryPicker) {
-              options = canonicalizeProductCategoryOptions(mappedOptions);
-            } else if (mappedOptions.length > 3) {
-              const customIdx = mappedOptions.findIndex((o) => isCustomQuickPickOption(o));
-              options =
-                customIdx >= 3
-                  ? [...mappedOptions.slice(0, 2), mappedOptions[customIdx]]
-                  : mappedOptions.slice(0, 3);
+              options = canonicalizeProductCategoryOptions();
+            } else {
+              const cleanedOpts = mappedOptions.map((o) =>
+                o.hint && isRedundantOptionHint(o.label, o.hint)
+                  ? { label: o.label, value: o.value }
+                  : o
+              );
+              if (cleanedOpts.length > MAX_A2UI_CHOICE_OPTIONS) {
+                const customIdx = cleanedOpts.findIndex((o) => isCustomQuickPickOption(o));
+                options =
+                  customIdx >= MAX_A2UI_CHOICE_OPTIONS
+                    ? [...cleanedOpts.slice(0, MAX_A2UI_CHOICE_OPTIONS - 1), cleanedOpts[customIdx]]
+                    : cleanedOpts.slice(0, MAX_A2UI_CHOICE_OPTIONS);
+              } else {
+                options = cleanedOpts;
+              }
             }
 
             const rawValue =
@@ -1443,6 +1473,11 @@ export function normalizeA2uiEnvelopes(
                 ? rawCustomMode
                 : undefined;
 
+            const autoFilterable =
+              typeof propsSrc.filterable === "boolean"
+                ? propsSrc.filterable
+                : options.length > 6;
+
             const pickerObj: Record<string, unknown> = {
               id,
               component: "ChoicePicker",
@@ -1461,9 +1496,7 @@ export function normalizeA2uiEnvelopes(
               propsSrc.customPlaceholder.trim()
                 ? { customPlaceholder: propsSrc.customPlaceholder.trim() }
                 : {}),
-              ...(typeof propsSrc.filterable === "boolean"
-                ? { filterable: propsSrc.filterable }
-                : {}),
+              ...(autoFilterable ? { filterable: true } : {}),
               ...commonWeight,
             };
             if (propsSrc.label !== undefined) {
@@ -1581,14 +1614,459 @@ export function normalizeA2uiEnvelopes(
               });
             }
             if (contentId) {
+              const rawModalSize = String(propsSrc.size || "").trim().toLowerCase();
+              const modalSize =
+                rawModalSize === "sm" || rawModalSize === "md" || rawModalSize === "lg"
+                  ? rawModalSize
+                  : undefined;
               outComponents.push({
                 id,
                 component: "Modal",
                 trigger: triggerId,
                 content: contentId,
+                ...(propsSrc.title !== undefined
+                  ? { title: normalizeDynamicString(propsSrc.title) }
+                  : {}),
+                ...(modalSize ? { size: modalSize } : {}),
                 ...commonWeight,
               });
             }
+            break;
+          }
+
+          case "Grid":
+          case "StatGrid":
+          case "KpiGrid": {
+            const rawCh = normalizeChildrenProp(propsSrc.children);
+            const children = Array.isArray(rawCh)
+              ? rawCh.map(remapId)
+              : { componentId: remapId(rawCh.componentId), path: rawCh.path };
+            const rawCols = propsSrc.columns ?? propsSrc.cols;
+            let columns: number | "auto" = 2;
+            if (rawCols === "auto") {
+              columns = "auto";
+            } else {
+              const n = Number(rawCols);
+              if (Number.isFinite(n) && n >= 1 && n <= 4) {
+                columns = Math.round(n);
+              }
+            }
+            const rawGap = String(propsSrc.gap || "md").trim().toLowerCase();
+            const gap = rawGap === "sm" || rawGap === "lg" ? rawGap : "md";
+            outComponents.push({
+              id,
+              component: "Grid",
+              columns,
+              gap,
+              children,
+              ...commonWeight,
+            });
+            break;
+          }
+
+          case "KpiCard":
+          case "StatCard":
+          case "MetricCard":
+          case "KPI": {
+            const rawTone = String(propsSrc.tone || "").trim().toLowerCase();
+            const allowedKpiTones = new Set(["neutral", "indigo", "emerald", "blue", "amber", "rose"]);
+            const rawTrend = String(propsSrc.trend || "").trim().toLowerCase();
+            const trend =
+              rawTrend === "up" || rawTrend === "down" || rawTrend === "flat"
+                ? rawTrend
+                : undefined;
+            const kpiObj: Record<string, unknown> = {
+              id,
+              component: "KpiCard",
+              label: normalizeDynamicString(propsSrc.label ?? propsSrc.title ?? ""),
+              value: normalizeDynamicString(propsSrc.value ?? propsSrc.metric ?? ""),
+              ...commonWeight,
+            };
+            if (propsSrc.delta !== undefined) {
+              kpiObj.delta = normalizeDynamicString(propsSrc.delta);
+            }
+            if (propsSrc.subtitle !== undefined || propsSrc.caption !== undefined) {
+              kpiObj.subtitle = normalizeDynamicString(propsSrc.subtitle ?? propsSrc.caption);
+            }
+            if (propsSrc.icon !== undefined) {
+              kpiObj.icon = normalizeDynamicString(propsSrc.icon);
+            }
+            if (allowedKpiTones.has(rawTone)) {
+              kpiObj.tone = rawTone;
+            }
+            if (trend) {
+              kpiObj.trend = trend;
+            }
+            outComponents.push(kpiObj);
+            break;
+          }
+
+          case "ProgressBar":
+          case "Progress": {
+            const rawTone = String(propsSrc.tone || "indigo").trim().toLowerCase();
+            const allowedProgTones = new Set(["neutral", "indigo", "emerald", "blue", "amber", "rose"]);
+            const max =
+              typeof propsSrc.max === "number" && Number.isFinite(propsSrc.max) && propsSrc.max > 0
+                ? propsSrc.max
+                : 100;
+            const rawVal =
+              propsSrc.value ??
+              (typeof propsSrc.bind === "string"
+                ? { path: normalizeDataPath(propsSrc.bind) }
+                : 0);
+            const progObj: Record<string, unknown> = {
+              id,
+              component: "ProgressBar",
+              value: normalizeDynamicNumber(rawVal, 0),
+              max,
+              tone: allowedProgTones.has(rawTone) ? rawTone : "indigo",
+              ...(typeof propsSrc.showPercent === "boolean"
+                ? { showPercent: propsSrc.showPercent }
+                : { showPercent: true }),
+              ...commonWeight,
+            };
+            if (propsSrc.label !== undefined || propsSrc.title !== undefined) {
+              progObj.label = normalizeDynamicString(propsSrc.label ?? propsSrc.title);
+            }
+            if (propsSrc.valueLabel !== undefined) {
+              progObj.valueLabel = normalizeDynamicString(propsSrc.valueLabel);
+            }
+            outComponents.push(progObj);
+            break;
+          }
+
+          case "Alert":
+          case "Callout":
+          case "Banner": {
+            const rawTone = String(propsSrc.tone || propsSrc.severity || propsSrc.variant || "info")
+              .trim()
+              .toLowerCase();
+            const toneMap: Record<string, string> = {
+              info: "blue",
+              blue: "blue",
+              indigo: "indigo",
+              success: "emerald",
+              emerald: "emerald",
+              warning: "amber",
+              warn: "amber",
+              amber: "amber",
+              error: "rose",
+              danger: "rose",
+              critical: "rose",
+              rose: "rose",
+              neutral: "neutral",
+            };
+            const alertObj: Record<string, unknown> = {
+              id,
+              component: "Alert",
+              message: normalizeDynamicString(
+                propsSrc.message ?? propsSrc.text ?? propsSrc.description ?? ""
+              ),
+              tone: toneMap[rawTone] || "blue",
+              ...commonWeight,
+            };
+            if (propsSrc.title !== undefined) {
+              alertObj.title = normalizeDynamicString(propsSrc.title);
+            }
+            if (propsSrc.icon !== undefined) {
+              alertObj.icon = normalizeDynamicString(propsSrc.icon);
+            }
+            outComponents.push(alertObj);
+            break;
+          }
+
+          case "Accordion":
+          case "Collapsible":
+          case "Disclosure": {
+            const rawItems = Array.isArray(propsSrc.items)
+              ? propsSrc.items
+              : Array.isArray(propsSrc.sections)
+                ? propsSrc.sections
+                : propsSrc.child
+                  ? [
+                      {
+                        title: propsSrc.title ?? propsSrc.label ?? "Details",
+                        subtitle: propsSrc.subtitle,
+                        badge: propsSrc.badge,
+                        child: propsSrc.child,
+                        defaultOpen: propsSrc.defaultOpen,
+                      },
+                    ]
+                  : [];
+
+            const items = rawItems
+              .filter(isPlainRecord)
+              .slice(0, 12)
+              .map((item) => {
+                const childId = remapId(String(item.child || ""));
+                if (!childId) return null;
+                return {
+                  title: normalizeDynamicString(item.title ?? item.label ?? "Section"),
+                  ...(item.subtitle !== undefined
+                    ? { subtitle: normalizeDynamicString(item.subtitle) }
+                    : {}),
+                  ...(item.badge !== undefined
+                    ? { badge: normalizeDynamicString(item.badge) }
+                    : {}),
+                  child: childId,
+                  ...(typeof item.defaultOpen === "boolean"
+                    ? { defaultOpen: item.defaultOpen }
+                    : {}),
+                };
+              })
+              .filter(Boolean);
+
+            if (items.length > 0) {
+              outComponents.push({
+                id,
+                component: "Accordion",
+                items,
+                ...(typeof propsSrc.allowMultiple === "boolean"
+                  ? { allowMultiple: propsSrc.allowMultiple }
+                  : {}),
+                ...commonWeight,
+              });
+            }
+            break;
+          }
+
+          case "Table":
+          case "DataTable": {
+            const rawCols = Array.isArray(propsSrc.columns) ? propsSrc.columns : [];
+            const allowedAligns = new Set(["left", "center", "right"]);
+            const allowedFormats = new Set(["text", "currency", "number", "percent", "badge"]);
+            const columns = rawCols
+              .slice(0, 8)
+              .map((col, idx) => {
+                if (typeof col === "string") {
+                  return { key: col, label: col, align: "left", format: "text" };
+                }
+                if (isPlainRecord(col)) {
+                  const key = String(col.key ?? col.field ?? col.id ?? `col_${idx}`).trim();
+                  if (!key) return null;
+                  const label = String(col.label ?? col.header ?? col.title ?? key).trim();
+                  const align = allowedAligns.has(String(col.align || "").toLowerCase())
+                    ? String(col.align).toLowerCase()
+                    : "left";
+                  const format = allowedFormats.has(String(col.format || "").toLowerCase())
+                    ? String(col.format).toLowerCase()
+                    : "text";
+                  return { key, label, align, format };
+                }
+                return null;
+              })
+              .filter(Boolean) as Array<{ key: string; label: string; align: string; format: string }>;
+
+            const rawRows = Array.isArray(propsSrc.rows)
+              ? propsSrc.rows
+              : Array.isArray(propsSrc.data)
+                ? propsSrc.data
+                : [];
+            const rows = rawRows
+              .slice(0, MAX_A2UI_TABLE_ROWS)
+              .map((row) => {
+                if (isPlainRecord(row)) {
+                  const cleanRow: Record<string, string | number | boolean> = {};
+                  for (const [k, v] of Object.entries(row)) {
+                    if (
+                      typeof v === "string" ||
+                      typeof v === "number" ||
+                      typeof v === "boolean"
+                    ) {
+                      cleanRow[k] = v;
+                    } else if (v !== null && v !== undefined) {
+                      cleanRow[k] = String(v);
+                    }
+                  }
+                  return cleanRow;
+                }
+                if (Array.isArray(row) && columns.length > 0) {
+                  const cleanRow: Record<string, string | number | boolean> = {};
+                  columns.forEach((col, i) => {
+                    const val = row[i];
+                    cleanRow[col.key] =
+                      typeof val === "number" || typeof val === "boolean"
+                        ? val
+                        : String(val ?? "");
+                  });
+                  return cleanRow;
+                }
+                return null;
+              })
+              .filter(Boolean) as Array<Record<string, string | number | boolean>>;
+
+            const inferredColumns =
+              columns.length > 0
+                ? columns
+                : rows.length > 0
+                  ? Object.keys(rows[0])
+                      .slice(0, 6)
+                      .map((k) => ({
+                        key: k,
+                        label: k.charAt(0).toUpperCase() + k.slice(1),
+                        align: typeof rows[0][k] === "number" ? "right" : "left",
+                        format: "text",
+                      }))
+                  : [];
+
+            if (inferredColumns.length > 0) {
+              outComponents.push({
+                id,
+                component: "Table",
+                columns: inferredColumns,
+                rows,
+                ...(propsSrc.title !== undefined
+                  ? { title: normalizeDynamicString(propsSrc.title) }
+                  : {}),
+                sortable: propsSrc.sortable !== false,
+                searchable:
+                  typeof propsSrc.searchable === "boolean"
+                    ? propsSrc.searchable
+                    : rows.length > 6,
+                ...(propsSrc.emptyText !== undefined
+                  ? { emptyText: normalizeDynamicString(propsSrc.emptyText) }
+                  : {}),
+                ...commonWeight,
+              });
+            }
+            break;
+          }
+
+          case "Chart":
+          case "BarChart":
+          case "LineChart":
+          case "AreaChart":
+          case "PieChart":
+          case "DonutChart": {
+            const aliasTypeMap: Record<string, string> = {
+              BarChart: "bar",
+              LineChart: "line",
+              AreaChart: "area",
+              PieChart: "pie",
+              DonutChart: "donut",
+            };
+            const rawChartType = String(
+              propsSrc.chartType ?? propsSrc.variant ?? propsSrc.kind ?? aliasTypeMap[compType] ?? "bar"
+            )
+              .trim()
+              .toLowerCase();
+            const allowedChartTypes = new Set(["bar", "line", "area", "pie", "donut"]);
+            const chartType = allowedChartTypes.has(rawChartType) ? rawChartType : "bar";
+
+            const rawData = Array.isArray(propsSrc.data)
+              ? propsSrc.data
+              : Array.isArray(propsSrc.points)
+                ? propsSrc.points
+                : [];
+            const data = rawData
+              .filter(isPlainRecord)
+              .slice(0, MAX_A2UI_CHART_POINTS)
+              .map((point) => {
+                const cleanPt: Record<string, string | number> = {};
+                for (const [k, v] of Object.entries(point)) {
+                  if (typeof v === "number" && Number.isFinite(v)) {
+                    cleanPt[k] = v;
+                  } else if (typeof v === "string") {
+                    const numeric = Number(v.replace(/[₹,%\s]/g, ""));
+                    if (
+                      k !== "name" &&
+                      k !== "label" &&
+                      k !== "category" &&
+                      k !== "date" &&
+                      k !== "day" &&
+                      k !== "month" &&
+                      k !== "x" &&
+                      v.trim() !== "" &&
+                      Number.isFinite(numeric) &&
+                      /^[₹\s+-]*\d+(?:[.,]\d+)*\s*%?$/.test(v.trim())
+                    ) {
+                      cleanPt[k] = numeric;
+                    } else {
+                      cleanPt[k] = v;
+                    }
+                  }
+                }
+                return cleanPt;
+              });
+
+            const samplePoint = data[0] || {};
+            const xKey =
+              typeof propsSrc.xKey === "string" && propsSrc.xKey.trim()
+                ? propsSrc.xKey.trim()
+                : typeof propsSrc.labelKey === "string" && propsSrc.labelKey.trim()
+                  ? propsSrc.labelKey.trim()
+                  : Object.keys(samplePoint).find((k) => typeof samplePoint[k] === "string") ||
+                    "label";
+
+            const allowedSeriesTones = new Set(["indigo", "emerald", "blue", "amber", "rose", "violet"]);
+            const rawSeries = Array.isArray(propsSrc.series) ? propsSrc.series : [];
+            let series = rawSeries
+              .slice(0, 5)
+              .map((s) => {
+                if (typeof s === "string" && s.trim()) {
+                  return { key: s.trim(), label: s.trim() };
+                }
+                if (isPlainRecord(s)) {
+                  const key = String(s.key ?? s.dataKey ?? s.valueKey ?? "").trim();
+                  if (!key) return null;
+                  const label = String(s.label ?? s.name ?? key).trim();
+                  const tone = allowedSeriesTones.has(String(s.tone || "").toLowerCase())
+                    ? String(s.tone).toLowerCase()
+                    : undefined;
+                  return { key, label, ...(tone ? { tone } : {}) };
+                }
+                return null;
+              })
+              .filter(Boolean) as Array<{ key: string; label: string; tone?: string }>;
+
+            if (series.length === 0) {
+              const valueKey =
+                typeof propsSrc.yKey === "string" && propsSrc.yKey.trim()
+                  ? propsSrc.yKey.trim()
+                  : typeof propsSrc.valueKey === "string" && propsSrc.valueKey.trim()
+                    ? propsSrc.valueKey.trim()
+                    : Object.keys(samplePoint).find(
+                        (k) => k !== xKey && typeof samplePoint[k] === "number"
+                      ) || "value";
+              series = [{ key: valueKey, label: valueKey.charAt(0).toUpperCase() + valueKey.slice(1) }];
+            }
+
+            const rawHeight = Number(propsSrc.height);
+            const height =
+              Number.isFinite(rawHeight) && rawHeight >= 160 && rawHeight <= 360
+                ? Math.round(rawHeight)
+                : 220;
+
+            outComponents.push({
+              id,
+              component: "Chart",
+              chartType,
+              data,
+              xKey,
+              series,
+              height,
+              ...(propsSrc.title !== undefined
+                ? { title: normalizeDynamicString(propsSrc.title) }
+                : {}),
+              ...(propsSrc.subtitle !== undefined
+                ? { subtitle: normalizeDynamicString(propsSrc.subtitle) }
+                : {}),
+              ...(typeof propsSrc.valuePrefix === "string"
+                ? { valuePrefix: propsSrc.valuePrefix.slice(0, 8) }
+                : {}),
+              ...(typeof propsSrc.valueSuffix === "string"
+                ? { valueSuffix: propsSrc.valueSuffix.slice(0, 12) }
+                : {}),
+              showLegend:
+                typeof propsSrc.showLegend === "boolean"
+                  ? propsSrc.showLegend
+                  : chartType === "pie" || chartType === "donut" || series.length > 1,
+              showGrid: propsSrc.showGrid !== false,
+              ...(propsSrc.emptyText !== undefined
+                ? { emptyText: normalizeDynamicString(propsSrc.emptyText) }
+                : {}),
+              ...commonWeight,
+            });
             break;
           }
 
@@ -1610,7 +2088,18 @@ export function normalizeA2uiEnvelopes(
           }
 
           case "Image": {
-            const url = normalizeDynamicString(propsSrc.url ?? propsSrc.src ?? "");
+            const rawUrl = normalizeDynamicString(propsSrc.url ?? propsSrc.src ?? "");
+            let url: unknown = rawUrl;
+            if (typeof rawUrl === "string") {
+              const trimmedUrl = rawUrl.trim();
+              const lowerUrl = trimmedUrl.toLowerCase();
+              const isSafeProtocol =
+                lowerUrl.startsWith("https://") ||
+                lowerUrl.startsWith("http://") ||
+                lowerUrl.startsWith("/") ||
+                lowerUrl.startsWith("data:image/");
+              url = isSafeProtocol ? trimmedUrl : "";
+            }
             const allowedFits = new Set(["contain", "cover", "fill", "none", "scaleDown"]);
             const allowedVariants = new Set([
               "icon",
@@ -1655,12 +2144,76 @@ export function normalizeA2uiEnvelopes(
         }
       }
 
+      // Enforce sensible component count, cycle-free graph, and max nesting depth limits
       if (outComponents.length > 0) {
+        const cappedComponents = outComponents.slice(0, MAX_A2UI_COMPONENTS_PER_SURFACE);
+        const byId = new Map<string, Record<string, unknown>>();
+        for (const comp of cappedComponents) {
+          byId.set(String(comp.id), comp);
+        }
+
+        const pruneGraph = (nodeId: string, depth: number, ancestors: Set<string>): boolean => {
+          if (!nodeId || depth > MAX_A2UI_NESTING_DEPTH || ancestors.has(nodeId)) {
+            return false;
+          }
+          const comp = byId.get(nodeId);
+          if (!comp) return false;
+
+          const nextAncestors = new Set(ancestors);
+          nextAncestors.add(nodeId);
+
+          if (typeof comp.child === "string") {
+            if (!pruneGraph(comp.child, depth + 1, nextAncestors)) {
+              delete comp.child;
+            }
+          }
+          if (Array.isArray(comp.children)) {
+            comp.children = comp.children.filter(
+              (cid) => typeof cid === "string" && pruneGraph(cid, depth + 1, nextAncestors)
+            );
+          }
+          if (Array.isArray(comp.tabs)) {
+            comp.tabs = comp.tabs.filter(
+              (t: any) =>
+                isPlainRecord(t) &&
+                typeof t.child === "string" &&
+                pruneGraph(t.child, depth + 1, nextAncestors)
+            );
+          }
+          if (Array.isArray(comp.items) && comp.component === "Accordion") {
+            comp.items = comp.items.filter(
+              (it: any) =>
+                isPlainRecord(it) &&
+                typeof it.child === "string" &&
+                pruneGraph(it.child, depth + 1, nextAncestors)
+            );
+          }
+          if (comp.component === "Modal") {
+            if (
+              typeof comp.trigger === "string" &&
+              !pruneGraph(comp.trigger, depth + 1, nextAncestors)
+            ) {
+              delete comp.trigger;
+            }
+            if (
+              typeof comp.content === "string" &&
+              !pruneGraph(comp.content, depth + 1, nextAncestors)
+            ) {
+              delete comp.content;
+            }
+          }
+          return true;
+        };
+
+        if (byId.has("root")) {
+          pruneGraph("root", 0, new Set());
+        }
+
         normalized.push({
           version: BUZZ_A2UI_PROTOCOL_VERSION,
           updateComponents: {
             surfaceId,
-            components: outComponents,
+            components: cappedComponents,
           },
         });
       }
@@ -1699,6 +2252,24 @@ export function normalizeA2uiEnvelopes(
         }
       }
     }
+  }
+
+  // Enforce total serialized payload byte budget across all envelopes in a single message
+  try {
+    const totalSerialized = JSON.stringify(normalized);
+    if (totalSerialized.length > MAX_A2UI_PAYLOAD_BYTES) {
+      const bounded: A2uiEnvelope[] = [];
+      let usedBytes = 2;
+      for (const env of normalized) {
+        const piece = JSON.stringify(env);
+        if (usedBytes + piece.length + 1 > MAX_A2UI_PAYLOAD_BYTES) break;
+        bounded.push(env);
+        usedBytes += piece.length + 1;
+      }
+      return bounded;
+    }
+  } catch {
+    return normalized;
   }
 
   return normalized;
@@ -1819,7 +2390,7 @@ export function getPrimaryA2uiSurfaceId(messages: readonly unknown[] | undefined
  */
 export function compactA2uiMessagesForPersistence(
   rawMessages: readonly unknown[] | undefined,
-  maxBytes: number = 32000
+  maxBytes: number = MAX_A2UI_PAYLOAD_BYTES
 ): A2uiEnvelope[] | undefined {
   if (!Array.isArray(rawMessages) || rawMessages.length === 0) return undefined;
   const normalized = normalizeA2uiEnvelopes(rawMessages);
@@ -1840,6 +2411,75 @@ export function compactA2uiMessagesForPersistence(
     return undefined;
   }
   return undefined;
+}
+
+/**
+ * Returns true if the A2UI surface represents a rich analytical/informational interface
+ * (e.g. dashboard, chart, KPI grid, table, alert, accordion, tabs) that should remain visible
+ * in chat history instead of collapsing to "Skipped · ..." when the user asks a follow-up.
+ */
+export function isAnalyticalOrInformationalA2ui(
+  rawMessages: readonly unknown[] | undefined
+): boolean {
+  if (!Array.isArray(rawMessages) || rawMessages.length === 0) return false;
+  const analyticalTypes = new Set([
+    "Chart",
+    "Table",
+    "KpiCard",
+    "ProgressBar",
+    "Alert",
+    "Accordion",
+    "Tabs",
+    "Grid",
+    "MetricRow",
+  ]);
+  const promptInputTypes = new Set(["ChoicePicker", "TextField", "Slider", "DateTimeInput"]);
+  let hasAnalytical = false;
+  let hasPromptInput = false;
+  let hasChartOrTable = false;
+
+  for (const env of rawMessages) {
+    if (!isPlainRecord(env)) continue;
+    const upd = isPlainRecord(env.updateComponents) ? env.updateComponents : null;
+    if (!upd || !Array.isArray(upd.components)) continue;
+    for (const comp of upd.components) {
+      if (!isPlainRecord(comp)) continue;
+      const type = String(comp.component || "");
+      if (analyticalTypes.has(type)) hasAnalytical = true;
+      if (type === "Chart" || type === "Table" || type === "KpiCard") {
+        hasChartOrTable = true;
+      }
+      if (promptInputTypes.has(type)) hasPromptInput = true;
+    }
+  }
+
+  // Keep charts/tables/KPI dashboards visible in chat history even if they also include filter controls;
+  // keep pure informational surfaces visible; only collapse standalone unanswered clarification prompts.
+  return hasChartOrTable || (hasAnalytical && !hasPromptInput);
+}
+
+/**
+ * Extracts a short human-readable card title from normalized A2UI envelopes so older
+ * unconfirmed cards can display a clean, compact collapsed summary instead of vanishing.
+ */
+export function getA2uiCardSummaryTitle(rawMessages: readonly unknown[] | undefined): string {
+  if (!Array.isArray(rawMessages) || rawMessages.length === 0) return "";
+  for (const env of rawMessages) {
+    if (!isPlainRecord(env)) continue;
+    const upd = isPlainRecord(env.updateComponents) ? env.updateComponents : null;
+    if (upd && Array.isArray(upd.components)) {
+      const card = upd.components.find(
+        (c) => isPlainRecord(c) && (c.id === "root" || c.component === "Card")
+      ) as Record<string, unknown> | undefined;
+      if (card) {
+        const title = typeof card.title === "string" ? card.title.trim() : "";
+        if (title) return title;
+        const kicker = typeof card.kicker === "string" ? card.kicker.trim() : "";
+        if (kicker) return kicker;
+      }
+    }
+  }
+  return "";
 }
 
 function unwrapCustomToken(raw: unknown): { value: string; isEmptyCustom: boolean } {
@@ -1937,11 +2577,21 @@ const POS_MUTATION_ACTION_NAMES = new Set([
   "delete_bill",
   "void_bill",
   "purge_store_data",
+  "update_role",
+  "change_role",
+  "set_role",
+  "promote_user",
+  "demote_user",
+  "make_admin",
+  "revoke_admin",
 ]);
+
+const PRIMARY_OWNER_EMAIL = "suman.das.199972@gmail.com";
 
 /**
  * Classifies and validates an A2UI `onAction` callback event with full Buzz POS security guards:
- * - Never permits role promotion/demotion via A2UI.
+ * - Role promotion/demotion is strictly restricted to permanent Administrators (`isRealAdmin === true`),
+ *   and NEVER allows self-demotion or demoting the primary owner / Super Admin.
  * - Blocks all POS mutations if `!isRealAdmin`.
  * - Enforces `MAX_A2UI_PRODUCT_STOCK` (10,000) and `MAX_A2UI_BILL_AMOUNT` (10,000).
  * - Routes POS mutations strictly through `validateClientAction` before reaching `handleExecuteAction`.
@@ -1976,19 +2626,20 @@ export function classifyAndValidateA2uiAction(
     return { kind: "local_ui", operation: "reset", surfaceId };
   }
 
-  // 2. Hard block any role modification / privilege escalation attempt
+  // 2. Role modification RBAC gate: strictly block non-admins (fail-closed)
   const serializedAll = `${rawName} ${JSON.stringify(ctx)}`;
-  if (
+  const isRoleAction =
     ROLE_MUTATION_ACTION_REGEX.test(normalizedName) ||
     /\b(?:make|promote|demote|grant|revoke|remove|change|set|update)\b[^.\n]{0,60}\b(?:admin|administrator|role|super\s*admin|owner|privilege)\b/i.test(
       serializedAll
     ) ||
-    String(ctx.type || ctx.actionType || "").toUpperCase() === "UPDATE_ROLE"
-  ) {
+    String(ctx.type || ctx.actionType || "").toUpperCase() === "UPDATE_ROLE";
+
+  if (isRoleAction && !options.isRealAdmin) {
     return {
       kind: "blocked",
       reason:
-        "Security policy: User roles and Admin permissions can only be changed manually inside Admin Settings.",
+        "Access Denied: Only permanent Administrators can promote, demote, or change user roles.",
     };
   }
 
@@ -2306,6 +2957,103 @@ export function classifyAndValidateA2uiAction(
         itemsCount: matched?.items?.length,
       };
       summary = `Voided bill #${billId.slice(0, 8)}`;
+    } else if (
+      effectiveMutationKey === "update_role" ||
+      effectiveMutationKey === "change_role" ||
+      effectiveMutationKey === "set_role" ||
+      effectiveMutationKey === "promote_user" ||
+      effectiveMutationKey === "demote_user" ||
+      effectiveMutationKey === "make_admin" ||
+      effectiveMutationKey === "revoke_admin"
+    ) {
+      const accounts = Array.isArray(options.storeContext?.accounts)
+        ? options.storeContext!.accounts!
+        : [];
+      const currentUser = options.storeContext?.currentUser;
+      const targetUid = firstString(ctx, ["userId", "uid", "targetUid"]);
+      const targetEmail = firstString(ctx, ["userEmail", "email", "targetEmail"]).toLowerCase();
+      const targetName = firstString(ctx, ["userName", "displayName", "name", "user", "target"]);
+      const matchedAcc =
+        accounts.find((a) => targetUid && (a.uid === targetUid || a.allUids?.includes(targetUid))) ||
+        accounts.find((a) => targetEmail && String(a.email || "").toLowerCase() === targetEmail) ||
+        accounts.find(
+          (a) =>
+            targetName &&
+            (String(a.displayName || "").toLowerCase() === targetName.toLowerCase() ||
+              String(a.email || "").toLowerCase() === targetName.toLowerCase())
+        );
+
+      const resolvedUid = String(matchedAcc?.uid || targetUid || "").trim();
+      const resolvedEmail = String(matchedAcc?.email || targetEmail || "").trim();
+      const resolvedName = String(
+        matchedAcc?.displayName || targetName || resolvedEmail || ""
+      ).trim();
+
+      const rawRoleVal = firstString(ctx, ["newRole", "role", "targetRole"]).toLowerCase();
+      let isAdminRole: boolean;
+      if (typeof ctx.isAdminRole === "boolean") {
+        isAdminRole = ctx.isAdminRole;
+      } else if (effectiveMutationKey === "promote_user" || effectiveMutationKey === "make_admin") {
+        isAdminRole = true;
+      } else if (effectiveMutationKey === "demote_user" || effectiveMutationKey === "revoke_admin") {
+        isAdminRole = false;
+      } else if (rawRoleVal === "admin" || rawRoleVal === "administrator") {
+        isAdminRole = true;
+      } else if (
+        rawRoleVal === "user" ||
+        rawRoleVal === "staff" ||
+        rawRoleVal === "standard" ||
+        rawRoleVal === "standard user"
+      ) {
+        isAdminRole = false;
+      } else {
+        return {
+          kind: "blocked",
+          reason: "Please specify whether to set the role to Admin or Standard User.",
+        };
+      }
+
+      if (!resolvedUid && !resolvedEmail && !resolvedName) {
+        return { kind: "blocked", reason: "Please select a user account first." };
+      }
+
+      const isSelfTarget = Boolean(
+        currentUser &&
+          ((currentUser.uid &&
+            (resolvedUid === currentUser.uid || matchedAcc?.allUids?.includes(currentUser.uid))) ||
+            (currentUser.email &&
+              resolvedEmail &&
+              resolvedEmail.toLowerCase() === currentUser.email.toLowerCase()))
+      );
+      const isPrimaryOwner = Boolean(
+        matchedAcc?.isSuperAdmin ||
+          resolvedEmail.toLowerCase() === PRIMARY_OWNER_EMAIL
+      );
+
+      if (isSelfTarget && !isAdminRole) {
+        return {
+          kind: "blocked",
+          reason: "Security safeguard: You cannot demote your own Administrator account.",
+        };
+      }
+      if (isPrimaryOwner && !isAdminRole) {
+        return {
+          kind: "blocked",
+          reason: "Security safeguard: The primary Store Owner account cannot be demoted.",
+        };
+      }
+
+      candidateAction = {
+        type: "UPDATE_ROLE",
+        ...(resolvedUid ? { userId: resolvedUid } : {}),
+        ...(resolvedEmail ? { userEmail: resolvedEmail } : {}),
+        userName: resolvedName || "Staff Member",
+        newRole: isAdminRole ? "admin" : "user",
+        isAdminRole,
+      };
+      summary = `Updated role for ${resolvedName || resolvedEmail} to ${
+        isAdminRole ? "Admin" : "Standard User"
+      }`;
     } else if (effectiveMutationKey === "purge_store_data") {
       return {
         kind: "blocked",
@@ -2774,15 +3522,17 @@ function extractProductHintFromContext(
  * was never specified by the user, intercepts the guessed action and returns ONE sleek
  * 3-option picker card so the user can choose cleanly instead of accepting an assumption.
  */
+export interface MissingProductFieldIntercept {
+  missingField: "price" | "stock" | "category";
+  promptReply: string;
+  a2uiMessages: A2uiEnvelope[];
+}
+
 export function interceptAssumedProductAction(
   action: Record<string, unknown> | null | undefined,
   recentUserMessages: readonly string[],
   options?: { hasAttachments?: boolean; surfaceId?: string }
-): {
-  missingField: "price" | "stock" | "category";
-  promptReply: string;
-  a2uiMessages: A2uiEnvelope[];
-} | null {
+): MissingProductFieldIntercept | null {
   if (!action || action.type !== "ADD_PRODUCT") return null;
   if (options?.hasAttachments) return null;
   if (Array.isArray(action.products) && action.products.length > 1) return null;
@@ -2921,6 +3671,379 @@ export function interceptAssumedProductAction(
   }
 
   return null;
+}
+
+export interface PendingProductAddDraft {
+  name: string;
+  price?: number;
+  stock?: number;
+  category?: "fresh" | "frozen" | "cold drinks";
+  currentParticipates: boolean;
+}
+
+function cleanExtractedProductDraftName(raw: string): string {
+  return String(raw || "")
+    .replace(/^["'`*]+|["'`*]+$/g, "")
+    .replace(/^(?:a|an|the|new|product|item|named|called)\s+/i, "")
+    .replace(/\s+(?:with|at|for|of|in|as|to|category|section)$/i, "")
+    .replace(/[.!?,;:]+$/g, "")
+    .trim();
+}
+
+function extractProductNameFromWizardTurn(text: string, role: "user" | "assistant"): string {
+  const s = String(text || "").trim();
+  if (!s) return "";
+
+  if (role === "assistant") {
+    const m =
+      s.match(/\b(?:to\s+add|let'?s\s+set\s+up|before\s+adding|adding)\s+["'*]{1,2}([^"'*\n]{2,40})["'*]{1,2}/i) ||
+      s.match(/\b(?:category|price|stock(?:\s+quantity)?)\s+(?:for|of)\s+["'*]{0,2}([a-zA-Z0-9\u0980-\u09FF\u0900-\u097F][a-zA-Z0-9\u0980-\u09FF\u0900-\u097F\s.&'-]{1,36}?)(?=["'*]{0,2}(?:[?.!,:]|\s+(?:belong|go|should|is|to\b)|$))/i);
+    return m && m[1] ? cleanExtractedProductDraftName(m[1]) : "";
+  }
+
+  const m =
+    s.match(
+      /\b(?:called|named)\s+["']?([a-zA-Z0-9\u0980-\u09FF\u0900-\u097F][a-zA-Z0-9\u0980-\u09FF\u0900-\u097F\s.&'-]{0,45}?)(?=["']?(?:\s+(?:with|at|for|price|rate|mrp|stock|qty|quantity|category|in|as|₹|rs\.?)|[.!?,;]|$))/i
+    ) ||
+    s.match(
+      /\b(?:add|create|make)\s+(?:(?:a|an|the|new)\s+)*(?:p?roduc?t|prodcut|prouct|item)\s+["']?([a-zA-Z0-9\u0980-\u09FF\u0900-\u097F][a-zA-Z0-9\u0980-\u09FF\u0900-\u097F\s.&'-]{0,45}?)(?=["']?(?:\s+(?:with|at|for|price|rate|mrp|stock|qty|quantity|category|in|as|₹|rs\.?)|[.!?,;]|$))/i
+    ) ||
+    s.match(
+      /\b(?:add|create|make)\s+["']?([a-zA-Z0-9\u0980-\u09FF\u0900-\u097F][a-zA-Z0-9\u0980-\u09FF\u0900-\u097F\s.&'-]{0,45}?)\s+as\s+a\s+new\s+(?:p?roduc?t|prodcut|prouct|item)\b/i
+    ) ||
+    s.match(
+      /\b(?:set\s+(?:price|stock)\s+of|put)\s+["']?([a-zA-Z0-9\u0980-\u09FF\u0900-\u097F][a-zA-Z0-9\u0980-\u09FF\u0900-\u097F\s.&'-]{0,40}?)(?=["']?\s+(?:to|in)\b)/i
+    ) ||
+    s.match(
+      /\bset\s+(?:price|stock)\s+to\s+[^\n]{1,24}?\s+for\s+["']?([a-zA-Z0-9\u0980-\u09FF\u0900-\u097F][a-zA-Z0-9\u0980-\u09FF\u0900-\u097F\s.&'-]{1,36}?)(?=["']?(?:[.!?,;]|$))/i
+    ) ||
+    s.match(
+      /^\s*["']?([a-zA-Z0-9\u0980-\u09FF\u0900-\u097F][a-zA-Z0-9\u0980-\u09FF\u0900-\u097F\s.&'-]{1,36}?)\s+category\s+is\s+(?:fresh|frozen|cold\s*drinks?)\b/i
+    ) ||
+    s.match(
+      /^\s*(?:please\s+)?(?:add|create)\s+["']?([a-zA-Z0-9\u0980-\u09FF\u0900-\u097F][a-zA-Z0-9\u0980-\u09FF\u0900-\u097F\s.&'-]{1,36}?)(?=["']?(?:\s+(?:at\s+₹?\d|₹\d|with\s+\d|in\s+(?:fresh|frozen|cold)|\(|\d)|[.!?,;]|$))/i
+    );
+  if (!m || !m[1]) return "";
+  const cleaned = cleanExtractedProductDraftName(m[1]);
+  if (/^(?:stock|units?|price|expense|cost|borrow|due|bill|sale|sales|product|item|this|that|it|more)$/i.test(cleaned)) {
+    return "";
+  }
+  return cleaned;
+}
+
+/**
+ * Inspects recent conversation history + current prompt to extract an active multi-turn
+ * ADD_PRODUCT draft (name + whatever subset of price, stock, category the user has provided).
+ */
+export function extractPendingProductAddDraft(
+  rawPrompt: string,
+  replyText: string = "",
+  conversationHistory: ReadonlyArray<{ role?: string; content?: string }> = [],
+  existingProductNames: readonly string[] = []
+): PendingProductAddDraft | null {
+  const currentPrompt = String(rawPrompt || "").trim();
+  if (!currentPrompt) return null;
+
+  const pLower = currentPrompt.toLowerCase();
+  if (
+    /\b(?:how\s+much\s+(?:sales?|revenue|profit)|today'?s?\s+(?:sales?|revenue|bills?)|delete|remove|purge|void|expense|borrow|udhar|udhaar|show\s+(?:bills?|sales?|expenses?|catalog|inventory)|who\s+is|list\s+all|cancel|never\s*mind|forget\s+it|stop\s+adding)\b/i.test(
+      pLower
+    ) &&
+    !/\b(?:not\s+added|add\s+it|create\s+it|all\s+the\s+details)\b/i.test(pLower)
+  ) {
+    return null;
+  }
+
+  const turns = [
+    ...(Array.isArray(conversationHistory) ? conversationHistory.slice(-10) : []).map((t) => ({
+      role: (t?.role === "assistant" ? "assistant" : "user") as "user" | "assistant",
+      content: String(t?.content || "").trim(),
+    })),
+    { role: "user" as const, content: currentPrompt },
+  ].filter((t) => t.content.length > 0);
+
+  if (turns.length < 2) return null;
+
+  const existingSet = new Set(
+    existingProductNames.map((n) => String(n || "").trim().toLowerCase()).filter(Boolean)
+  );
+
+  const explicitAddIntentRegex =
+    /\b(?:add|create|make|new|register|insert)\s+(?:(?:a|an|the|new)\s+)*(?:p?roduc?t|prodcut|prouct|item)\b|\b(?:p?roduc?t|prodcut|prouct|item)\s+(?:add|create|make)\b|\bas\s+a\s+new\s+(?:p?roduc?t|prodcut|prouct|item)\b|(?:প্রোডাক্ট|পণ্য|আইটেম)\s*(?:অ্যাড|যোগ|বানাও|করো)|(?:प्रोडक्ट|आइटम)\s*(?:ऐड|जोड़|बनाओ)/i;
+  const shortAddUserRegex =
+    /^\s*(?:please\s+)?(?:add|create)\s+["']?[a-zA-Z\u0980-\u09FF\u0900-\u097F][a-zA-Z0-9\u0980-\u09FF\u0900-\u097F\s.&'-]{1,36}["']?[.!?]?\s*$/i;
+  const assistantWizardKickoffRegex =
+    /\b(?:to\s+add|let'?s\s+set\s+up|before\s+adding)\s+["'*]{1,2}[^"'*\n]{2,40}["'*]{1,2}[\s\S]{0,120}\b(?:price|stock|category)\b/i;
+
+  let startIdx = -1;
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const t = turns[i];
+    if (
+      t.role === "assistant" &&
+      /\b(?:successfully\s+added\s+to\s+(?:your\s+)?(?:store|catalog)|saved\s+to\s+your\s+catalog|has\s+been\s+deleted|purged)\b/i.test(
+        t.content
+      )
+    ) {
+      break;
+    }
+    if (
+      t.role === "user" &&
+      i < turns.length - 1 &&
+      /\b(?:delete|remove|purge|void|expense|borrow|udhar|today'?s?\s+sales|how\s+much\s+sales)\b/i.test(
+        t.content
+      ) &&
+      !explicitAddIntentRegex.test(t.content)
+    ) {
+      break;
+    }
+
+    if (t.role === "user" && explicitAddIntentRegex.test(t.content)) {
+      startIdx = i;
+    } else if (
+      t.role === "user" &&
+      shortAddUserRegex.test(t.content) &&
+      !/\b(?:stock|units?|qty|quantity|expense|cost|borrow|due|udhar|bill|sale)\b/i.test(t.content)
+    ) {
+      const candidate = extractProductNameFromWizardTurn(t.content, "user");
+      if (candidate && !existingSet.has(candidate.toLowerCase())) {
+        startIdx = i;
+      }
+    } else if (t.role === "assistant" && assistantWizardKickoffRegex.test(t.content)) {
+      startIdx = i > 0 && turns[i - 1].role === "user" ? i - 1 : i;
+    }
+  }
+
+  if (startIdx === -1) return null;
+
+  const slice = turns.slice(startIdx);
+  let rawName = extractProductNameFromWizardTurn(slice[0].content, slice[0].role);
+  if (!rawName) {
+    for (let i = 1; i < slice.length; i++) {
+      const candidate = extractProductNameFromWizardTurn(slice[i].content, slice[i].role);
+      if (candidate) {
+        rawName = candidate;
+        break;
+      }
+    }
+  }
+  if (!rawName || rawName.length < 2) return null;
+
+  const lowerName = rawName.toLowerCase();
+  if (existingSet.has(lowerName)) {
+    return null;
+  }
+
+  let price: number | undefined;
+  let stock: number | undefined;
+  let category: "fresh" | "frozen" | "cold drinks" | undefined;
+
+  for (let i = 0; i < slice.length; i++) {
+    const t = slice[i];
+    if (t.role !== "user") continue;
+    const text = t.content;
+    const prevAssistant =
+      i > 0 && slice[i - 1].role === "assistant" ? slice[i - 1].content.toLowerCase() : "";
+
+    const priceMatch =
+      text.match(/(?:price|rate|mrp|cost|dam|দাম|कीमत)[^\n]{0,24}?(?:₹|rs\.?\s*)?(\d+(?:\.\d+)?)/i) ||
+      text.match(/(?:₹|rs\.?\s*)(\d+(?:\.\d+)?)/i) ||
+      text.match(/(\d+(?:\.\d+)?)\s*(?:rupees?|rs\.?|taka|টাকা|रुपये)\b/i);
+    if (priceMatch) {
+      const n = Number(priceMatch[1]);
+      if (Number.isFinite(n) && n > 0) price = n;
+    } else if (
+      /\b(?:price|rate|mrp|selling\s+price)\b/.test(prevAssistant) &&
+      /^\s*₹?\s*(\d+(?:\.\d+)?)\s*$/.test(text)
+    ) {
+      const n = Number(text.replace(/[^\d.]/g, ""));
+      if (Number.isFinite(n) && n > 0) price = n;
+    }
+
+    const stockMatch =
+      text.match(/(?:stock|quantity|qty|স্টক|পরিমাণ|स्टॉक)[^\n]{0,24}?(\d+)\b/i) ||
+      text.match(/\b(\d+)\s*(?:units?|pcs?|pieces?|stock|টা|টি|পিস)\b/i);
+    if (stockMatch) {
+      const n = Math.round(Number(stockMatch[1]));
+      if (Number.isFinite(n) && n >= 0) stock = n;
+    } else if (
+      /\b(?:stock|quantity|qty|units?)\b/.test(prevAssistant) &&
+      /^\s*\+?\s*(\d+)\s*(?:units?)?\s*$/i.test(text)
+    ) {
+      const n = Math.round(Number(text.replace(/[^\d]/g, "")));
+      if (Number.isFinite(n) && n >= 0) stock = n;
+    }
+
+    const pairMatch = text.match(/^\s*(\d+(?:\.\d+)?)\s*(?:,|\/|\band\b|\s+)\s*(\d+)\s*$/i);
+    if (pairMatch) {
+      if (price === undefined) {
+        const p = Number(pairMatch[1]);
+        if (Number.isFinite(p) && p > 0) price = p;
+      }
+      if (stock === undefined) {
+        const s = Math.round(Number(pairMatch[2]));
+        if (Number.isFinite(s) && s >= 0) stock = s;
+      }
+    }
+
+    const catMatch = text.match(/\b(cold\s*drinks?|frozen|fresh)\b/i);
+    if (catMatch) {
+      const c = catMatch[1].toLowerCase().replace(/\s+/g, " ");
+      category = c.startsWith("cold")
+        ? "cold drinks"
+        : c === "frozen"
+          ? "frozen"
+          : "fresh";
+    }
+  }
+
+  const currentParticipates =
+    pLower.includes(lowerName) ||
+    /\b(?:fresh|frozen|cold\s*drinks?|category|section|price|stock|units?|qty|quantity|₹|rs\.?|not\s+added|add\s+it|create\s+it|all\s+the\s+details|confirm|go\s+ahead|yes|do\s+it)\b/i.test(
+      pLower
+    ) ||
+    /^\s*₹?\+?\d+(?:\.\d+)?\s*(?:units?)?\s*$/i.test(currentPrompt) ||
+    /\b(?:frozen|fresh|cold\s*drinks?|added|cozied|slide|section|catalog)\b/i.test(replyText);
+
+  return {
+    name: rawName,
+    ...(price !== undefined ? { price } : {}),
+    ...(stock !== undefined ? { stock } : {}),
+    ...(category ? { category } : {}),
+    currentParticipates,
+  };
+}
+
+/**
+ * Mid-wizard continuation guard:
+ * When the user is partway through adding a new product across turns (e.g., picked "Cold Drinks"
+ * for "Cat", still missing price & stock) and the AI gets sidetracked (jokes/stops without an
+ * action card or A2UI prompt), deterministically advances the wizard to the next missing field.
+ */
+export function continueIncompleteProductAddFromConversation(
+  rawPrompt: string,
+  replyText: string = "",
+  conversationHistory: ReadonlyArray<{ role?: string; content?: string }> = [],
+  existingProductNames: readonly string[] = [],
+  surfaceId: string = "buzz_continue_product"
+): MissingProductFieldIntercept | null {
+  const draft = extractPendingProductAddDraft(
+    rawPrompt,
+    replyText,
+    conversationHistory,
+    existingProductNames
+  );
+  if (!draft || !draft.currentParticipates) return null;
+
+  // Require at least one field already provided so we only continue an active wizard
+  const hasAnyField =
+    draft.price !== undefined || draft.stock !== undefined || Boolean(draft.category);
+  if (!hasAnyField) return null;
+
+  // If all 3 fields are already present, inferAddProductFromConversation handles emitting ADD_PRODUCT
+  if (draft.price !== undefined && draft.stock !== undefined && draft.category) {
+    return null;
+  }
+
+  const prodName =
+    draft.name === draft.name.toLowerCase()
+      ? draft.name.charAt(0).toUpperCase() + draft.name.slice(1)
+      : draft.name;
+  const prettyCat =
+    draft.category === "cold drinks"
+      ? "Cold Drinks"
+      : draft.category === "frozen"
+        ? "Frozen"
+        : draft.category === "fresh"
+          ? "Fresh"
+          : "";
+
+  if (draft.price === undefined) {
+    const knownParts: string[] = [];
+    if (draft.stock !== undefined) knownParts.push(`stock ${draft.stock}`);
+    if (prettyCat) knownParts.push(`${prettyCat} category`);
+    const suffix = knownParts.length > 0 ? ` (${knownParts.join(", ")})` : "";
+    return {
+      missingField: "price",
+      promptReply: prettyCat
+        ? `Got it — **${prodName}** in **${prettyCat}**! What selling price should I set?`
+        : `Got it! What selling price should I set for **${prodName}**?`,
+      a2uiMessages: buildQuickPickA2uiCard({
+        surfaceId,
+        kicker: "PRICE",
+        title: "Choose selling price",
+        subtitle: `What price should ${prodName} be sold at?`,
+        options: [
+          { label: "₹20", value: "20" },
+          { label: "₹50", value: "50" },
+          { label: "Custom", value: "custom" },
+        ],
+        defaultValue: "20",
+        actionName: "choose_price",
+        customMode: "currency",
+        customPlaceholder: "Enter price in ₹...",
+        sendTemplate: `Add ${prodName} at ₹{choice}${suffix}`,
+        extraContext: {
+          productName: prodName,
+          ...(draft.stock !== undefined ? { stock: draft.stock } : {}),
+          ...(draft.category ? { category: draft.category } : {}),
+        },
+      }),
+    };
+  }
+
+  if (draft.stock === undefined) {
+    const catSuffix = prettyCat ? ` (${prettyCat} category)` : "";
+    return {
+      missingField: "stock",
+      promptReply: `Got it! How much initial stock should **${prodName}** start with?`,
+      a2uiMessages: buildQuickPickA2uiCard({
+        surfaceId,
+        kicker: "INITIAL STOCK",
+        title: "Choose stock quantity",
+        subtitle: `Starting stock for ${prodName}?`,
+        options: [
+          { label: "+25 units", value: "25" },
+          { label: "+50 units", value: "50" },
+          { label: "Custom", value: "custom" },
+        ],
+        defaultValue: "25",
+        actionName: "choose_stock",
+        customMode: "units",
+        customPlaceholder: "Enter custom stock...",
+        sendTemplate: `Add ${prodName} ₹${draft.price} with {choice} stock${catSuffix}`,
+        extraContext: {
+          productName: prodName,
+          intent: "initial_stock",
+          price: draft.price,
+          ...(draft.category ? { category: draft.category } : {}),
+        },
+      }),
+    };
+  }
+
+  return {
+    missingField: "category",
+    promptReply: `Got it! Which category should **${prodName}** be placed in?`,
+    a2uiMessages: buildQuickPickA2uiCard({
+      surfaceId,
+      kicker: "CATEGORY",
+      title: "Choose category",
+      subtitle: `Which section should ${prodName} (₹${draft.price}, stock ${draft.stock}) go in?`,
+      options: [
+        { label: "Fresh", value: "fresh" },
+        { label: "Frozen", value: "frozen" },
+        { label: "Cold Drinks", value: "cold drinks" },
+      ],
+      defaultValue: "fresh",
+      actionName: "choose_category",
+      extraContext: {
+        productName: prodName,
+        price: draft.price,
+        stock: draft.stock,
+        category: { path: "/choice" },
+      },
+    }),
+  };
 }
 
 function extractListOptionsFromReply(replyText: string): QuickPickOptionSpec[] {
@@ -3176,7 +4299,7 @@ export function synthesizeA2uiQuickPickFromReply(
           subtitle: hint.name
             ? `Which section should ${hint.name} go in?`
             : "Which section should this product go in?",
-          options: canonicalizeProductCategoryOptions(extractedItems),
+          options: canonicalizeProductCategoryOptions(),
           defaultValue: "fresh",
           actionName: "choose_category",
           extraContext: {
