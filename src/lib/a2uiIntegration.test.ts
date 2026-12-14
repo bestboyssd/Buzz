@@ -14,6 +14,8 @@ import {
   MAX_A2UI_NESTING_DEPTH,
   MAX_A2UI_PRODUCT_STOCK,
   MAX_A2UI_SURFACES_PER_MESSAGE,
+  buildA2uiFallbackLeadIn,
+  buildA2uiReadableSummary,
   classifyAndValidateA2uiAction,
   compactA2uiMessagesForPersistence,
   continueIncompleteProductAddFromConversation,
@@ -1686,6 +1688,88 @@ test("normalizeA2uiEnvelopes enforces component count cap (80), cycle/depth prun
   ]);
   const cappedUpd = capped.find((e) => "updateComponents" in e) as any;
   assert.equal(cappedUpd.updateComponents.components.length, MAX_A2UI_COMPONENTS_PER_SURFACE);
+});
+
+test("buildA2uiFallbackLeadIn and buildA2uiReadableSummary prevent blank top text and empty Listen/Copy payloads", () => {
+  // 1. Exact scenario from user's screenshot: bare "Select Analytics Report" ChoicePicker card
+  const interactiveEnvelopes = normalizeA2uiEnvelopes([
+    {
+      version: "v0.9",
+      createSurface: { surfaceId: "analytics_pick", catalogId: BUZZ_A2UI_CATALOG_ID },
+    },
+    {
+      version: "v0.9",
+      updateComponents: {
+        surfaceId: "analytics_pick",
+        components: [
+          {
+            id: "root",
+            component: "Card",
+            kicker: "ANALYTICS",
+            title: "Select Analytics Report",
+            subtitle: "Choose a report timeframe to view detailed insights",
+            child: "col",
+          },
+          { id: "col", component: "Column", children: ["picker", "btn"] },
+          {
+            id: "picker",
+            component: "ChoicePicker",
+            variant: "mutuallyExclusive",
+            options: [
+              { label: "Weekly Sales", value: "weekly", hint: "Past 7 days" },
+              { label: "Monthly Sales", value: "monthly", hint: "Past 30 days" },
+              { label: "Custom", value: "custom" },
+            ],
+            value: ["weekly"],
+          },
+          { id: "btn_txt", component: "Text", text: "View Report" },
+          { id: "btn", component: "Button", child: "btn_txt", variant: "primary" },
+        ],
+      },
+    },
+  ]);
+
+  const leadIn = buildA2uiFallbackLeadIn(interactiveEnvelopes);
+  assert.equal(leadIn, "Please select Analytics Report below:");
+
+  const summary = buildA2uiReadableSummary(interactiveEnvelopes);
+  assert.ok(summary.includes("Select Analytics Report"));
+  assert.ok(summary.includes("Choose a report timeframe to view detailed insights"));
+  assert.ok(summary.includes("Weekly Sales"));
+  assert.ok(summary.includes("Monthly Sales"));
+
+  // 2. Analytical dashboard card -> natural overview lead-in and KPI readable summary
+  const analyticalEnvelopes = normalizeA2uiEnvelopes([
+    {
+      version: "v0.9",
+      createSurface: { surfaceId: "profit_30d", catalogId: BUZZ_A2UI_CATALOG_ID },
+    },
+    {
+      version: "v0.9",
+      updateComponents: {
+        surfaceId: "profit_30d",
+        components: [
+          {
+            id: "root",
+            component: "Card",
+            title: "Profit & Revenue",
+            child: "grid",
+          },
+          { id: "grid", component: "Grid", columns: 2, children: ["k1", "k2"] },
+          { id: "k1", component: "KpiCard", label: "Revenue", value: "₹42,800" },
+          { id: "k2", component: "KpiCard", label: "Net Profit", value: "₹14,200" },
+        ],
+      },
+    },
+  ]);
+
+  assert.equal(
+    buildA2uiFallbackLeadIn(analyticalEnvelopes),
+    "Here's your **Profit & Revenue** overview:"
+  );
+  const kpiSummary = buildA2uiReadableSummary(analyticalEnvelopes);
+  assert.ok(kpiSummary.includes("Revenue: ₹42,800"));
+  assert.ok(kpiSummary.includes("Net Profit: ₹14,200"));
 });
 
 

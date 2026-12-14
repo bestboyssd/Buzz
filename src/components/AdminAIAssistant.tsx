@@ -4,6 +4,8 @@ import { motion, AnimatePresence } from "motion/react";
 import { computeLiveThinkingSeconds, computeFinalThoughtSeconds } from "../lib/thinkingTimer";
 import { extractAndStripAiActions, rewriteFalseSuccessActionReply } from "../lib/aiActionParser";
 import {
+  buildA2uiFallbackLeadIn,
+  buildA2uiReadableSummary,
   classifyAndValidateA2uiAction,
   compactA2uiMessagesForPersistence,
   continueIncompleteProductAddFromConversation,
@@ -3127,7 +3129,7 @@ export function AdminAIAssistant({
                   (effectiveAction
                     ? "Prepared your requested store update:"
                     : mergedA2ui && mergedA2ui.length > 0
-                      ? ""
+                      ? buildA2uiFallbackLeadIn(mergedA2ui)
                       : ""),
                 action: effectiveAction,
                 a2uiMessages: mergedA2ui && mergedA2ui.length > 0 ? mergedA2ui : undefined,
@@ -3198,15 +3200,24 @@ export function AdminAIAssistant({
             (Array.isArray(target?.a2uiMessages) && target.a2uiMessages.length > 0)
           ) {
             hadFinalContent = true;
-            return prev.map((msg) =>
-              msg.id === assistantMsgId
-                ? {
-                    ...msg,
-                    isStreaming: false,
-                    thoughtDuration: Math.max(msg.thoughtDuration || 1, elapsedSec),
-                  }
-                : msg
-            );
+            return prev.map((msg) => {
+              if (msg.id !== assistantMsgId) return msg;
+              const fallbackLeadIn =
+                !msg.content?.trim() &&
+                Array.isArray(msg.a2uiMessages) &&
+                msg.a2uiMessages.length > 0
+                  ? buildA2uiFallbackLeadIn(msg.a2uiMessages)
+                  : msg.content;
+              return {
+                ...msg,
+                content: fallbackLeadIn,
+                isStreaming: false,
+                thought:
+                  msg.thought ||
+                  generateDynamicThought(promptText, fallbackLeadIn || "", storeContext),
+                thoughtDuration: Math.max(msg.thoughtDuration || 1, elapsedSec),
+              };
+            });
           }
           return prev.filter((msg) => msg.id !== assistantMsgId);
         });
@@ -4758,6 +4769,30 @@ export function AdminAIAssistant({
                 );
               }
 
+              const hasA2uiPayload =
+                Array.isArray(msg.a2uiMessages) && msg.a2uiMessages.length > 0;
+              const trimmedMsgContent = (msg.content || "").trim();
+              const displayMsgContent =
+                trimmedMsgContent ||
+                (!msg.isStreaming && hasA2uiPayload
+                  ? buildA2uiFallbackLeadIn(msg.a2uiMessages)
+                  : !msg.isStreaming && msg.action
+                    ? "Prepared your requested store update:"
+                    : "");
+              const copyAndSpeakContent =
+                trimmedMsgContent ||
+                (hasA2uiPayload
+                  ? buildA2uiReadableSummary(msg.a2uiMessages)
+                  : displayMsgContent);
+              const showFooterToolbar =
+                !msg.isStreaming &&
+                Boolean(displayMsgContent || hasA2uiPayload || msg.action);
+              const showThoughtDuration = Boolean(
+                msg.thought ||
+                  (typeof msg.thoughtDuration === "number" && msg.thoughtDuration > 0) ||
+                  (msg.id !== "welcome-system-msg" && (hasA2uiPayload || Boolean(msg.action)))
+              );
+
               return (
                 <motion.div
                   key={msg.id}
@@ -4787,7 +4822,7 @@ export function AdminAIAssistant({
 
                   <div className={`${msg.action ? "w-full sm:max-w-[430px]" : "w-fit max-w-[96%] sm:max-w-[88%]"} rounded-2xl rounded-tl-xs p-3.5 sm:p-4 bg-white dark:bg-[#0f172a] dark:bg-gradient-to-b dark:from-slate-900 dark:via-slate-900 dark:to-slate-950 border border-slate-200/90 dark:border-slate-700/70 text-slate-800 dark:text-slate-100 shadow-lg shadow-slate-900/[0.04] dark:shadow-xl dark:shadow-black/40 relative overflow-hidden break-words [overflow-wrap:anywhere] [word-break:break-word] min-w-0 [backface-visibility:hidden]`}>
                     {/* While Streaming: Compact Thinking Indicator with Live Stopwatch */}
-                    {msg.isStreaming && !msg.content && (
+                    {msg.isStreaming && !trimmedMsgContent && !hasA2uiPayload && (
                       <div
                         data-no-chat-select="true"
                         className="flex items-center gap-2.5 py-0.5 px-0.5 select-none [-webkit-user-select:none] [-webkit-touch-callout:none]"
@@ -4837,15 +4872,17 @@ export function AdminAIAssistant({
                     )}
 
                     {/* Formatted Markdown Content with progressive word-by-word streaming cursor */}
-                    <div
-                      data-selectable-message-body="true"
-                      className="text-xs sm:text-[13px] leading-relaxed break-words [overflow-wrap:anywhere] [word-break:break-word] min-w-0 max-w-full w-full"
-                    >
-                      <MarkdownContent
-                        text={msg.content}
-                        isStreaming={Boolean(msg.isStreaming)}
-                      />
-                    </div>
+                    {(displayMsgContent || msg.isStreaming) && (
+                      <div
+                        data-selectable-message-body="true"
+                        className="text-xs sm:text-[13px] leading-relaxed break-words [overflow-wrap:anywhere] [word-break:break-word] min-w-0 max-w-full w-full"
+                      >
+                        <MarkdownContent
+                          text={displayMsgContent}
+                          isStreaming={Boolean(msg.isStreaming)}
+                        />
+                      </div>
+                    )}
 
                     {/* Google A2UI Generative Interactive UI Surface */}
                     {Array.isArray(msg.a2uiMessages) &&
@@ -6060,13 +6097,13 @@ export function AdminAIAssistant({
                     )}
 
                     {/* Toolbar under message (fills in once message is complete) */}
-                    {!msg.isStreaming && msg.content && (
+                    {showFooterToolbar && (
                       <div
                         data-no-chat-select="true"
                         className="mt-3 pt-2.5 border-t border-slate-200/80 dark:border-slate-800/70 space-y-2.5 select-none [-webkit-user-select:none] [-webkit-touch-callout:none]"
                       >
                         <div className="flex items-center justify-between gap-4 sm:gap-6 text-slate-500 dark:text-slate-400 text-[10.5px] select-none [-webkit-user-select:none]">
-                          {msg.thought ? (
+                          {showThoughtDuration ? (
                             <div
                               data-no-chat-select="true"
                               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border bg-slate-100 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700/50 text-slate-600 dark:text-slate-300 text-[10.5px] font-medium select-none [-webkit-user-select:none]"
@@ -6094,7 +6131,7 @@ export function AdminAIAssistant({
                             <button
                               type="button"
                               data-no-chat-select="true"
-                              onClick={() => handleSpeakText(msg.id, msg.content)}
+                              onClick={() => handleSpeakText(msg.id, copyAndSpeakContent)}
                               className="hover:text-indigo-600 dark:hover:text-indigo-300 transition-colors flex items-center gap-1.5 cursor-pointer select-none [-webkit-user-select:none]"
                               title={speakingId === msg.id ? "Stop voice" : "Listen with Gemini Neural Voice"}
                             >
@@ -6125,7 +6162,7 @@ export function AdminAIAssistant({
                             <button
                               type="button"
                               data-no-chat-select="true"
-                              onClick={() => handleCopyText(msg.id, msg.content)}
+                              onClick={() => handleCopyText(msg.id, copyAndSpeakContent)}
                               className="hover:text-slate-900 dark:hover:text-slate-200 transition-colors flex items-center gap-1.5 cursor-pointer select-none [-webkit-user-select:none]"
                               title="Copy text"
                             >

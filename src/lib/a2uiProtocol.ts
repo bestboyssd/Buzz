@@ -2482,6 +2482,86 @@ export function getA2uiCardSummaryTitle(rawMessages: readonly unknown[] | undefi
   return "";
 }
 
+/**
+ * Generates a concise, natural lead-in sentence above an A2UI card whenever Gemini
+ * emits an A2UI surface without leading conversational text.
+ */
+export function buildA2uiFallbackLeadIn(
+  rawMessages: readonly unknown[] | undefined
+): string {
+  if (!Array.isArray(rawMessages) || rawMessages.length === 0) return "";
+  const title = getA2uiCardSummaryTitle(rawMessages);
+  const isAnalytical = isAnalyticalOrInformationalA2ui(rawMessages);
+
+  if (isAnalytical) {
+    return title
+      ? `Here's your **${title}** overview:`
+      : "Here's the requested store breakdown:";
+  }
+
+  if (title) {
+    if (/^(select|choose|pick|enter|set|update|confirm|configure|add)\b/i.test(title)) {
+      const lowerStart = title.charAt(0).toLowerCase() + title.slice(1);
+      return `Please ${lowerStart} below:`;
+    }
+    return `Please choose an option for **${title}** below:`;
+  }
+
+  return "Please choose an option below:";
+}
+
+/**
+ * Builds a clean, human-readable text summary from an A2UI surface so Listen (TTS)
+ * and Copy buttons always have meaningful text even when a card was sent without prose.
+ */
+export function buildA2uiReadableSummary(
+  rawMessages: readonly unknown[] | undefined,
+  fallbackText?: string
+): string {
+  const base = String(fallbackText || "").trim();
+  if (!Array.isArray(rawMessages) || rawMessages.length === 0) return base;
+
+  const lines: string[] = [];
+  if (base) lines.push(base);
+
+  for (const env of rawMessages) {
+    if (!isPlainRecord(env)) continue;
+    const upd = isPlainRecord(env.updateComponents) ? env.updateComponents : null;
+    if (!upd || !Array.isArray(upd.components)) continue;
+    for (const comp of upd.components) {
+      if (!isPlainRecord(comp)) continue;
+      const type = String(comp.component || "");
+      if (type === "Card") {
+        const title = typeof comp.title === "string" ? comp.title.trim() : "";
+        const subtitle = typeof comp.subtitle === "string" ? comp.subtitle.trim() : "";
+        if (title && !lines.includes(title)) lines.push(title);
+        if (subtitle && !lines.includes(subtitle)) lines.push(subtitle);
+      } else if (type === "KpiCard") {
+        const label = typeof comp.label === "string" ? comp.label.trim() : "";
+        const value = typeof comp.value === "string" ? comp.value.trim() : "";
+        if (label && value) lines.push(`${label}: ${value}`);
+      } else if (type === "MetricRow") {
+        const label = typeof comp.label === "string" ? comp.label.trim() : "";
+        const value = typeof comp.value === "string" ? comp.value.trim() : "";
+        if (label && value) lines.push(`${label}: ${value}`);
+      } else if (type === "Alert") {
+        const message = typeof comp.message === "string" ? comp.message.trim() : "";
+        if (message) lines.push(message);
+      } else if (type === "ChoicePicker" && Array.isArray(comp.options)) {
+        const optLabels = comp.options
+          .filter((o): o is Record<string, unknown> => isPlainRecord(o))
+          .map((o) => String(o.label || o.value || "").trim())
+          .filter(Boolean);
+        if (optLabels.length > 0) {
+          lines.push(`Options: ${optLabels.join(", ")}`);
+        }
+      }
+    }
+  }
+
+  return lines.join("\n").trim() || buildA2uiFallbackLeadIn(rawMessages);
+}
+
 function unwrapCustomToken(raw: unknown): { value: string; isEmptyCustom: boolean } {
   const unwrapped = Array.isArray(raw) ? raw[0] : raw;
   const s = String(unwrapped ?? "").trim();
