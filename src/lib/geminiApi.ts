@@ -10,6 +10,7 @@ import {
   extractAndStripAiActions,
   stripStreamingJsonTail,
   normalizeActionCandidate,
+  inferAddProductFromConversation,
   inferAddProductFromTurn,
   rewriteFalseSuccessActionReply,
   normalizeAudioMimeType,
@@ -4433,8 +4434,16 @@ export function inferClientActionFromTurn(
     return null;
   }
 
-  // 0. Check explicit ADD_PRODUCT command recovery even when catalog is currently empty
-  const inferredAdd = inferAddProductFromTurn(rawPrompt, replyText);
+  // 0. Check explicit ADD_PRODUCT command recovery (single-turn or multi-turn) even when catalog is currently empty
+  const existingProductNames = (storeContext?.products || []).map((p) => String(p?.name || ""));
+  const inferredAdd =
+    inferAddProductFromTurn(rawPrompt, replyText) ||
+    inferAddProductFromConversation(
+      rawPrompt,
+      replyText,
+      conversationHistory,
+      existingProductNames
+    );
   if (inferredAdd) {
     const validatedAdd = validateClientAction(inferredAdd, rawPrompt, replyText, storeContext);
     if (validatedAdd) return validatedAdd;

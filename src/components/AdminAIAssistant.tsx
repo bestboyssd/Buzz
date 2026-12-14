@@ -2813,7 +2813,7 @@ export function AdminAIAssistant({
               m.content.includes("Please rephrase or try your command again.")
             )
         )
-        .slice(-6)
+        .slice(-10)
         .map((m, idx, arr) => {
           const isRecentWithMedia =
             attachmentsToSend.length === 0 &&
@@ -2907,16 +2907,20 @@ export function AdminAIAssistant({
             !isRealAdmin ||
             isUnauthorizedOrBreakInPrompt(rawPrompt, storeContext) ||
             isAiRefusalReply(effectiveReply);
-          const rawCandidateAction = isBlockedOrRefused
+          const explicitAction = isBlockedOrRefused
             ? null
-            : finalPayload.action ||
-              (parsedFinalBubble.action as any) ||
-              inferClientActionFromTurn(
-                rawPrompt,
-                effectiveReply,
-                storeContext,
-                historyPayload
-              );
+            : finalPayload.action || (parsedFinalBubble.action as any);
+          const inferredFallbackAction =
+            isBlockedOrRefused || explicitAction
+              ? null
+              : inferClientActionFromTurn(
+                  rawPrompt,
+                  effectiveReply,
+                  storeContext,
+                  historyPayload
+                );
+          const recoveredByFallback = Boolean(!explicitAction && inferredFallbackAction);
+          const rawCandidateAction = explicitAction || inferredFallbackAction;
           let effectiveAction = isBlockedOrRefused
             ? null
             : resolveUploadedImageForAction(
@@ -2928,7 +2932,7 @@ export function AdminAIAssistant({
 
           const recentUserPrompts = newHistory
             .filter((m) => m.role === "user" && Boolean(m.content?.trim()))
-            .slice(-4)
+            .slice(-6)
             .map((m) => m.content.trim());
           const interceptedMissing =
             !isBlockedOrRefused && effectiveAction
@@ -2963,7 +2967,9 @@ export function AdminAIAssistant({
             const pName = effectiveAction.name || "this product";
             effectiveReply = `I cannot add ${reqStock} units for **${pName}** because the maximum stock limit is **10,000 units**. I can only add **10,000 units**. Please confirm below to add **${pName}** with **10,000 units**:`;
           } else if (effectiveAction) {
-            effectiveReply = rewriteFalseSuccessActionReply(effectiveReply, effectiveAction);
+            effectiveReply = rewriteFalseSuccessActionReply(effectiveReply, effectiveAction, {
+              recoveredByFallback,
+            });
           }
 
           const elapsedSec = computeFinalThoughtSeconds(
@@ -2990,7 +2996,8 @@ export function AdminAIAssistant({
                   effectiveReply,
                   promptText,
                   storeContext,
-                  `buzz_${assistantMsgId}`
+                  `buzz_${assistantMsgId}`,
+                  recentUserPrompts
                 )
               : undefined;
           const finalA2ui = !effectiveAction

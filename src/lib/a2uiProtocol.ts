@@ -578,16 +578,103 @@ export interface QuickPickCardSpec {
   extraContext?: Record<string, unknown>;
 }
 
+const CANONICAL_PRODUCT_CATEGORIES: ReadonlyArray<{
+  label: "Fresh" | "Frozen" | "Cold Drinks";
+  value: "fresh" | "frozen" | "cold drinks";
+}> = [
+  { label: "Fresh", value: "fresh" },
+  { label: "Frozen", value: "frozen" },
+  { label: "Cold Drinks", value: "cold drinks" },
+];
+
+function matchCanonicalProductCategory(
+  raw: unknown
+): "fresh" | "frozen" | "cold drinks" | null {
+  const cleaned = String(raw ?? "")
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, "")
+    .replace(/[^\p{L}\p{N}\s-]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+  if (!cleaned) return null;
+  if (/^fresh(?:\s+(?:items?|food|foods|section|category|products?))?$/.test(cleaned)) {
+    return "fresh";
+  }
+  if (/^frozen(?:\s+(?:items?|food|foods|section|category|products?))?$/.test(cleaned)) {
+    return "frozen";
+  }
+  if (
+    /^(?:cold\s*drinks?|cold\s*beverages?|beverages?|soft\s*drinks?|drinks?)(?:\s+(?:section|category|items?))?$/.test(
+      cleaned
+    )
+  ) {
+    return "cold drinks";
+  }
+  return null;
+}
+
+function isCustomQuickPickOption(opt: { label?: unknown; value?: unknown }): boolean {
+  const v = String(opt.value ?? "").trim().toLowerCase();
+  const l = String(opt.label ?? "").trim().toLowerCase();
+  return v === "custom" || l === "custom" || l.startsWith("custom ");
+}
+
+function isProductCategoryPickerOptions(
+  opts: ReadonlyArray<{ label?: unknown; value?: unknown }>,
+  contextHint: string = ""
+): boolean {
+  if (!Array.isArray(opts) || opts.length === 0) return false;
+  const ctxLower = String(contextHint || "").toLowerCase();
+  if (/\b(?:expense|borrow|due|udhar|udhaar|other\s*costs?)\b/.test(ctxLower)) {
+    return false;
+  }
+
+  const nonCustom = opts.filter((o) => !isCustomQuickPickOption(o));
+  if (nonCustom.length === 0) return false;
+
+  const matchedKeys: Array<"fresh" | "frozen" | "cold drinks"> = [];
+  for (const o of nonCustom) {
+    const key =
+      matchCanonicalProductCategory(o.value) || matchCanonicalProductCategory(o.label);
+    if (!key) return false;
+    matchedKeys.push(key);
+  }
+
+  // 2+ distinct/valid product category entries (e.g. ["Frozen", "Fresh", "Custom"] or ["Fresh", "Cold Drinks"])
+  if (matchedKeys.length >= 2) return true;
+  // Single product category option paired with explicit category context (e.g. ["Fresh", "Custom"] titled "Choose category")
+  return matchedKeys.length === 1 && /\b(?:category|section)\b/.test(ctxLower);
+}
+
+function canonicalizeProductCategoryOptions(
+  opts: ReadonlyArray<{ label?: unknown; value?: unknown; hint?: unknown }>
+): QuickPickOptionSpec[] {
+  const hintsByKey = new Map<"fresh" | "frozen" | "cold drinks", string>();
+  for (const o of opts) {
+    if (isCustomQuickPickOption(o)) continue;
+    const key =
+      matchCanonicalProductCategory(o.value) || matchCanonicalProductCategory(o.label);
+    const hint = typeof o.hint === "string" && o.hint.trim() ? o.hint.trim().slice(0, 36) : "";
+    if (key && hint && !hintsByKey.has(key)) {
+      hintsByKey.set(key, hint);
+    }
+  }
+  return CANONICAL_PRODUCT_CATEGORIES.map((cat) => {
+    const hint = hintsByKey.get(cat.value);
+    return {
+      label: cat.label,
+      value: cat.value,
+      ...(hint ? { hint } : {}),
+    };
+  });
+}
+
 function capQuickPickOptions(
   opts: QuickPickOptionSpec[],
   maxCount: number = 3
 ): QuickPickOptionSpec[] {
   if (opts.length <= maxCount) return opts;
-  const customIdx = opts.findIndex((o) => {
-    const v = String(o.value || "").trim().toLowerCase();
-    const l = String(o.label || "").trim().toLowerCase();
-    return v === "custom" || l === "custom" || l.startsWith("custom ");
-  });
+  const customIdx = opts.findIndex((o) => isCustomQuickPickOption(o));
   if (customIdx >= maxCount) {
     return [...opts.slice(0, maxCount - 1), opts[customIdx]];
   }
@@ -599,12 +686,24 @@ function capQuickPickOptions(
  */
 export function buildQuickPickA2uiCard(spec: QuickPickCardSpec): A2uiEnvelope[] {
   const surfaceId = String(spec.surfaceId || "buzz_quick_pick").trim() || "buzz_quick_pick";
-  const capped = capQuickPickOptions(spec.options, 3);
+  const isProdCategory = isProductCategoryPickerOptions(
+    spec.options,
+    `${spec.kicker || ""} ${spec.title || ""} ${spec.subtitle || ""} ${spec.actionName || ""} ${spec.sendTemplate || ""}`
+  );
+  const capped = isProdCategory
+    ? canonicalizeProductCategoryOptions(spec.options)
+    : capQuickPickOptions(spec.options, 3);
   if (capped.length === 0) return [];
 
+  const normalizedDefault = isProdCategory
+    ? matchCanonicalProductCategory(spec.defaultValue) || "fresh"
+    : spec.defaultValue;
+  const effectiveCustomMode = isProdCategory ? undefined : spec.customMode;
+  const effectiveCustomPlaceholder = isProdCategory ? undefined : spec.customPlaceholder;
+
   const firstDefault =
-    spec.defaultValue && capped.some((o) => o.value === spec.defaultValue)
-      ? spec.defaultValue
+    normalizedDefault && capped.some((o) => o.value === normalizedDefault)
+      ? normalizedDefault
       : capped[0].value;
 
   const pickerComp: Record<string, unknown> = {
@@ -617,15 +716,15 @@ export function buildQuickPickA2uiCard(spec: QuickPickCardSpec): A2uiEnvelope[] 
       ...(o.hint ? { hint: o.hint } : {}),
     })),
     value: { path: "/choice" },
-    ...(spec.customMode ? { customMode: spec.customMode } : {}),
-    ...(spec.customPlaceholder ? { customPlaceholder: spec.customPlaceholder } : {}),
+    ...(effectiveCustomMode ? { customMode: effectiveCustomMode } : {}),
+    ...(effectiveCustomPlaceholder ? { customPlaceholder: effectiveCustomPlaceholder } : {}),
   };
 
   const actionContext: Record<string, unknown> = {
     sendAsMessage: true,
     choice: { path: "/choice" },
     ...(spec.sendTemplate ? { sendTemplate: spec.sendTemplate } : {}),
-    ...(spec.customMode ? { customMode: spec.customMode } : {}),
+    ...(effectiveCustomMode ? { customMode: effectiveCustomMode } : {}),
     ...(spec.extraContext || {}),
   };
 
@@ -814,6 +913,7 @@ export function normalizeA2uiEnvelopes(
   const normalized: A2uiEnvelope[] = [];
   const createdSurfaces = new Set<string>();
   const customRootAliasBySurface = new Map<string, string>();
+  const productCategoryDataPathsBySurface = new Map<string, Set<string>>();
   let primarySurfaceId: string | null = null;
   let syntheticCounter = 0;
   const nextId = (prefix: string) => `__buzz_${prefix}_${++syntheticCounter}`;
@@ -1293,14 +1393,19 @@ export function normalizeA2uiEnvelopes(
               })
               .filter(Boolean) as Array<{ label: unknown; value: string; hint?: string }>;
 
-            // Cap to max 3 options, preserving any "Custom" option as the 3rd item
-            let options = mappedOptions;
-            if (mappedOptions.length > 3) {
-              const customIdx = mappedOptions.findIndex((o) => {
-                const v = String(o.value || "").trim().toLowerCase();
-                const l = typeof o.label === "string" ? o.label.trim().toLowerCase() : "";
-                return v === "custom" || l === "custom" || l.startsWith("custom ");
-              });
+            const pickerContextHint = `${String(propsSrc.label ?? "")} ${id}`;
+            const isProdCategoryPicker = isProductCategoryPickerOptions(
+              mappedOptions,
+              pickerContextHint
+            );
+
+            // Enforce exact 3-option order (Fresh, Frozen, Cold Drinks) with NO Custom option on product category pickers;
+            // otherwise cap to max 3 options preserving any "Custom" option as the 3rd item.
+            let options: Array<{ label: unknown; value: string; hint?: string }> = mappedOptions;
+            if (isProdCategoryPicker) {
+              options = canonicalizeProductCategoryOptions(mappedOptions);
+            } else if (mappedOptions.length > 3) {
+              const customIdx = mappedOptions.findIndex((o) => isCustomQuickPickOption(o));
               options =
                 customIdx >= 3
                   ? [...mappedOptions.slice(0, 2), mappedOptions[customIdx]]
@@ -1313,6 +1418,14 @@ export function normalizeA2uiEnvelopes(
               (typeof propsSrc.bind === "string"
                 ? { path: normalizeDataPath(propsSrc.bind) }
                 : []);
+            const normalizedVal = normalizeDynamicStringList(rawValue);
+
+            if (isProdCategoryPicker && isPlainRecord(normalizedVal) && typeof normalizedVal.path === "string") {
+              if (!productCategoryDataPathsBySurface.has(surfaceId)) {
+                productCategoryDataPathsBySurface.set(surfaceId, new Set());
+              }
+              productCategoryDataPathsBySurface.get(surfaceId)!.add(normalizedVal.path);
+            }
 
             const rawVariant = String(propsSrc.variant || "").trim();
             const variant =
@@ -1325,17 +1438,26 @@ export function normalizeA2uiEnvelopes(
 
             const allowedCustomModes = new Set(["text", "number", "currency", "units"]);
             const rawCustomMode = String(propsSrc.customMode || "").trim().toLowerCase();
-            const customMode = allowedCustomModes.has(rawCustomMode) ? rawCustomMode : undefined;
+            const customMode =
+              !isProdCategoryPicker && allowedCustomModes.has(rawCustomMode)
+                ? rawCustomMode
+                : undefined;
 
             const pickerObj: Record<string, unknown> = {
               id,
               component: "ChoicePicker",
               options,
-              value: normalizeDynamicStringList(rawValue),
+              value:
+                isProdCategoryPicker && Array.isArray(normalizedVal)
+                  ? [
+                      matchCanonicalProductCategory(normalizedVal[0]) || "fresh",
+                    ]
+                  : normalizedVal,
               variant,
               displayStyle,
               ...(customMode ? { customMode } : {}),
-              ...(typeof propsSrc.customPlaceholder === "string" &&
+              ...(!isProdCategoryPicker &&
+              typeof propsSrc.customPlaceholder === "string" &&
               propsSrc.customPlaceholder.trim()
                 ? { customPlaceholder: propsSrc.customPlaceholder.trim() }
                 : {}),
@@ -1541,6 +1663,40 @@ export function normalizeA2uiEnvelopes(
             components: outComponents,
           },
         });
+      }
+    }
+  }
+
+  if (productCategoryDataPathsBySurface.size > 0) {
+    const canonicalizeCategorySelection = (val: unknown): string[] => {
+      const first = Array.isArray(val) ? val[0] : val;
+      return [matchCanonicalProductCategory(first) || "fresh"];
+    };
+    const updateNestedPath = (obj: Record<string, unknown>, segments: string[]): void => {
+      if (segments.length === 0) return;
+      const [head, ...rest] = segments;
+      if (!(head in obj)) return;
+      if (rest.length === 0) {
+        obj[head] = canonicalizeCategorySelection(obj[head]);
+        return;
+      }
+      if (isPlainRecord(obj[head])) {
+        updateNestedPath(obj[head] as Record<string, unknown>, rest);
+      }
+    };
+
+    for (const env of normalized) {
+      if (!("updateDataModel" in env)) continue;
+      const paths = productCategoryDataPathsBySurface.get(env.updateDataModel.surfaceId);
+      if (!paths || paths.size === 0) continue;
+
+      for (const boundPath of paths) {
+        if (env.updateDataModel.path === boundPath) {
+          env.updateDataModel.value = canonicalizeCategorySelection(env.updateDataModel.value);
+        } else if (!env.updateDataModel.path && isPlainRecord(env.updateDataModel.value)) {
+          const segments = boundPath.replace(/^\/+/, "").split("/").filter(Boolean);
+          updateNestedPath(env.updateDataModel.value as Record<string, unknown>, segments);
+        }
       }
     }
   }
@@ -2365,6 +2521,22 @@ export function classifyAndValidateA2uiAction(
             : String(cleanNum);
     }
 
+    const matchedProdCat = matchCanonicalProductCategory(finalVal);
+    if (
+      !mode &&
+      matchedProdCat &&
+      /\b(?:category|section)\b/i.test(sendTemplate)
+    ) {
+      const prettyCat =
+        matchedProdCat === "cold drinks"
+          ? "Cold Drinks"
+          : matchedProdCat === "frozen"
+            ? "Frozen"
+            : "Fresh";
+      finalVal = prettyCat;
+      displayLabel = prettyCat;
+    }
+
     const prompt = /\{(?:choice|value|selection)\}/i.test(sendTemplate)
       ? sendTemplate.replace(/\{(?:choice|value|selection)\}/gi, finalVal).trim()
       : `${sendTemplate} ${finalVal}`.trim();
@@ -2497,11 +2669,22 @@ export function classifyAndValidateA2uiAction(
 function extractProductHintFromContext(
   replyText: string,
   lastUserPrompt: string,
-  storeContext?: A2uiStoreContextLike
+  storeContext?: A2uiStoreContextLike,
+  recentUserMessages: readonly string[] = []
 ): { name: string; price?: number; stock?: number } {
   const prompt = String(lastUserPrompt || "").trim();
   const reply = String(replyText || "").trim();
-  const combined = `${prompt}\n${reply}`;
+  const historyText = recentUserMessages
+    .slice(-6)
+    .map((m) => String(m || "").trim())
+    .filter(Boolean)
+    .join("\n");
+  const allUserText = historyText
+    ? historyText.includes(prompt)
+      ? historyText
+      : `${historyText}\n${prompt}`
+    : prompt;
+  const combined = `${allUserText}\n${reply}`;
 
   // 1. Check exact/partial match against live store catalog products first
   const products = Array.isArray(storeContext?.products) ? storeContext!.products! : [];
@@ -2518,35 +2701,64 @@ function extractProductHintFromContext(
 
   let name = matchedCatalogName;
   if (!name) {
-    const nameFromPrompt =
-      prompt.match(
-        /\b(?:add|create|new|restock|refill|update(?:\s+stock\s+(?:of|for))?|put)\s+(?:(?:a|an|the|new)\s+)*(?:product|item)?\s*["']?([A-Za-z0-9\u0980-\u09FF\u0900-\u097F][A-Za-z0-9\u0980-\u09FF\u0900-\u097F\s.&'-]{0,36}?)(?=["']?(?:\s+(?:with|at|for|price|rate|mrp|stock|qty|quantity|units?|category|in|₹|rs\.?|,|$)|\d|$))/i
-      ) ||
-      reply.match(/(?:price\s+of|stock\s+(?:for|of)|should|place|add)\s+\*?\*?([A-Z][A-Za-z0-9\s.&'-]{1,32}?)\*?\*?(?:\?|\s+(?:go|be|in|to|at|with))/);
-    if (nameFromPrompt && nameFromPrompt[1]) {
-      const candidate = nameFromPrompt[1]
-        .replace(/^(?:a|an|the|new|product|item|stock|more|some)\s+/i, "")
-        .replace(/\s+(?:price|stock|qty|units?)$/i, "")
+    const cleanCandidate = (raw: string): string =>
+      raw
+        .replace(/^(?:a|an|the|new|product|item|stock|more|some|called|named)\s+/i, "")
+        .replace(/\s+(?:price|stock|qty|quantity|units?|as|to|in|for|with|at|of)$/i, "")
+        .replace(/["'“”‘’*`]+/g, "")
+        .replace(/[.!?,;:]+$/g, "")
         .trim();
-      if (
-        candidate.length >= 2 &&
-        !/^(?:this|that|it|product|item|stock|category|fresh|frozen|cold\s*drinks?|price|quantity)$/i.test(
-          candidate
-        )
-      ) {
-        name = candidate;
+
+    const isUsableName = (cand: string): boolean =>
+      cand.length >= 2 &&
+      !/^(?:this|that|it|product|item|stock|category|section|fresh|frozen|cold\s*drinks?|price|quantity|unit|units|initial|starting|selling|new)$/i.test(
+        cand
+      );
+
+    const candidateSources = [
+      // Quoted product name in AI reply: To add "Cat" as a new product...
+      reply.match(/["'“]([^"'”\n]{2,36})["'”]/),
+      // AI reply patterns: "...for Cat?", "...of Cat?", "...does Cat belong...", "...should Cat go..."
+      reply.match(
+        /\b(?:price|stock(?:\s+quantity)?|quantity|units?|category)\s+(?:for|of)\s+\*?\*?([A-Za-z0-9\u0980-\u09FF\u0900-\u097F][A-Za-z0-9\u0980-\u09FF\u0900-\u097F\s.&'-]{1,32}?)\*?\*?(?=\?|\.|!|,|\s+(?:go|be|in|to|at|with|start)|$)/i
+      ),
+      reply.match(
+        /\b(?:does|should|will|would)\s+\*?\*?([A-Za-z0-9\u0980-\u09FF\u0900-\u097F][A-Za-z0-9\u0980-\u09FF\u0900-\u097F\s.&'-]{1,32}?)\*?\*?\s+(?:belong|go|be|start|have|cost)\b/i
+      ),
+      // Prompt patterns: "Set price to 10 for Cat", "Set price of Cat to 10", "Add a new product called cat"
+      allUserText.match(
+        /\b(?:for|of)\s+["']?([A-Za-z0-9\u0980-\u09FF\u0900-\u097F][A-Za-z0-9\u0980-\u09FF\u0900-\u097F\s.&'-]{1,32}?)(?=["']?(?:\s+(?:to|in|at|with|price|stock|category|₹)|[.!?,;]|$))/i
+      ),
+      allUserText.match(
+        /\b(?:called|named)\s+["']?([A-Za-z0-9\u0980-\u09FF\u0900-\u097F][A-Za-z0-9\u0980-\u09FF\u0900-\u097F\s.&'-]{1,36}?)(?=["']?(?:\s+(?:with|at|for|price|rate|mrp|stock|qty|quantity|units?|category|in|₹|rs\.?)|[.!?,;]|$))/i
+      ),
+      allUserText.match(
+        /\b(?:add|create|new|restock|refill|update(?:\s+stock\s+(?:of|for))?|put)\s+(?:(?:a|an|the|new)\s+)*(?:product|item)?\s*["']?([A-Za-z0-9\u0980-\u09FF\u0900-\u097F][A-Za-z0-9\u0980-\u09FF\u0900-\u097F\s.&'-]{0,36}?)(?=["']?(?:\s+(?:with|at|for|price|rate|mrp|stock|qty|quantity|units?|category|in|₹|rs\.?|,|$)|\d|[.!?,;]|$))/i
+      ),
+      reply.match(
+        /(?:price\s+of|stock\s+(?:for|of)|should|place|add)\s+\*?\*?([A-Z][A-Za-z0-9\s.&'-]{1,32}?)\*?\*?(?:\?|\s+(?:go|be|in|to|at|with))/
+      ),
+    ];
+
+    for (const m of candidateSources) {
+      if (m && m[1]) {
+        const candidate = cleanCandidate(m[1]);
+        if (isUsableName(candidate)) {
+          name = candidate;
+          break;
+        }
       }
     }
   }
 
   const priceMatch =
-    prompt.match(/(?:₹|rs\.?\s*)(\d+(?:\.\d+)?)/i) ||
-    prompt.match(/(?:price|rate|mrp)\s*(?:is|of|=|:)?\s*₹?\s*(\d+(?:\.\d+)?)/i);
+    allUserText.match(/(?:₹|rs\.?\s*)(\d+(?:\.\d+)?)/i) ||
+    allUserText.match(/(?:price|rate|mrp)\s*(?:is|of|to|=|:)?\s*₹?\s*(\d+(?:\.\d+)?)/i);
   const price = priceMatch ? Number(priceMatch[1]) : undefined;
 
   const stockMatch =
-    prompt.match(/(?:stock|qty|quantity)\s*(?:is|of|=|:)?\s*(\d+)/i) ||
-    prompt.match(/(\d+)\s*(?:units?|pcs?|pieces?|stock)/i);
+    allUserText.match(/(?:stock|qty|quantity)\s*(?:is|of|to|=|:)?\s*(\d+)/i) ||
+    allUserText.match(/(\d+)\s*(?:units?|pcs?|pieces?|stock)/i);
   const stock = stockMatch ? Math.round(Number(stockMatch[1])) : undefined;
 
   return {
@@ -2585,7 +2797,7 @@ export function interceptAssumedProductAction(
   if (!prodName) return null;
 
   const recentText = recentUserMessages
-    .slice(-4)
+    .slice(-6)
     .map((m) => String(m || "").trim())
     .filter(Boolean)
     .join("\n");
@@ -2762,13 +2974,15 @@ export function synthesizeA2uiQuickPickFromReply(
   replyText: string,
   lastUserPrompt: string,
   storeContext?: A2uiStoreContextLike,
-  surfaceId: string = "buzz_quick_pick"
+  surfaceId: string = "buzz_quick_pick",
+  recentUserMessages: readonly string[] = []
 ): A2uiEnvelope[] | undefined {
   const reply = String(replyText || "").trim();
   if (!reply) return undefined;
 
   const rLower = reply.toLowerCase();
   const pLower = String(lastUserPrompt || "").toLowerCase();
+  const recentLower = recentUserMessages.slice(-6).join(" ").toLowerCase();
 
   // Never synthesize on refusals, errors, or pure analytics summaries
   if (
@@ -2779,17 +2993,31 @@ export function synthesizeA2uiQuickPickFromReply(
     return undefined;
   }
 
-  const hint = extractProductHintFromContext(reply, lastUserPrompt, storeContext);
+  const hint = extractProductHintFromContext(
+    reply,
+    lastUserPrompt,
+    storeContext,
+    recentUserMessages
+  );
   const hasQuestion = reply.includes("?");
+  const asksForInput =
+    hasQuestion ||
+    /\b(?:please\s+(?:specify|provide|enter|tell\s+me|choose|select|pick)|let\s+me\s+know|need\s+to\s+know)\b/i.test(
+      rLower
+    );
 
-  // 1. Category quick-pick (max 3 options: Fresh / Frozen / Cold Drinks)
+  // 1. Category quick-pick (strictly 3 options: Fresh / Frozen / Cold Drinks, NO Custom)
+  const isExpenseContext = /\b(?:expense|borrow|borrowed|due|udhar|udhaar|other\s*costs?)\b/i.test(
+    `${rLower} ${pLower}`
+  );
   const asksProductCategory =
-    hasQuestion &&
-    (/\b(?:which|what|choose|select|pick)\b[^?\n]{0,45}\bcategory\b/i.test(reply) ||
-      /\bcategory\b[^?\n]{0,45}\?/i.test(reply)) &&
-    (/\b(?:fresh|frozen|cold\s*drinks?)\b/i.test(rLower) ||
-      /\b(?:product|item|add|catalog|section|placed)\b/i.test(`${rLower} ${pLower}`)) &&
-    !/\b(?:expense|borrow|due|udhar|udhaar|cost)\b/i.test(rLower);
+    asksForInput &&
+    !isExpenseContext &&
+    (/\b(?:which|what|choose|select|pick|specify|provide)\b[^?\n]{0,45}\b(?:category|section)\b/i.test(
+      reply
+    ) ||
+      /\b(?:category|section)\b[^?\n]{0,45}(?:\?|belong|go\s+in|placed\s+in)/i.test(reply) ||
+      /(?:ক্যাটাগরি|বিভাগ|कैटेगरी|श्रेणी)/i.test(reply));
 
   if (asksProductCategory) {
     return buildQuickPickA2uiCard({
@@ -2817,11 +3045,15 @@ export function synthesizeA2uiQuickPickFromReply(
 
   // 2. Price quick-pick (max 3 options: ₹20, ₹50, Custom)
   const asksPrice =
-    hasQuestion &&
-    /\b(?:what|which|how\s+much)\b[^?\n]{0,35}\b(?:price|rate|selling\s+price|cost|mrp)\b/i.test(
+    asksForInput &&
+    (/\b(?:what|which|how\s+much|could\s+you|can\s+you|please|tell\s+me|specify|provide|enter|set|choose)\b[^?\n]{0,45}\b(?:selling\s+price|unit\s+price|price|priced|rate|mrp)\b/i.test(
       rLower
-    ) &&
-    !/\b(?:how\s+much\s+(?:revenue|sales?|profit|did\s+we\s+(?:make|earn|sell)))\b/i.test(rLower);
+    ) ||
+      /\bhow\s+much\b[^?\n]{0,30}\b(?:cost|charge|sell\b[^?\n]{0,20}\bfor)\b/i.test(rLower) ||
+      /(?:দাম\s*কত|কত\s*দাম|মূল্য\s*কত|कीमत|प्राइस)/i.test(reply)) &&
+    !/\b(?:how\s+much\s+(?:revenue|sales?|profit|did\s+we\s+(?:make|earn|sell))|total\s+(?:sales?|revenue|expense|cost|bill))\b/i.test(
+      rLower
+    );
 
   if (asksPrice) {
     return buildQuickPickA2uiCard({
@@ -2850,18 +3082,28 @@ export function synthesizeA2uiQuickPickFromReply(
 
   // 3. Stock / quantity quick-pick (max 3 options: +25 units, +50 units, Custom)
   const asksStockQty =
-    hasQuestion &&
-    /\b(?:how\s+many\s+(?:units?|pcs?|pieces?|stock|more)|how\s+much\s+stock|(?:what|which)\s+(?:is\s+the\s+)?(?:initial\s+)?(?:stock|quantity|qty)|quantity\s+to\s+(?:add|restock|set)|restock\s+(?:amount|quantity|units?))\b/i.test(
+    asksForInput &&
+    (/\b(?:how\s+many\s+(?:units?|pcs?|pieces?|stock|more|do\s+you\s+have)|how\s+much\s+(?:initial\s+|starting\s+|opening\s+)?stock)\b/i.test(
       rLower
-    ) &&
-    !/\b(?:how\s+many\s+(?:bills?|orders?|sales?|customers?|products?|items?\s+(?:are|do\s+we\s+have)))\b/i.test(
+    ) ||
+      /\b(?:what|which|enter|specify|provide|set|choose|tell\s+me)\b[^?\n]{0,45}\b(?:initial\s+|starting\s+|opening\s+|new\s+)?(?:stock(?:\s+quantity|\s+count|\s+level)?|quantity|qty|units?)\b/i.test(
+        rLower
+      ) ||
+      /\b(?:initial\s+|starting\s+|opening\s+)?(?:stock|quantity|qty)\b[^?\n]{0,35}\b(?:should|would|will|to\s+(?:add|restock|set|start)|for\s+)/i.test(
+        rLower
+      ) ||
+      /\b(?:restock|refill)\b[^?\n]{0,30}\b(?:amount|quantity|qty|units?|stock|many)\b/i.test(
+        rLower
+      ) ||
+      /(?:স্টক|পরিমাণ|কত\s*(?:টা|টি|পিস|ইউনিট)|स्टॉक|मात्रा)/i.test(reply)) &&
+    !/\b(?:how\s+many\s+(?:bills?|orders?|sales?|customers?|products?|items?\s+(?:are|do\s+we\s+have))|current\s+stock\s+is|stock\s+is\s+currently|left\s+in\s+stock)\b/i.test(
       rLower
     );
 
   if (asksStockQty) {
     const isInitialStock =
-      /\binitial\s+stock\b/i.test(rLower) ||
-      /\badd\s+(?:a\s+)?(?:new\s+)?product\b/i.test(pLower);
+      /\b(?:initial|starting|opening)\s+stock\b/i.test(rLower) ||
+      /\badd\s+(?:a\s+)?(?:new\s+)?product\b/i.test(`${pLower} ${recentLower}`);
     return buildQuickPickA2uiCard({
       surfaceId,
       kicker: isInitialStock ? "INITIAL STOCK" : "RESTOCK",
@@ -2891,9 +3133,9 @@ export function synthesizeA2uiQuickPickFromReply(
 
   // 4. Expense category quick-pick (max 3 options: Expense / Borrow / Due)
   const asksExpenseCategory =
-    hasQuestion &&
-    /\b(?:category|type)\b[^?\n]{0,45}\?/i.test(reply) &&
-    /\b(?:expense|borrow|due|udhar|udhaar)\b/i.test(rLower);
+    asksForInput &&
+    /\b(?:category|type)\b[^?\n]{0,45}(?:\?|should|use|under)/i.test(reply) &&
+    isExpenseContext;
 
   if (asksExpenseCategory) {
     return buildQuickPickA2uiCard({
@@ -2926,6 +3168,26 @@ export function synthesizeA2uiQuickPickFromReply(
   if (invitesUserChoice) {
     const extractedItems = extractListOptionsFromReply(reply);
     if (extractedItems.length >= 2) {
+      if (isProductCategoryPickerOptions(extractedItems, `${pLower} ${rLower}`)) {
+        return buildQuickPickA2uiCard({
+          surfaceId,
+          kicker: "CATEGORY",
+          title: "Choose category",
+          subtitle: hint.name
+            ? `Which section should ${hint.name} go in?`
+            : "Which section should this product go in?",
+          options: canonicalizeProductCategoryOptions(extractedItems),
+          defaultValue: "fresh",
+          actionName: "choose_category",
+          extraContext: {
+            category: { path: "/choice" },
+            ...(hint.name ? { productName: hint.name } : {}),
+            ...(hint.price !== undefined ? { price: hint.price } : {}),
+            ...(hint.stock !== undefined ? { stock: hint.stock } : {}),
+          },
+        });
+      }
+
       const wantsToAdd =
         /\b(?:add|new\s+product|sell|introduce|menu|catalog)\b/i.test(`${pLower} ${rLower}`);
       const wantsToRestock =

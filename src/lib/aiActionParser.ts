@@ -518,6 +518,7 @@ export function inferAddProductFromTurn(
   rawName = rawName
     .replace(/^(?:a|an|the|new|product|item|named|called)\s+/i, "")
     .replace(/\s+(?:with|at|for|of|in)$/i, "")
+    .replace(/[.!?,;:]+$/g, "")
     .trim();
 
   if (!rawName || rawName.length < 2) return null;
@@ -535,30 +536,246 @@ export function inferAddProductFromTurn(
 }
 
 /**
+ * Deterministic multi-turn fallback for ADD_PRODUCT:
+ * When the user starts adding a new product ("Add a new product called cat.") and provides
+ * price, stock, and category across subsequent turns (e.g. via A2UI quick-pick cards or chat),
+ * synthesizes the complete ADD_PRODUCT action as soon as ALL 4 fields (name, price, stock, category)
+ * are present — even if the LLM forgot to emit the ```action``` block on the final turn.
+ */
+export function inferAddProductFromConversation(
+  rawPrompt: string,
+  replyText: string = "",
+  conversationHistory: ReadonlyArray<{ role?: string; content?: string }> = [],
+  existingProductNames: readonly string[] = []
+): Record<string, any> | null {
+  const currentPrompt = String(rawPrompt || "").trim();
+  if (!currentPrompt) return null;
+
+  const pLower = currentPrompt.toLowerCase();
+  // Never fire if the user clearly moved on to a completely unrelated store query/action
+  if (
+    /\b(?:how\s+much\s+(?:sales?|revenue|profit)|today'?s?\s+(?:sales?|revenue|bills?)|delete|remove|purge|void|expense|borrow|udhar|udhaar|show\s+(?:bills?|sales?|expenses?|catalog|inventory)|who\s+is|list\s+all)\b/i.test(
+      pLower
+    ) &&
+    !/\b(?:not\s+added|add\s+it|create\s+it|all\s+the\s+details)\b/i.test(pLower)
+  ) {
+    return null;
+  }
+
+  const turns = [
+    ...(Array.isArray(conversationHistory) ? conversationHistory.slice(-10) : []).map((t) => ({
+      role: t?.role === "assistant" ? "assistant" : "user",
+      content: String(t?.content || "").trim(),
+    })),
+    { role: "user", content: currentPrompt },
+  ].filter((t) => t.content.length > 0);
+
+  if (turns.length < 2) return null;
+
+  const addIntentRegex =
+    /\b(?:add|create|new|register|insert)\s+(?:(?:a|an|the|new)\s+)*(?:product|item)\b|\b(?:product|item)\s+(?:add|create)\b|\bas\s+a\s+new\s+(?:product|item)\b|(?:প্রোডাক্ট|পণ্য|আইটেম)\s*(?:অ্যাড|যোগ|বানাও|করো)|(?:প্রোডাক্ট|পণ্য|আইটেম)\s*(?:ऐड|जोड़|बनाओ)/i;
+
+  // Walk backwards to find the most recent ADD_PRODUCT kickoff turn (stop if an earlier assistant turn already completed an action or user started a different delete/expense command)
+  let startIdx = -1;
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const t = turns[i];
+    if (
+      t.role === "assistant" &&
+      /\b(?:successfully\s+added\s+to\s+(?:your\s+)?(?:store|catalog)|saved\s+to\s+your\s+catalog|has\s+been\s+deleted|purged)\b/i.test(
+        t.content
+      )
+    ) {
+      break;
+    }
+    if (t.role === "user" && addIntentRegex.test(t.content)) {
+      startIdx = i;
+      break;
+    }
+  }
+
+  if (startIdx === -1) return null;
+
+  const slice = turns.slice(startIdx);
+  const startPrompt = slice[0].content;
+
+  // Extract product name from kickoff turn (or from subsequent "Set price/stock of <name>" / "Put <name> in ..." turns)
+  let rawName = "";
+  const extractNameFromText = (text: string): string => {
+    const m =
+      text.match(
+        /\b(?:called|named)\s+["']?([a-zA-Z0-9\u0980-\u09FF\u0900-\u097F][a-zA-Z0-9\u0980-\u09FF\u0900-\u097F\s.&'-]{0,45}?)(?=["']?(?:\s+(?:with|at|for|price|rate|mrp|stock|qty|quantity|category|in|as|₹|rs\.?)|[.!?,;]|$))/i
+      ) ||
+      text.match(
+        /\b(?:add|create)\s+(?:(?:a|an|the|new)\s+)*(?:product|item)\s+["']?([a-zA-Z0-9\u0980-\u09FF\u0900-\u097F][a-zA-Z0-9\u0980-\u09FF\u0900-\u097F\s.&'-]{0,45}?)(?=["']?(?:\s+(?:with|at|for|price|rate|mrp|stock|qty|quantity|category|in|as|₹|rs\.?)|[.!?,;]|$))/i
+      ) ||
+      text.match(
+        /\badd\s+["']?([a-zA-Z0-9\u0980-\u09FF\u0900-\u097F][a-zA-Z0-9\u0980-\u09FF\u0900-\u097F\s.&'-]{0,45}?)\s+as\s+a\s+new\s+(?:product|item)\b/i
+      ) ||
+      text.match(
+        /\b(?:set\s+(?:price|stock)\s+of|put)\s+["']?([a-zA-Z0-9\u0980-\u09FF\u0900-\u097F][a-zA-Z0-9\u0980-\u09FF\u0900-\u097F\s.&'-]{0,40}?)(?=["']?\s+(?:to|in)\b)/i
+      );
+    if (!m || !m[1]) return "";
+    return m[1]
+      .replace(/^(?:a|an|the|new|product|item|named|called)\s+/i, "")
+      .replace(/\s+(?:with|at|for|of|in|as)$/i, "")
+      .replace(/[.!?,;:]+$/g, "")
+      .trim();
+  };
+
+  rawName = extractNameFromText(startPrompt);
+  if (!rawName) {
+    for (let i = 1; i < slice.length; i++) {
+      if (slice[i].role === "user") {
+        const candidate = extractNameFromText(slice[i].content);
+        if (candidate) {
+          rawName = candidate;
+          break;
+        }
+      }
+    }
+  }
+  if (!rawName || rawName.length < 2) return null;
+
+  // Do not synthesize ADD_PRODUCT if this exact product already exists in the live catalog
+  const lowerName = rawName.toLowerCase();
+  if (
+    existingProductNames.some(
+      (existing) => String(existing || "").trim().toLowerCase() === lowerName
+    )
+  ) {
+    return null;
+  }
+
+  let price: number | undefined;
+  let stock: number | undefined;
+  let category: "fresh" | "frozen" | "cold drinks" | undefined;
+
+  for (let i = 0; i < slice.length; i++) {
+    const t = slice[i];
+    if (t.role !== "user") continue;
+    const text = t.content;
+    const prevAssistant =
+      i > 0 && slice[i - 1].role === "assistant" ? slice[i - 1].content.toLowerCase() : "";
+
+    const priceMatch =
+      text.match(/(?:price|rate|mrp|cost|dam|দাম|कीमत)[^\n]{0,24}?(?:₹|rs\.?\s*)?(\d+(?:\.\d+)?)/i) ||
+      text.match(/(?:₹|rs\.?\s*)(\d+(?:\.\d+)?)/i) ||
+      text.match(/(\d+(?:\.\d+)?)\s*(?:rupees?|rs\.?|taka|টাকা|रुपये)\b/i);
+    if (priceMatch) {
+      const n = Number(priceMatch[1]);
+      if (Number.isFinite(n) && n > 0) price = n;
+    } else if (
+      /\b(?:price|rate|mrp|selling\s+price)\b/.test(prevAssistant) &&
+      /^\s*₹?\s*(\d+(?:\.\d+)?)\s*$/.test(text)
+    ) {
+      const n = Number(text.replace(/[^\d.]/g, ""));
+      if (Number.isFinite(n) && n > 0) price = n;
+    }
+
+    const stockMatch =
+      text.match(/(?:stock|quantity|qty|স্টক|পরিমাণ|स्टॉक)[^\n]{0,24}?(\d+)\b/i) ||
+      text.match(/\b(\d+)\s*(?:units?|pcs?|pieces?|stock|টা|টি|পিস)\b/i);
+    if (stockMatch) {
+      const n = Math.round(Number(stockMatch[1]));
+      if (Number.isFinite(n) && n >= 0) stock = n;
+    } else if (
+      /\b(?:stock|quantity|qty|units?)\b/.test(prevAssistant) &&
+      /^\s*\+?\s*(\d+)\s*(?:units?)?\s*$/i.test(text)
+    ) {
+      const n = Math.round(Number(text.replace(/[^\d]/g, "")));
+      if (Number.isFinite(n) && n >= 0) stock = n;
+    }
+
+    const pairMatch = text.match(/^\s*(\d+(?:\.\d+)?)\s*(?:,|\/|\band\b|\s+)\s*(\d+)\s*$/i);
+    if (pairMatch) {
+      if (price === undefined) {
+        const p = Number(pairMatch[1]);
+        if (Number.isFinite(p) && p > 0) price = p;
+      }
+      if (stock === undefined) {
+        const s = Math.round(Number(pairMatch[2]));
+        if (Number.isFinite(s) && s >= 0) stock = s;
+      }
+    }
+
+    const catMatch = text.match(/\b(cold\s*drinks?|frozen|fresh)\b/i);
+    if (catMatch) {
+      const c = catMatch[1].toLowerCase().replace(/\s+/g, " ");
+      category = c.startsWith("cold")
+        ? "cold drinks"
+        : c === "frozen"
+          ? "frozen"
+          : "fresh";
+    }
+  }
+
+  // Only fire when EVERY required field (name, price, stock, category) was explicitly provided by the user
+  if (
+    price === undefined ||
+    !Number.isFinite(price) ||
+    price <= 0 ||
+    stock === undefined ||
+    !Number.isFinite(stock) ||
+    stock < 0 ||
+    !category
+  ) {
+    return null;
+  }
+
+  // Ensure the current turn is actually participating in / nudging this product creation
+  const currentParticipates =
+    pLower.includes(lowerName) ||
+    /\b(?:fresh|frozen|cold\s*drinks?|category|section|price|stock|units?|qty|quantity|₹|rs\.?|not\s+added|add\s+it|create\s+it|all\s+the\s+details|confirm|go\s+ahead|yes|do\s+it)\b/i.test(
+      pLower
+    ) ||
+    /^\s*₹?\+?\d+(?:\.\d+)?\s*(?:units?)?\s*$/i.test(currentPrompt) ||
+    /\b(?:frozen|fresh|cold\s*drinks?|added|cozied|slide|section|catalog)\b/i.test(replyText);
+
+  if (!currentParticipates) return null;
+
+  return {
+    type: "ADD_PRODUCT",
+    name: rawName,
+    price,
+    stock,
+    category,
+  };
+}
+
+/**
  * Rewrites misleading past-tense AI copy ("I have added...") whenever an unconfirmed
  * action card is attached so the user knows to tap Confirm to save it.
  */
 export function rewriteFalseSuccessActionReply(
   reply: string,
-  action: Record<string, any> | null | undefined
+  action: Record<string, any> | null | undefined,
+  options?: { recoveredByFallback?: boolean }
 ): string {
   const cleanReply = String(reply || "").trim();
   if (!action || !action.type) return cleanReply;
 
+  const mentionsConfirm = /\b(?:confirm|tap\s+confirm|click\s+confirm|review\s+below|below\s+to\s+(?:save|apply|create|add|confirm))\b/i.test(
+    cleanReply
+  );
   const claimsAlreadyDone =
-    /\b(?:i\s+have\s+(?:now\s+)?(?:manually\s+)?(?:added|created|saved|updated|increased|decreased|reduced|changed|set|recorded)|i've\s+(?:added|created|saved|updated|increased|decreased|reduced|changed|set|recorded)|has\s+been\s+(?:successfully\s+)?(?:added|created|saved|updated|increased|decreased|reduced|changed|set|recorded)|successfully\s+(?:added|created|saved|updated)|done!\s*(?:i\s+)?(?:added|created|saved|updated))\b/i.test(
+    /\b(?:i\s+have\s+(?:now\s+)?(?:manually\s+)?(?:added|created|saved|updated|increased|decreased|reduced|changed|set|recorded)|i've\s+(?:added|created|saved|updated|increased|decreased|reduced|changed|set|recorded)|has\s+been\s+(?:successfully\s+)?(?:added|created|saved|updated|increased|decreased|reduced|changed|set|recorded)|successfully\s+(?:added|created|saved|updated)|done!\s*(?:i\s+)?(?:added|created|saved|updated)|is\s+all\s+cozied\s+up|all\s+set\s+in\s+the)\b/i.test(
       cleanReply
     );
 
   if (action.type === "ADD_PRODUCT") {
-    if (!cleanReply || claimsAlreadyDone) {
+    if (!cleanReply || claimsAlreadyDone || (options?.recoveredByFallback && !mentionsConfirm)) {
       const items =
         Array.isArray(action.products) && action.products.length > 0
           ? action.products
           : [{ name: action.name, price: action.price, stock: action.stock ?? 0, category: action.category }];
       if (items.length === 1) {
         const it = items[0];
-        return `Ready to add **${it.name}** (₹${it.price} · Stock: ${it.stock ?? 0} · ${it.category || "fresh"}). Tap **Confirm** below to save it to your catalog:`;
+        const rawCat = String(it.category || "fresh").trim().toLowerCase();
+        const prettyCat =
+          rawCat === "cold drinks"
+            ? "Cold Drinks"
+            : rawCat.charAt(0).toUpperCase() + rawCat.slice(1);
+        return `Ready to add **${it.name}** (₹${it.price} · Stock: ${it.stock ?? 0} · ${prettyCat}). Tap **Confirm** below to save it to your catalog:`;
       }
       const listStr = items.map((it: any) => `**${it.name}** (₹${it.price}, Stock: ${it.stock ?? 0})`).join(", ");
       return `Ready to add ${items.length} products: ${listStr}. Tap **Confirm** below to save them to your catalog:`;

@@ -20,6 +20,8 @@ import {
 } from "./a2uiProtocol";
 import {
   extractAndStripAiActions,
+  inferAddProductFromConversation,
+  rewriteFalseSuccessActionReply,
   stripStreamingJsonTail,
 } from "./aiActionParser";
 import { buildGeminiChatPayload } from "../../cloudflare-worker/buzz-ai.mjs";
@@ -730,6 +732,367 @@ test("synthesizeA2uiQuickPickFromReply turns price questions and numbered recomm
   assert.equal(suggestOpts[1].label, "Paneer Roll");
   assert.equal(suggestOpts[2].value, "custom");
 });
+
+test("product category pickers ALWAYS enforce exact order Fresh -> Frozen -> Cold Drinks with NO Custom option, while product suggestions keep Custom", () => {
+  // 1. Compact AI-authored card with wrong order + Custom (exact bug reported by user: Frozen, Fresh, Custom)
+  const malformedCompact = [
+    "Which category should **Duck** go in?",
+    "```a2ui",
+    JSON.stringify({
+      kicker: "CATEGORY",
+      title: "Choose category",
+      subtitle: "Pick the section for Duck",
+      options: [
+        { label: "Frozen", value: "Frozen", hint: "Freezer items" },
+        { label: "Fresh", value: "Fresh" },
+        { label: "Custom", value: "custom" },
+      ],
+      customMode: "text",
+      customPlaceholder: "Type a category...",
+      confirmLabel: "Confirm",
+      sendTemplate: "Put Duck in {choice} category",
+    }),
+    "```",
+  ].join("\n");
+
+  const extracted = extractAndStripAiActions(malformedCompact);
+  assert.ok(extracted.a2uiMessages && extracted.a2uiMessages.length === 3);
+  const updateMsg = extracted.a2uiMessages.find((m) => "updateComponents" in m) as
+    | { updateComponents: { components: Array<Record<string, unknown>> } }
+    | undefined;
+  const picker = updateMsg?.updateComponents.components.find((c) => c.component === "ChoicePicker");
+  assert.ok(picker);
+  assert.equal(picker.customMode, undefined);
+  assert.equal(picker.customPlaceholder, undefined);
+  const opts = picker.options as Array<{ label: string; value: string; hint?: string }>;
+  assert.deepEqual(
+    opts.map((o) => ({ label: o.label, value: o.value })),
+    [
+      { label: "Fresh", value: "fresh" },
+      { label: "Frozen", value: "frozen" },
+      { label: "Cold Drinks", value: "cold drinks" },
+    ]
+  );
+  // Preserves valid AI hint on Frozen even after reordering
+  assert.equal(opts[1].hint, "Freezer items");
+  // Default selection is Fresh (1st option)
+  const dataMsg = extracted.a2uiMessages.find((m) => "updateDataModel" in m) as
+    | { updateDataModel: { value: { choice: string[] } } }
+    | undefined;
+  assert.deepEqual(dataMsg?.updateDataModel.value.choice, ["fresh"]);
+
+  // Confirming Cold Drinks via sendTemplate produces clean capitalized message
+  const confirmRes = classifyAndValidateA2uiAction(
+    {
+      name: "pick_option",
+      surfaceId: "buzz_cat",
+      context: {
+        sendAsMessage: true,
+        sendTemplate: "Put Duck in {choice} category",
+        choice: ["cold drinks"],
+      },
+    },
+    { isRealAdmin: true, storeContext: { products: [] } }
+  );
+  assert.equal(confirmRes.kind, "agent_followup");
+  if (confirmRes.kind === "agent_followup") {
+    assert.equal(confirmRes.prompt, "Put Duck in Cold Drinks category");
+    assert.equal(confirmRes.displayLabel, "Cold Drinks");
+  }
+
+  // 2. Raw v0.9 A2UI ChoicePicker with wrong order + Custom + invalid default ["custom"] -> canonicalized cleanly
+  const rawNormalized = normalizeA2uiEnvelopes([
+    { createSurface: { surfaceId: "raw_cat" } },
+    {
+      updateComponents: {
+        surfaceId: "raw_cat",
+        components: [
+          { id: "root", component: "Card", child: "cat_picker" },
+          {
+            id: "cat_picker",
+            component: "ChoicePicker",
+            variant: "mutuallyExclusive",
+            customMode: "text",
+            options: [
+              { label: "Cold Drinks", value: "cold drinks" },
+              { label: "Frozen", value: "frozen" },
+              { label: "Custom", value: "custom" },
+            ],
+            value: { path: "/choice" },
+          },
+        ],
+      },
+    },
+    {
+      updateDataModel: {
+        surfaceId: "raw_cat",
+        value: { choice: ["custom"] },
+      },
+    },
+  ]);
+
+  const processor = new MessageProcessor([buzzA2uiCatalog], async () => {}, {
+    version: "v0.9",
+  });
+  processor.processMessages(rawNormalized as unknown as A2uiMessage[]);
+  const rawSurface = processor.model.getSurface("raw_cat");
+  assert.ok(rawSurface);
+  assert.deepEqual(rawSurface.dataModel.get("/choice"), ["fresh"]);
+  const rawUpdate = rawNormalized.find((m) => "updateComponents" in m) as
+    | { updateComponents: { components: Array<Record<string, unknown>> } }
+    | undefined;
+  const rawPicker = rawUpdate?.updateComponents.components.find((c) => c.id === "cat_picker");
+  assert.equal(rawPicker?.customMode, undefined);
+  assert.deepEqual(
+    (rawPicker?.options as Array<{ label: string; value: string }>).map((o) => o.value),
+    ["fresh", "frozen", "cold drinks"]
+  );
+
+  // 3. Bulleted category list without the word "category" still produces Fresh/Frozen/Cold Drinks with NO Custom
+  const bulletedCat = synthesizeA2uiQuickPickFromReply(
+    "Pick one for **Duck**:\n1. Frozen\n2. Fresh\n3. Cold Drinks",
+    "Add Duck"
+  );
+  assert.ok(bulletedCat && bulletedCat.length === 3);
+  const bulletedUpdate = bulletedCat.find((m) => "updateComponents" in m) as
+    | { updateComponents: { components: Array<Record<string, unknown>> } }
+    | undefined;
+  const bulletedPicker = bulletedUpdate?.updateComponents.components.find(
+    (c) => c.component === "ChoicePicker"
+  );
+  assert.deepEqual(
+    (bulletedPicker?.options as Array<{ label: string; value: string }>).map((o) => o.label),
+    ["Fresh", "Frozen", "Cold Drinks"]
+  );
+
+  // 4. Product suggestions whose names happen to start with "Fresh" or "Frozen" are NOT misclassified
+  const productSuggestions = extractAndStripAiActions(
+    "```a2ui\n" +
+      JSON.stringify({
+        kicker: "SUGGESTIONS",
+        title: "Pick a drink or snack",
+        options: [
+          { label: "Fresh Lime Soda", value: "Fresh Lime Soda" },
+          { label: "Frozen Chicken Momo", value: "Frozen Chicken Momo" },
+          { label: "Custom", value: "custom" },
+        ],
+        customMode: "text",
+        sendTemplate: "Add {choice}",
+      }) +
+      "\n```"
+  );
+  const prodUpdate = productSuggestions.a2uiMessages?.find((m) => "updateComponents" in m) as
+    | { updateComponents: { components: Array<Record<string, unknown>> } }
+    | undefined;
+  const prodPicker = prodUpdate?.updateComponents.components.find(
+    (c) => c.component === "ChoicePicker"
+  );
+  assert.equal(prodPicker?.customMode, "text");
+  assert.deepEqual(
+    (prodPicker?.options as Array<{ label: string; value: string }>).map((o) => o.value),
+    ["Fresh Lime Soda", "Frozen Chicken Momo", "custom"]
+  );
+
+  // 5. Cloudflare Worker prompt explicitly enforces exact Fresh -> Frozen -> Cold Drinks with no Custom
+  const workerPayload = buildGeminiChatPayload(
+    "Add Duck",
+    [],
+    { appVersion: "1.4.6", products: [] },
+    []
+  );
+  const workerSys = workerPayload.systemInstruction.parts[0].text;
+  assert.ok(workerSys.includes("PRODUCT CATEGORY RULE"));
+  assert.ok(workerSys.includes("Fresh, Frozen, Cold Drinks"));
+});
+
+test("multi-turn ADD_PRODUCT flow (cat -> ₹99 -> 67 units -> frozen) retains full history & action schema in Worker and deterministically recovers ADD_PRODUCT card on client", () => {
+  const historyBeforeCategory = [
+    { role: "user", content: "Add a new product called cat." },
+    { role: "assistant", content: 'Got it! Let\'s set up "cat". What should be the selling price per unit?' },
+    { role: "user", content: "Set price of cat to ₹99" },
+    { role: "assistant", content: "Got it! What should be the initial stock quantity for cat?" },
+    { role: "user", content: "Set stock of cat to 67 units" },
+    { role: "assistant", content: "Got it! Which category does cat belong to?" },
+  ];
+
+  // 1. Worker payload on Turn 4 ("Put cat in frozen category") MUST include Turn 1 in contents AND ADD_PRODUCT schema in systemInstruction
+  const turn4Payload = buildGeminiChatPayload(
+    "Put cat in frozen category",
+    historyBeforeCategory,
+    { appVersion: "1.4.6", products: [{ id: "p1", name: "Paratha", price: 20, stock: 12 }] },
+    []
+  );
+  const turn4Sys = turn4Payload.systemInstruction.parts[0].text;
+  assert.ok(turn4Sys.includes('"type":"ADD_PRODUCT"'), "Worker must keep ADD_PRODUCT action schema on category follow-up turn");
+  assert.ok(turn4Sys.includes("MULTI-TURN COMPLETION"));
+  const serializedContents = JSON.stringify(turn4Payload.contents);
+  assert.ok(
+    serializedContents.includes("Add a new product called cat."),
+    "Worker must not truncate Turn 1 before the 4-turn wizard completes"
+  );
+
+  // 2. Client deterministic fallback recovers exact ADD_PRODUCT on Turn 4 even if LLM only chats playfully
+  const playfulReply =
+    "Yay, the kitty is all cozied up in the frozen section! 🐾 How can I help you make things purr-fectly smooth with SmartRooti today?";
+  const recoveredTurn4 = inferAddProductFromConversation(
+    "Put cat in frozen category",
+    playfulReply,
+    historyBeforeCategory,
+    ["Paratha"]
+  );
+  assert.deepEqual(recoveredTurn4, {
+    type: "ADD_PRODUCT",
+    name: "cat",
+    price: 99,
+    stock: 67,
+    category: "frozen",
+  });
+
+  const cleanBubble = rewriteFalseSuccessActionReply(playfulReply, recoveredTurn4, {
+    recoveredByFallback: true,
+  });
+  assert.equal(
+    cleanBubble,
+    "Ready to add **cat** (₹99 · Stock: 67 · Frozen). Tap **Confirm** below to save it to your catalog:"
+  );
+
+  // 3. Also recovers on Turn 5 ("Not added. I said all the details you need.")
+  const historyAfterPlayful = [
+    ...historyBeforeCategory,
+    { role: "user", content: "Put cat in frozen category" },
+    { role: "assistant", content: playfulReply },
+  ];
+  const recoveredTurn5 = inferAddProductFromConversation(
+    "Not added. I said all the details you need.",
+    "Oh my goodness, my whiskers got all tangled!",
+    historyAfterPlayful,
+    ["Paratha"]
+  );
+  assert.deepEqual(recoveredTurn5, {
+    type: "ADD_PRODUCT",
+    name: "cat",
+    price: 99,
+    stock: 67,
+    category: "frozen",
+  });
+
+  // 4. Guards: does NOT fire if product already exists, if category is still missing, or if user asks unrelated sales Q
+  assert.equal(
+    inferAddProductFromConversation(
+      "Put cat in frozen category",
+      playfulReply,
+      historyBeforeCategory,
+      ["cat"]
+    ),
+    null
+  );
+  assert.equal(
+    inferAddProductFromConversation(
+      "Set stock of cat to 67 units",
+      "Which category does cat belong to?",
+      historyBeforeCategory.slice(0, 4),
+      ["Paratha"]
+    ),
+    null
+  );
+  assert.equal(
+    inferAddProductFromConversation(
+      "How much sales today?",
+      "Today's sales are ₹1,200.",
+      historyAfterPlayful,
+      ["Paratha"]
+    ),
+    null
+  );
+});
+
+test("synthesizeA2uiQuickPickFromReply catches 'What should be the initial stock quantity for Cat?', 'Which category does cat belong to?', and price questions reliably", () => {
+  const storeContext = { products: [{ id: "p1", name: "Paratha", price: 20, stock: 12 }] };
+
+  // 1. Exact screenshot scenario: "Set price to 10 for Cat" -> "What should be the initial stock quantity for Cat?"
+  const stockCard = synthesizeA2uiQuickPickFromReply(
+    "What should be the initial stock quantity for Cat?",
+    "Set price to 10 for Cat",
+    storeContext,
+    "buzz_cat_stock",
+    ["add a new product cat", "Set price to 10 for Cat"]
+  );
+  assert.ok(stockCard && stockCard.length === 3, "Stock card MUST synthesize for 'What should be the initial stock quantity for Cat?'");
+  const stockUpdate = stockCard.find((m) => "updateComponents" in m) as
+    | { updateComponents: { components: Array<Record<string, unknown>> } }
+    | undefined;
+  const stockRoot = stockUpdate?.updateComponents.components.find((c) => c.id === "root");
+  assert.equal(stockRoot?.kicker, "INITIAL STOCK");
+  assert.equal(stockRoot?.subtitle, "Starting stock for Cat?");
+  const stockPicker = stockUpdate?.updateComponents.components.find((c) => c.component === "ChoicePicker");
+  assert.equal(stockPicker?.customMode, "units");
+  assert.deepEqual(
+    (stockPicker?.options as Array<{ value: string }>).map((o) => o.value),
+    ["25", "50", "custom"]
+  );
+  const stockConfirmBtn = stockUpdate?.updateComponents.components.find((c) => c.id === "confirm") as
+    | { action?: { event?: { context?: Record<string, unknown> } } }
+    | undefined;
+  assert.equal(stockConfirmBtn?.action?.event?.context?.productName, "Cat");
+  assert.equal(stockConfirmBtn?.action?.event?.context?.price, 10);
+
+  // 2. Exact previous screenshot phrasing: "Got it! Which category does cat belong to?" after "Set stock of cat to 67 units"
+  const catCard = synthesizeA2uiQuickPickFromReply(
+    "Got it! Which category does cat belong to?",
+    "Set stock of cat to 67 units",
+    storeContext,
+    "buzz_cat_cat",
+    ["Add a new product called cat.", "Set price of cat to ₹99", "Set stock of cat to 67 units"]
+  );
+  assert.ok(catCard && catCard.length === 3, "Category card MUST synthesize for 'Which category does cat belong to?'");
+  const catUpdate = catCard.find((m) => "updateComponents" in m) as
+    | { updateComponents: { components: Array<Record<string, unknown>> } }
+    | undefined;
+  const catPicker = catUpdate?.updateComponents.components.find((c) => c.component === "ChoicePicker");
+  assert.deepEqual(
+    (catPicker?.options as Array<{ label: string; value: string }>).map((o) => ({
+      label: o.label,
+      value: o.value,
+    })),
+    [
+      { label: "Fresh", value: "fresh" },
+      { label: "Frozen", value: "frozen" },
+      { label: "Cold Drinks", value: "cold drinks" },
+    ]
+  );
+
+  // 3. Quoted product name price question: 'To add "Cat" as a new product, what should be the selling price (in ₹)?'
+  const priceCard = synthesizeA2uiQuickPickFromReply(
+    'To add "Cat" as a new product, what should be the selling price (in ₹)?',
+    "add a new product cat",
+    storeContext
+  );
+  assert.ok(priceCard && priceCard.length === 3);
+  const priceUpdate = priceCard.find((m) => "updateComponents" in m) as
+    | { updateComponents: { components: Array<Record<string, unknown>> } }
+    | undefined;
+  const priceRoot = priceUpdate?.updateComponents.components.find((c) => c.id === "root");
+  assert.equal(priceRoot?.subtitle, "What price should Cat be sold at?");
+
+  // 4. Imperative stock prompt without question mark
+  const imperativeStock = synthesizeA2uiQuickPickFromReply(
+    "Please enter the initial stock quantity for Cat.",
+    "Set price to 10 for Cat",
+    storeContext
+  );
+  assert.ok(imperativeStock && imperativeStock.length === 3);
+
+  // 5. Pure informational reply mentioning stock does NOT falsely spawn a card
+  const infoReply = synthesizeA2uiQuickPickFromReply(
+    "Current stock is 12 units for Paratha. Anything else I can help with?",
+    "How much Paratha is left?",
+    storeContext
+  );
+  assert.equal(infoReply, undefined);
+});
+
+
+
 
 
 

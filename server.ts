@@ -2120,14 +2120,26 @@ const SERVER_APP_VERSION: string = (() => {
 })();
 const SERVER_CREATOR_INFO = "Susuman Das (email: dassusuman2009@gmail.com)";
 
-function buildFastStoreSystemPrompt(snapshot: StoreSnapshot, prompt: string): string {
+function buildFastStoreSystemPrompt(
+  snapshot: StoreSnapshot,
+  prompt: string,
+  conversationHistory: Array<{ role?: string; content?: string }> = []
+): string {
   const cu = snapshot.currentUser;
   const userLine = cu
     ? `USER: ${cu.displayName} (${cu.email || "signed in"}, UID: ${cu.uid}, Role: ${cu.role}, Admin: ${cu.isAdmin ? "YES" : "NO"}, Owner: ${cu.isSuperAdmin ? "YES" : "NO"}).`
     : `USER: Guest session.`;
 
-  const lowerPrompt = String(prompt || "").toLowerCase();
-  const hasBengaliChars = /[\u0980-\u09FF]/.test(prompt);
+  const recentHistoryText = Array.isArray(conversationHistory)
+    ? conversationHistory
+        .slice(-8)
+        .map((m) => String(m?.content || "").trim())
+        .filter(Boolean)
+        .join("\n")
+    : "";
+  const combinedPrompt = `${prompt}\n${recentHistoryText}`;
+  const lowerPrompt = combinedPrompt.toLowerCase();
+  const hasBengaliChars = /[\u0980-\u09FF]/.test(combinedPrompt);
   const matchesAnyCatalogProduct = snapshot.products.some((p) => {
     if (!p.name) return false;
     const pLower = p.name.toLowerCase();
@@ -2136,19 +2148,19 @@ function buildFastStoreSystemPrompt(snapshot: StoreSnapshot, prompt: string): st
       .split(/\s+/)
       .some((tok) => tok.length >= 3 && lowerPrompt.includes(tok));
   });
-  const hasAnyDigits = /[\d\u09E6-\u09EF]/.test(prompt);
+  const hasAnyDigits = /[\d\u09E6-\u09EF]/.test(combinedPrompt);
   const needsActionSchema =
-    /\b(add|create|new|update|set|change|edit|adjust|increase|decrease|reduce|restock|delete|remove|void|cancel|purge|clear|reset|cost|expense|borrow|due|stock|price|rate|bill|receipt|transaction|product|item|image|photo|picture|pic|use|admin|role|promote|demote|barao|bariye|komao|komiye|koro|korun|dao|dam|stok)\b/i.test(
-      prompt
+    /\b(add|added|create|created|new|put|place|category|section|fresh|frozen|cold\s*drinks?|update|set|change|edit|adjust|increase|decrease|reduce|restock|delete|remove|void|cancel|purge|clear|reset|cost|expense|borrow|due|stock|price|rate|bill|receipt|transaction|product|item|image|photo|picture|pic|use|admin|role|promote|demote|confirm|details|barao|bariye|komao|komiye|koro|korun|dao|dam|stok)\b/i.test(
+      combinedPrompt
     ) ||
     /(?:add|update|set|change|increase|decrease|reduce|restock|delete|remove|stock|price|barao|komao)/i.test(
-      prompt
+      combinedPrompt
     ) ||
     (matchesAnyCatalogProduct && hasAnyDigits) ||
     /(স্টক|দাম|মূল্য|যোগ|বাড়াও|বাড়িয়ে|বাড়া|কমাও|কমিয়ে|ডিলিট|মুছে|প্রোডাক্ট|আইটেম|বিল|খরচ|হিসাব|সেট|চেঞ্জ|আপডেট|টাকা)/.test(
-      prompt
+      combinedPrompt
     ) ||
-    /[+-]\s*[\d\u09E6-\u09EF]+/.test(prompt);
+    /[+-]\s*[\d\u09E6-\u09EF]+/.test(combinedPrompt);
 
   if (!needsActionSchema) {
     const mentionsStoreDataOrProduct =
@@ -2238,10 +2250,11 @@ Required fields per type:
 export function buildAdaptiveStoreSystemPrompt(
   snapshot: StoreSnapshot,
   prompt: string,
-  hasMedia: boolean
+  hasMedia: boolean,
+  conversationHistory: Array<{ role?: string; content?: string }> = []
 ): string {
   if (!hasMedia) {
-    return buildFastStoreSystemPrompt(snapshot, prompt);
+    return buildFastStoreSystemPrompt(snapshot, prompt, conversationHistory);
   }
   return buildStoreSystemPrompt(snapshot);
 }
@@ -2290,7 +2303,7 @@ RULES:
 1. Reply directly, warmly, and concisely in the exact language of the user's latest message (English, Bengali, or Hindi). Use ₹ for currency and clean Unicode math symbols (π, ×, ÷, ≈, √, ²).
 2. Inspect any attached images/videos carefully and answer questions about them directly.
 3. Only recommend existing catalog items as "in stock"; when asked for new product ideas to add, suggest great store-fit items and offer a sleek \`\`\`a2ui\`\`\` picker card. Never promote/demote user roles via chat.
-4. Emit a single \`\`\`action ... \`\`\` JSON block at the very end ONLY when the user explicitly requests a store change AND every required field was explicitly provided (NEVER guess or default missing price, stock, or category; never claim the change is already applied before they tap Confirm; NEVER emit square-bracket tags like [ADD_PRODUCT: ...]):
+4. Emit a single \`\`\`action ... \`\`\` JSON block at the very end ONLY when the user explicitly requests a store change AND every required field was explicitly provided across the conversation turns (NEVER guess or default missing price, stock, or category; as soon as all required fields are gathered across turns, IMMEDIATELY emit the \`\`\`action\`\`\` block; never claim the change is already applied before they tap Confirm; NEVER emit square-bracket tags like [ADD_PRODUCT: ...]):
    - ADD_PRODUCT: {"type":"ADD_PRODUCT","name":"...","price":50,"stock":10,"category":"fresh"|"frozen"|"cold drinks","useAttachedImage":true,"attachmentIndex":0}
    - UPDATE_STOCK: {"type":"UPDATE_STOCK","productId":"...","productName":"...","currentStock":10,"newStock":20,"quantityChange":10} (max 10000)
    - UPDATE_PRICE: {"type":"UPDATE_PRICE","productId":"...","productName":"...","currentPrice":50,"newPrice":60}
@@ -2301,9 +2314,11 @@ RULES:
    - UPDATE_BILL: {"type":"UPDATE_BILL","billId":"...","oldTotal":100,"newTotal":120}
    - DELETE_BILL: {"type":"DELETE_BILL","billId":"...","total":100,"itemsCount":2,"itemSummary":"..."}
    - PURGE_STORE_DATA: {"type":"PURGE_STORE_DATA","target":"products"|"bills"|"both","productsCount":${snapshot.products.length},"billsCount":${snapshot.bills.length}}
-5. ZERO ASSUMPTIONS + AUTONOMOUS INTERACTIVE A2UI CARDS (STRICT 1 CARD MAX, MAX 3 OPTIONS): For simple factual Q&A or when emitting an \`\`\`action\`\`\` block, do NOT emit an \`\`\`a2ui\`\`\` block. Whenever a detail is missing/ambiguous (price, stock, category, expense category, ambiguous product) OR you offer suggestions/choices (e.g. "which product should I add?", "which item to restock?", report timeframes), append ONE compact \`\`\`a2ui ... \`\`\` JSON card at the very end:
-   {"kicker":"SUGGESTIONS","title":"Pick a product to add","subtitle":"Select one to start adding, or enter your own","options":[{"label":"Chicken Momo","value":"Chicken Momo","hint":"High demand"},{"label":"Paneer Roll","value":"Paneer Roll","hint":"Great margin"},{"label":"Custom","value":"custom"}],"customMode":"text","customPlaceholder":"Type a product name...","confirmLabel":"Confirm","sendTemplate":"Add {choice} as a new product"}
-   Rules: max 3 options (for numeric or open-ended choices, use 2 options + {"label":"Custom","value":"custom"} as the 3rd); set "customMode" to "currency" (prices), "units" (stock), "number", or "text"; "sendTemplate" replaces {choice} and auto-sends a natural message back to Buzz AI on Confirm. Never emit role-change controls.`;
+5. ZERO ASSUMPTIONS + AUTONOMOUS INTERACTIVE A2UI CARDS (STRICT 1 CARD MAX, MAX 3 OPTIONS): For simple factual Q&A or when emitting an \`\`\`action\`\`\` block, do NOT emit an \`\`\`a2ui\`\`\` block. Whenever a detail is missing/ambiguous (price, stock, category, expense category, ambiguous product) OR you offer suggestions/choices (e.g. "which product should I add?", "which item to restock?", report timeframes), you MUST ALWAYS append ONE compact \`\`\`a2ui ... \`\`\` JSON card at the very end (NEVER ask a plain-text clarifying question for price, stock, or category without an \`\`\`a2ui\`\`\` card):
+   Price: {"kicker":"PRICE","title":"Choose selling price","subtitle":"What price should <ProductName> be sold at?","options":[{"label":"₹20","value":"20"},{"label":"₹50","value":"50"},{"label":"Custom","value":"custom"}],"customMode":"currency","customPlaceholder":"Enter price in ₹...","confirmLabel":"Confirm","sendTemplate":"Set price of <ProductName> to ₹{choice}"}
+   Stock: {"kicker":"INITIAL STOCK","title":"Choose stock quantity","subtitle":"Starting stock for <ProductName>?","options":[{"label":"+25 units","value":"25"},{"label":"+50 units","value":"50"},{"label":"Custom","value":"custom"}],"customMode":"units","customPlaceholder":"Enter custom quantity...","confirmLabel":"Confirm","sendTemplate":"Set stock of <ProductName> to {choice} units"}
+   Ideas: {"kicker":"SUGGESTIONS","title":"Pick a product to add","subtitle":"Select one to start adding, or enter your own","options":[{"label":"Chicken Momo","value":"Chicken Momo","hint":"High demand"},{"label":"Paneer Roll","value":"Paneer Roll","hint":"Great margin"},{"label":"Custom","value":"custom"}],"customMode":"text","customPlaceholder":"Type a product name...","confirmLabel":"Confirm","sendTemplate":"Add {choice} as a new product"}
+   Rules: max 3 options (for numeric or open-ended choices, use 2 options + {"label":"Custom","value":"custom"} as the 3rd); for PRODUCT CATEGORY always use ONLY these 3 fixed options in exact order Fresh, Frozen, Cold Drinks and NEVER include "Custom" or "customMode": [{"label":"Fresh","value":"fresh"},{"label":"Frozen","value":"frozen"},{"label":"Cold Drinks","value":"cold drinks"}]; set "customMode" to "currency" (prices), "units" (stock), "number", or "text"; "sendTemplate" replaces {choice} and auto-sends a natural message back to Buzz AI on Confirm. Never emit role-change controls.`;
 }
 
 function normalizeServerProductCategory(
@@ -3938,8 +3953,13 @@ export async function executeAiQuery(
     );
   const hasMedia = hasDirectAttachments || hasHistoryMedia;
   const fastTier = isFastShortTier(prompt, hasMedia);
-  const systemInstruction = buildAdaptiveStoreSystemPrompt(snapshot, prompt, hasMedia);
-  const trimmedHistory = fastTier ? (conversationHistory || []).slice(-4) : conversationHistory;
+  const systemInstruction = buildAdaptiveStoreSystemPrompt(
+    snapshot,
+    prompt,
+    hasMedia,
+    conversationHistory || []
+  );
+  const trimmedHistory = fastTier ? (conversationHistory || []).slice(-10) : conversationHistory;
   const contents = buildValidServerGeminiContents(trimmedHistory, prompt, attachments, false);
   const fallbackFrameContents = hasDirectAttachments
     ? buildValidServerGeminiContents(trimmedHistory, prompt, attachments, true)
@@ -4606,10 +4626,11 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
     const systemInstruction = buildAdaptiveStoreSystemPrompt(
       snapshot,
       cleanPrompt,
-      hasAnyStreamMedia
+      hasAnyStreamMedia,
+      conversationHistory || []
     );
     const trimmedHistory = fastStreamTier
-      ? (conversationHistory || []).slice(-4)
+      ? (conversationHistory || []).slice(-10)
       : conversationHistory;
     const contents = buildValidServerGeminiContents(
       trimmedHistory,

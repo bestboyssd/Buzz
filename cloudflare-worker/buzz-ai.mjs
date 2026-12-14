@@ -2587,7 +2587,7 @@ async function handleBackupsDownload(url, env) {
 // 6. BUZZ AI — GEMINI 3.5 FLASH-LITE ONLY (CHAT, STREAMING, TRANSCRIBE & VISION)
 // ============================================================================
 
-function buildStoreSystemPrompt(ctx = {}, rawPrompt = "") {
+function buildStoreSystemPrompt(ctx = {}, rawPrompt = "", history = []) {
   const products = Array.isArray(ctx.products) ? ctx.products : [];
   const recentBills = Array.isArray(ctx.recentBills) ? ctx.recentBills : [];
   const expenses = Array.isArray(ctx.otherCosts) ? ctx.otherCosts : [];
@@ -2609,38 +2609,50 @@ function buildStoreSystemPrompt(ctx = {}, rawPrompt = "") {
     : "USER: Store Operator.";
 
   const pLower = String(rawPrompt || "").toLowerCase();
-  const hasIndicChars = /[\u0980-\u09FF\u0900-\u097F]/.test(rawPrompt);
+  const recentHistoryText = Array.isArray(history)
+    ? history
+        .slice(-8)
+        .map((t) => String(t?.content || "").trim())
+        .filter(Boolean)
+        .join("\n")
+    : "";
+  const combinedActionSearch = `${rawPrompt}\n${recentHistoryText}`;
+  const combinedLower = combinedActionSearch.toLowerCase();
+
+  const hasIndicChars = /[\u0980-\u09FF\u0900-\u097F]/.test(combinedActionSearch);
   const matchesProduct = products.some((p) => {
     const n = String(p?.name || "").toLowerCase();
-    return n && (pLower.includes(n) || n.split(/\s+/).some((t) => t.length >= 3 && pLower.includes(t)));
+    return n && (combinedLower.includes(n) || n.split(/\s+/).some((t) => t.length >= 3 && combinedLower.includes(t)));
   });
 
+  const actionKeywordRegex =
+    /\b(add|added|create|created|new|put|place|category|section|fresh|frozen|cold\s*drinks?|update|set|change|edit|adjust|increase|decrease|reduce|restock|delete|remove|void|cancel|purge|clear|reset|cost|expense|borrow|due|stock|price|rate|bill|receipt|transaction|product|item|image|photo|picture|pic|use|admin|role|promote|demote|confirm|details|barao|bariye|komao|komiye|koro|korun|dao|dam|stok)\b/i;
+
   const needsAction =
-    /\b(add|create|new|update|set|change|edit|adjust|increase|decrease|reduce|restock|delete|remove|void|cancel|purge|clear|reset|cost|expense|borrow|due|stock|price|rate|bill|receipt|transaction|product|item|image|photo|picture|pic|use|admin|role|promote|demote|barao|bariye|komao|komiye|koro|korun|dao|dam|stok)\b/i.test(
-      pLower
-    ) ||
-    (matchesProduct && /[\d\u09E6-\u09EF]/.test(rawPrompt)) ||
+    actionKeywordRegex.test(pLower) ||
+    actionKeywordRegex.test(recentHistoryText.toLowerCase()) ||
+    (matchesProduct && /[\d\u09E6-\u09EF]/.test(combinedActionSearch)) ||
     hasIndicChars;
 
   const needsCatalog =
     needsAction ||
     matchesProduct ||
     /\b(product|products|catalog|inventory|stock|price|cost|item|items|sell|sold|buy|restock|out\s+of|low|recommend|suggest|list|show|many|much|left|available)\b/i.test(
-      pLower
+      combinedLower
     );
   const needsBills =
     needsAction ||
     /\b(bill|bills|order|orders|transaction|transactions|receipt|receipts|history|recent|sale|sales|sold|revenue)\b/i.test(
-      pLower
+      combinedLower
     );
   const needsExpenses =
     needsAction ||
     /\b(expense|expenses|cost|costs|borrow|due|udhar|spend|spent|outlay|profit|margin)\b/i.test(
-      pLower
+      combinedLower
     );
   const needsStaff =
     /\b(staff|admin|admins|user|users|account|accounts|team|member|who|role|directory|employee)\b/i.test(
-      pLower
+      combinedLower
     );
 
   const appVersion = String(ctx.appVersion || "1.4.6").replace(/^v/i, "");
@@ -2691,15 +2703,20 @@ function buildStoreSystemPrompt(ctx = {}, rawPrompt = "") {
   }
 
   const a2uiInstructions = `\nZERO ASSUMPTIONS + AUTONOMOUS INTERACTIVE A2UI CARDS (STRICT 1 CARD MAX, MAX 3 OPTIONS):
-- NEVER ASSUME MISSING DETAILS: When adding a product, NEVER invent or silently default missing selling price, initial stock, or category ("fresh" | "frozen" | "cold drinks"). When restocking, NEVER guess the quantity. When updating price, NEVER guess the new price. When logging an expense, NEVER guess the amount or category. Ask ONE missing detail at a time using an \`\`\`a2ui\`\`\` picker card!
+- NEVER ASSUME MISSING DETAILS: When adding a product, NEVER invent or silently default missing selling price, initial stock, or category ("fresh" | "frozen" | "cold drinks"). When restocking, NEVER guess the quantity. When updating price, NEVER guess the new price. When logging an expense, NEVER guess the amount or category. Ask ONE missing detail at a time — and ALWAYS attach an \`\`\`a2ui\`\`\` picker card to EVERY clarifying question (price, stock, category, expense category, or product choice); NEVER ask a plain-text clarifying question without an \`\`\`a2ui\`\`\` card!
+- MULTI-TURN COMPLETION (CRITICAL): As soon as all required fields for a store action (e.g. product name, selling price, initial stock, and category for ADD_PRODUCT) have been gathered across the conversation turns, you MUST IMMEDIATELY emit the \`\`\`action ... \`\`\` JSON block in that reply so the confirmation card appears! NEVER just chat playfully or claim "added/placed/done" without emitting the \`\`\`action\`\`\` block!
 - Emit ONLY the classic native \`\`\`action ... \`\`\` JSON block when ALL required fields were explicitly provided by the user (or visible in an attached photo/invoice). NEVER emit both \`\`\`action\`\`\` and \`\`\`a2ui\`\`\` in the same reply, and NEVER use square-bracket tags like [ADD_PRODUCT: ...].
 - YOU CAN CODE YOUR OWN INTERACTIVE CARDS FREELY FOR ANY TOPIC: Whenever you ask a clarifying question (missing price, stock, category, ambiguous product, timeframe) OR offer recommendations/choices (e.g. "which product should I add?", "what should I restock?", "which report do you want?"), append ONE sleek \`\`\`a2ui ... \`\`\` JSON card at the very end so the user can tap an option (or type Custom) and press Confirm.
 - For simple factual Q&A or greetings where no choice is needed, reply in plain prose only (NO \`\`\`a2ui\`\`\` block).
 - STRICT DESIGN RULES: Strictly 1 card per reply. MAX 3 options (for numeric or open-ended choices, use 2 smart choices + {"label":"Custom","value":"custom"} as the 3rd option). Keep labels concise; optional short "hint" (2-3 words max) gives helpful context.
-- COMPACT A2UI CARD FORMAT (put ONE valid JSON object inside \`\`\`a2ui ... \`\`\` — the app automatically compiles it to Google A2UI v0.9):
-  {"kicker":"SUGGESTIONS","title":"Pick a product to add","subtitle":"Select one to start adding, or type your own","options":[{"label":"Chicken Momo","value":"Chicken Momo","hint":"High demand"},{"label":"Paneer Roll","value":"Paneer Roll","hint":"Great margin"},{"label":"Custom","value":"custom"}],"customMode":"text","customPlaceholder":"Type a product name...","confirmLabel":"Confirm","sendTemplate":"Add {choice} as a new product"}
-- Set "customMode" to "currency" for prices (shows ₹ prefix), "units" for stock/quantities (shows units suffix), "number" for plain numbers, or "text" for custom names/choices.
-- "sendTemplate" defines the exact natural message sent back to Buzz AI when the user taps Confirm, replacing {choice} with their picked or custom value (e.g. "Add Duck at ₹{choice}", "Add {choice} stock to Paratha", "Put Duck (₹10, stock 10) in {choice} category").
+- PRODUCT CATEGORY RULE: There are ONLY 3 store product categories. Whenever asking for a product category, ALWAYS use these exact 3 fixed options in this EXACT order — Fresh, Frozen, Cold Drinks — and NEVER include a "Custom" option or "customMode":
+  {"kicker":"CATEGORY","title":"Choose category","subtitle":"Which section should this product go in?","options":[{"label":"Fresh","value":"fresh"},{"label":"Frozen","value":"frozen"},{"label":"Cold Drinks","value":"cold drinks"}],"confirmLabel":"Confirm","sendTemplate":"Put <ProductName> in {choice} category"}
+- COMPACT A2UI CARD EXAMPLES (put ONE valid JSON object inside \`\`\`a2ui ... \`\`\` — the app automatically compiles it to Google A2UI v0.9):
+  Price: {"kicker":"PRICE","title":"Choose selling price","subtitle":"What price should <ProductName> be sold at?","options":[{"label":"₹20","value":"20"},{"label":"₹50","value":"50"},{"label":"Custom","value":"custom"}],"customMode":"currency","customPlaceholder":"Enter price in ₹...","confirmLabel":"Confirm","sendTemplate":"Set price of <ProductName> to ₹{choice}"}
+  Stock: {"kicker":"INITIAL STOCK","title":"Choose stock quantity","subtitle":"Starting stock for <ProductName>?","options":[{"label":"+25 units","value":"25"},{"label":"+50 units","value":"50"},{"label":"Custom","value":"custom"}],"customMode":"units","customPlaceholder":"Enter custom quantity...","confirmLabel":"Confirm","sendTemplate":"Set stock of <ProductName> to {choice} units"}
+  Ideas: {"kicker":"SUGGESTIONS","title":"Pick a product to add","subtitle":"Select one to start adding, or type your own","options":[{"label":"Chicken Momo","value":"Chicken Momo","hint":"High demand"},{"label":"Paneer Roll","value":"Paneer Roll","hint":"Great margin"},{"label":"Custom","value":"custom"}],"customMode":"text","customPlaceholder":"Type a product name...","confirmLabel":"Confirm","sendTemplate":"Add {choice} as a new product"}
+- Set "customMode" to "currency" for prices (shows ₹ prefix), "units" for stock/quantities (shows units suffix), "number" for plain numbers, or "text" for custom names/choices (omit "customMode" on fixed-option cards like Product Category).
+- "sendTemplate" defines the exact natural message sent back to Buzz AI when the user taps Confirm, replacing {choice} with their picked or custom value.
 - Never emit A2UI controls for changing user roles or admin permissions.`;
 
   if (needsAction) {
@@ -2906,12 +2923,12 @@ function isTruncatedWorkerReply(rawReply) {
 }
 
 export function buildGeminiChatPayload(prompt, history, storeContext, attachments) {
-  const systemPrompt = buildStoreSystemPrompt(storeContext, prompt);
+  const systemPrompt = buildStoreSystemPrompt(storeContext, prompt, history);
   const contents = [];
   let hasAnyHistoryMedia = false;
 
   if (Array.isArray(history)) {
-    const recentTurns = history.slice(-5);
+    const recentTurns = history.slice(-10);
     let mediaTurnsIncluded = 0;
     for (let i = 0; i < recentTurns.length; i++) {
       const turn = recentTurns[i];
