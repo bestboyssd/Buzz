@@ -31,11 +31,16 @@ import {
 } from "./src/lib/aiActionParser.ts";
 import { isTruncatedOrIncompleteAiReply } from "./src/lib/adminAccountUtils.ts";
 import {
+  buildEdgeAnalyticsPromptBridge,
   computeAdminStoreAnalytics,
   searchStoreHistoryForAdmin,
   type AdminStoreAnalytics,
   type StoreQueryMatches,
 } from "./src/lib/buzzAiStoreIntelligence.ts";
+import {
+  composeSmartA2uiForTurn,
+  repairZeroHistoryAnalyticsReply,
+} from "./src/lib/a2uiSmartComposer.ts";
 import { initializeApp, getApps, getApp } from "firebase/app";
 import {
   getFirestore,
@@ -136,13 +141,13 @@ function formatGeminiServerError(rawErr: unknown): {
 }
 
 const PRIMARY_AI_PROVIDER = process.env.PRIMARY_AI_PROVIDER || "gemini";
-// Primary: Ultra-low-latency Gemini 3.1 Flash Lite (~0.7s response time)
-const PRIMARY_AI_MODEL = process.env.PRIMARY_AI_MODEL || "gemini-3.1-flash-lite";
+// Primary: Ultra-low-latency Gemini 3.5 Flash Lite (~0.7s response time)
+const PRIMARY_AI_MODEL = process.env.PRIMARY_AI_MODEL || "gemini-3.5-flash-lite";
 
 // Backup: High-availability Gemini 4 Hydrogen (~2.0s response time)
 const BACKUP_AI_PROVIDER = process.env.BACKUP_AI_PROVIDER || "gemini";
 const BACKUP_AI_MODEL = process.env.BACKUP_AI_MODEL || "gemini-4-hydrogen";
-const TERTIARY_AI_MODEL = "gemini-3.1-flash-lite";
+const TERTIARY_AI_MODEL = "gemini-3.5-flash-lite";
 
 // Store timezone offset: Asia/Kolkata (+5:30) for SmartRooti
 const STORE_TZ_OFFSET_MINUTES = 330;
@@ -367,12 +372,12 @@ export async function getLiveStoreSnapshot(): Promise<StoreSnapshot> {
   const billsQuery = query(
     collection(db, "bills"),
     orderBy("date", "desc"),
-    limit(400)
+    limit(2000)
   );
   const expensesQuery = query(
     collection(db, "other_costs"),
     orderBy("date", "desc"),
-    limit(200)
+    limit(400)
   );
   const logsQuery = query(
     collection(db, "activity_logs"),
@@ -523,12 +528,32 @@ export async function getLiveStoreSnapshot(): Promise<StoreSnapshot> {
     syncConflicts.push({ id: docSnap.id, ...docSnap.data() });
   });
 
+  // Extract saved product buy prices from settings/product_buy_prices so COGS/profit matches client 100%
+  const savedBuyPrices: Record<string, number> = {};
+  settingsSnap.forEach((docSnap) => {
+    if (docSnap.id === "product_buy_prices") {
+      const items = docSnap.data()?.items;
+      if (items && typeof items === "object") {
+        for (const [k, entry] of Object.entries<any>(items)) {
+          const cp = Number(entry?.costPrice);
+          if (Number.isFinite(cp) && cp > 0) {
+            savedBuyPrices[`id:${k}`] = cp;
+            if (entry?.name) {
+              savedBuyPrices[`name:${String(entry.name).toLowerCase().trim()}`] = cp;
+            }
+          }
+        }
+      }
+    }
+  });
+
   const analytics = computeAdminStoreAnalytics({
     products,
     bills,
     otherCosts: expenses,
     accounts,
     nowMs: timestamp,
+    savedBuyPrices,
   });
 
   return {
@@ -2448,7 +2473,13 @@ STAFF: ${staffSummary || "None"}
 RULES:
 1. Reply directly, warmly, and concisely in the user's language (English, Bengali, or mixed). Use ₹ for currency and Unicode symbols (π, ×, ÷, ≈, √, ²).
 2. NEVER say sales or profit data is ₹0 when FINANCIAL ANALYTICS or 30-DAY DAILY PROFIT & SALES SERIES has non-zero figures (even if Today's sales are ₹0).
-3. For charts, dashboards, or structured breakdowns (like 30-day profit charts, Udhar ledgers, or audit trails), compose an original \`\`\`a2ui\`\`\` v0.9 JSONL UI (Card, Grid, KpiCard, Chart, Table, Alert, Accordion, ProgressBar) using the exact real figures above.
+3. ADAPTIVE A2UI v0.9 POLICY (show A2UI ONLY when genuinely necessary/helpful):
+   - CHARTS & FULL-MONTH ANALYTICS (e.g. 30-day profit chart): ALWAYS emit an \`\`\`a2ui\`\`\` v0.9 JSONL Card with a 2×2 KpiCard Grid + Recharts Chart plotting ALL 30 daily points from 30-DAY DAILY PROFIT & SALES SERIES (never truncate to 3 sample days!) + concise key insights in prose above it.
+   - LOOKUP / DETAIL QUERIES (e.g. "Who made the last udhaar?"): YOU choose autonomously — either reply cleanly in plain text with the person's name and all saved details, OR render a compact \`\`\`a2ui\`\`\` Card with MetricRows displaying every saved field (Customer Name, Phone, Amount, Category, Paid/Total, Date, Items, Note, Recorded By).
+   - SIMPLE Q&A / GREETINGS: Plain text only (NO \`\`\`a2ui\`\`\` block).
+   - A2UI v0.9 JSONL format inside \`\`\`a2ui ... \`\`\`:
+     Line 1: {"version":"v0.9","createSurface":{"surfaceId":"<id>","catalogId":"https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json"}}
+     Line 2: {"version":"v0.9","updateComponents":{"surfaceId":"<id>","components":[{"id":"root","component":"Card",...}, ...]}}
 4. Only recommend products from CATALOG. NEVER claim you updated store data without an \`\`\`action\`\`\` block.`;
   }
 
@@ -2485,7 +2516,7 @@ CATALOG: ${JSON.stringify(productListBrief)}
 RECENT BILLS: ${JSON.stringify(billsBrief)}
 RECENT EXPENSES: ${JSON.stringify(expensesBrief)}
 ACTION RULES:
-1. NEVER emit \`\`\`action\`\`\` if required fields are missing or if user says "ask me details"; ask in plain text first.
+1. INTERACTIVE A2UI DIALOGS WHEN FIELDS ARE MISSING: If the user wants to add/update stock, update a price, add a new product, or log an expense/udhaar WITHOUT providing all required fields (e.g. "I need to add stock"), NEVER emit \`\`\`action\`\`\` and DO NOT make them type everything manually — instead, emit a compact interactive \`\`\`a2ui\`\`\` v0.9 form Card (ChoicePicker of real CATALOG products + TextField for quantity/price/amount + primary Button with action.event.name = "update_stock"|"update_price"|"add_product"|"add_expense" bound via {"path":"/form/..."}). Only ask in plain text if they explicitly say "ask me details".
 2. Product categories for ADD_PRODUCT: ONLY "fresh", "frozen", or "cold drinks".
 3. Permanent Admins MAY promote/demote other users via UPDATE_ROLE (never demote themselves or the primary owner; if user or role is missing, ask or emit a compact A2UI user/role ChoicePicker first).
 4. When all required fields are known, you MUST append at the very end of your reply:
@@ -4173,15 +4204,18 @@ async function callCloudflareEdgeAiChat(
   }
   const timeout = setTimeout(() => controller.abort(), 16000);
   try {
+    const scopedEdgeCtx = buildScopedEdgeStoreContext(snapshot, prompt);
+    const edgeBridge = buildEdgeAnalyticsPromptBridge(prompt, scopedEdgeCtx);
+    const bridgedPrompt = `${String(prompt || "").trim().slice(0, 420)}${edgeBridge}`.slice(0, 1380);
     const res = await fetch(`${CLOUDFLARE_EDGE_AI_URL}/api/gemini/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: controller.signal,
       body: JSON.stringify({
-        prompt,
+        prompt: bridgedPrompt,
         conversationHistory: (conversationHistory || []).slice(-3),
         attachments,
-        storeContext: buildScopedEdgeStoreContext(snapshot, prompt),
+        storeContext: scopedEdgeCtx,
       }),
     });
     if (!res.ok) {
@@ -4233,15 +4267,18 @@ async function streamCloudflareEdgeAiChat(
   }
   const timeout = setTimeout(() => controller.abort(), 18000);
   try {
+    const scopedEdgeCtx = buildScopedEdgeStoreContext(snapshot, prompt);
+    const edgeBridge = buildEdgeAnalyticsPromptBridge(prompt, scopedEdgeCtx);
+    const bridgedPrompt = `${String(prompt || "").trim().slice(0, 420)}${edgeBridge}`.slice(0, 1380);
     const res = await fetch(`${CLOUDFLARE_EDGE_AI_URL}/api/gemini/chat-stream`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: controller.signal,
       body: JSON.stringify({
-        prompt,
+        prompt: bridgedPrompt,
         conversationHistory: (conversationHistory || []).slice(-3),
         attachments,
-        storeContext: buildScopedEdgeStoreContext(snapshot, prompt),
+        storeContext: scopedEdgeCtx,
       }),
     });
     const contentType = res.headers.get("content-type") || "";
@@ -4917,6 +4954,37 @@ app.post("/api/gemini/chat", async (req, res) => {
     const hydrated = hydrateSnapshotFromClientContext(req.body?.storeContext);
     if (hydrated) {
       snapshot = hydrated;
+      const isHydratedAdmin = Boolean(
+        snapshot.accessLevel === "admin" ||
+          snapshot.currentUser?.isAdmin ||
+          snapshot.currentUser?.isSuperAdmin
+      );
+      if (
+        isHydratedAdmin &&
+        db &&
+        (snapshot.products.length === 0 ||
+          !snapshot.analytics ||
+          snapshot.analytics.allTime.totalRecordedBills === 0)
+      ) {
+        try {
+          const liveSnap = await getLiveStoreSnapshot();
+          if (
+            liveSnap.products.length > 0 ||
+            liveSnap.bills.length > 0 ||
+            liveSnap.expenses.length > 0
+          ) {
+            snapshot = {
+              ...snapshot,
+              products: snapshot.products.length > 0 ? snapshot.products : liveSnap.products,
+              bills: liveSnap.bills.length > 0 ? liveSnap.bills : snapshot.bills,
+              recentBills:
+                liveSnap.recentBills.length > 0 ? liveSnap.recentBills : snapshot.recentBills,
+              expenses: liveSnap.expenses.length > 0 ? liveSnap.expenses : snapshot.expenses,
+              analytics: liveSnap.analytics || snapshot.analytics,
+            };
+          }
+        } catch {}
+      }
     } else {
       try {
         snapshot = await getLiveStoreSnapshot();
@@ -4956,6 +5024,30 @@ app.post("/api/gemini/chat", async (req, res) => {
     replyText = extracted.cleanDisplayText;
     actionData = extracted.actionData;
 
+    const isSnapshotAdmin = Boolean(
+      snapshot.accessLevel === "admin" ||
+        snapshot.currentUser?.isAdmin ||
+        snapshot.currentUser?.isSuperAdmin
+    );
+    if (isSnapshotAdmin && !actionData) {
+      replyText = repairZeroHistoryAnalyticsReply(replyText, cleanPrompt, snapshot.analytics);
+    }
+    const smartA2ui = composeSmartA2uiForTurn({
+      prompt: cleanPrompt,
+      replyText,
+      storeContext: snapshot,
+      existingA2ui: parsedA2ui as any,
+      effectiveAction: actionData,
+      isRealAdmin: isSnapshotAdmin,
+      surfaceId: `buzz_srv_${Date.now()}`,
+    });
+    const finalA2ui =
+      smartA2ui && smartA2ui.length > 0
+        ? smartA2ui
+        : parsedA2ui && parsedA2ui.length > 0
+          ? parsedA2ui
+          : [];
+
     const richThought = generateAuthenticOperationalThought(
       cleanPrompt,
       snapshot,
@@ -4966,7 +5058,7 @@ app.post("/api/gemini/chat", async (req, res) => {
     res.json({
       reply: replyText,
       action: actionData,
-      ...(parsedA2ui && parsedA2ui.length > 0 ? { a2uiMessages: parsedA2ui } : {}),
+      ...(finalA2ui.length > 0 ? { a2uiMessages: finalA2ui } : {}),
       thought: richThought,
       modelUsed: activeModel,
     });
@@ -5024,6 +5116,37 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
     const hydrated = hydrateSnapshotFromClientContext(req.body?.storeContext);
     if (hydrated) {
       snapshot = hydrated;
+      const isHydratedAdmin = Boolean(
+        snapshot.accessLevel === "admin" ||
+          snapshot.currentUser?.isAdmin ||
+          snapshot.currentUser?.isSuperAdmin
+      );
+      if (
+        isHydratedAdmin &&
+        db &&
+        (snapshot.products.length === 0 ||
+          !snapshot.analytics ||
+          snapshot.analytics.allTime.totalRecordedBills === 0)
+      ) {
+        try {
+          const liveSnap = await getLiveStoreSnapshot();
+          if (
+            liveSnap.products.length > 0 ||
+            liveSnap.bills.length > 0 ||
+            liveSnap.expenses.length > 0
+          ) {
+            snapshot = {
+              ...snapshot,
+              products: snapshot.products.length > 0 ? snapshot.products : liveSnap.products,
+              bills: liveSnap.bills.length > 0 ? liveSnap.bills : snapshot.bills,
+              recentBills:
+                liveSnap.recentBills.length > 0 ? liveSnap.recentBills : snapshot.recentBills,
+              expenses: liveSnap.expenses.length > 0 ? liveSnap.expenses : snapshot.expenses,
+              analytics: liveSnap.analytics || snapshot.analytics,
+            };
+          }
+        } catch {}
+      }
     } else {
       try {
         snapshot = await getLiveStoreSnapshot();
@@ -5068,7 +5191,7 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
       hasAttachments ? attachments : []
     );
 
-    const allStreamModels = ["gemini-3.1-flash-lite", "gemini-4-hydrogen"].filter(
+    const allStreamModels = [PRIMARY_AI_MODEL, BACKUP_AI_MODEL].filter(
       (m, idx, arr) => Boolean(m) && arr.indexOf(m) === idx
     );
     const activeStreamModels = allStreamModels.filter((m) => !isModelInCooldown(m));
@@ -5264,21 +5387,12 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
     }
 
     const parsedStreamA2ui = extractAndStripAiActions(fullOutput).a2uiMessages;
-    const finalA2uiMessages =
+    const baseStreamA2ui =
       forwardedA2uiMessages.length > 0
         ? forwardedA2uiMessages
         : Array.isArray(parsedStreamA2ui) && parsedStreamA2ui.length > 0
           ? parsedStreamA2ui
           : [];
-
-    if (
-      finalA2uiMessages.length > 0 &&
-      forwardedA2uiMessages.length === 0 &&
-      !clientAborted &&
-      !res.writableEnded
-    ) {
-      res.write(`data: ${JSON.stringify({ a2ui: finalA2uiMessages })}\n\n`);
-    }
 
     const extracted = extractOrInferServerAction(
       fullOutput,
@@ -5286,8 +5400,42 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
       snapshot,
       conversationHistory
     );
-    const cleanDisplayText = extracted.cleanDisplayText;
+    let cleanDisplayText = extracted.cleanDisplayText;
     const actionData = extracted.actionData;
+
+    const isSnapshotAdmin = Boolean(
+      snapshot.accessLevel === "admin" ||
+        snapshot.currentUser?.isAdmin ||
+        snapshot.currentUser?.isSuperAdmin
+    );
+    if (isSnapshotAdmin && !actionData) {
+      cleanDisplayText = repairZeroHistoryAnalyticsReply(
+        cleanDisplayText,
+        cleanPrompt,
+        snapshot.analytics
+      );
+    }
+
+    const smartStreamA2ui = composeSmartA2uiForTurn({
+      prompt: cleanPrompt,
+      replyText: cleanDisplayText,
+      storeContext: snapshot,
+      existingA2ui: baseStreamA2ui as any,
+      effectiveAction: actionData,
+      isRealAdmin: isSnapshotAdmin,
+      surfaceId: `buzz_stream_${Date.now()}`,
+    });
+    const finalA2uiMessages =
+      smartStreamA2ui && smartStreamA2ui.length > 0 ? smartStreamA2ui : baseStreamA2ui;
+
+    if (
+      finalA2uiMessages.length > 0 &&
+      (forwardedA2uiMessages.length === 0 || (smartStreamA2ui && smartStreamA2ui.length > 0)) &&
+      !clientAborted &&
+      !res.writableEnded
+    ) {
+      res.write(`data: ${JSON.stringify({ a2ui: finalA2uiMessages })}\n\n`);
+    }
 
     const richThought = generateAuthenticOperationalThought(
       cleanPrompt,

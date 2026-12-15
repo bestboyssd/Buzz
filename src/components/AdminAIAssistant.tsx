@@ -20,6 +20,10 @@ import {
 import { BuzzA2uiMessageSurface } from "./ai/BuzzA2uiMessageSurface";
 import { buildRoleAwareStoreContext } from "../lib/buzzAiStoreIntelligence";
 import {
+  composeSmartA2uiForTurn,
+  repairZeroHistoryAnalyticsReply,
+} from "../lib/a2uiSmartComposer";
+import {
   Send,
   X,
   Trash2,
@@ -3068,6 +3072,14 @@ export function AdminAIAssistant({
             finalPayload.thought ||
             generateDynamicThought(promptText, effectiveReply, storeContext);
 
+          if (effectiveUserIsAdmin && !effectiveAction) {
+            effectiveReply = repairZeroHistoryAnalyticsReply(
+              effectiveReply,
+              rawPrompt,
+              turnStoreContext.analytics
+            );
+          }
+
           const rawFinalA2ui = interceptedMissing
             ? interceptedMissing.a2uiMessages
             : [
@@ -3076,9 +3088,24 @@ export function AdminAIAssistant({
                   ? parsedFinalBubble.a2uiMessages
                   : []),
               ];
+          const smartAdaptiveA2ui = !interceptedMissing
+            ? composeSmartA2uiForTurn({
+                prompt: rawPrompt,
+                replyText: effectiveReply,
+                storeContext: turnStoreContext,
+                existingA2ui: rawFinalA2ui as any,
+                effectiveAction,
+                isRealAdmin: Boolean(effectiveUserIsAdmin),
+                surfaceId: `buzz_${assistantMsgId}`,
+              })
+            : undefined;
+          const baseOrSmartA2ui =
+            smartAdaptiveA2ui && smartAdaptiveA2ui.length > 0
+              ? smartAdaptiveA2ui
+              : rawFinalA2ui;
           const synthesizedA2ui =
             !effectiveAction &&
-            rawFinalA2ui.length === 0 &&
+            baseOrSmartA2ui.length === 0 &&
             !isAiRefusalReply(effectiveReply)
               ? synthesizeA2uiQuickPickFromReply(
                   effectiveReply,
@@ -3091,7 +3118,7 @@ export function AdminAIAssistant({
           const continuedMissing =
             !isBlockedOrRefused &&
             !effectiveAction &&
-            rawFinalA2ui.length === 0 &&
+            baseOrSmartA2ui.length === 0 &&
             !synthesizedA2ui &&
             !isAiRefusalReply(effectiveReply)
               ? continueIncompleteProductAddFromConversation(
@@ -3107,8 +3134,8 @@ export function AdminAIAssistant({
           }
           const finalA2ui = !effectiveAction
             ? compactA2uiMessagesForPersistence(
-                rawFinalA2ui.length > 0
-                  ? rawFinalA2ui
+                baseOrSmartA2ui.length > 0
+                  ? baseOrSmartA2ui
                   : synthesizedA2ui || continuedMissing?.a2uiMessages
               )
             : undefined;

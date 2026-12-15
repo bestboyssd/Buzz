@@ -159,9 +159,19 @@ export const BuzzChart = createComponentImplementation(ChartApi, ({ props }) => 
   }, [props.series]);
 
   const height =
-    typeof props.height === "number" && props.height >= 136 && props.height <= 200
+    typeof props.height === "number" && props.height >= 136 && props.height <= 220
       ? props.height
-      : 156;
+      : 176;
+  const formatYAxisTick = (val: number | string) => {
+    const num = Number(val);
+    if (!Number.isFinite(num)) return String(val ?? "");
+    const abs = Math.abs(num);
+    const sign = num < 0 ? "-" : "";
+    const prefix = props.valuePrefix || "";
+    if (abs >= 100000) return `${sign}${prefix}${(abs / 100000).toFixed(1)}L`;
+    if (abs >= 1000) return `${sign}${prefix}${(abs / 1000).toFixed(abs % 1000 === 0 ? 0 : 1)}k`;
+    return `${sign}${prefix}${abs}`;
+  };
   const showGrid = props.showGrid !== false;
   const showLegend =
     typeof props.showLegend === "boolean"
@@ -312,15 +322,17 @@ export const BuzzChart = createComponentImplementation(ChartApi, ({ props }) => 
                 ) : null}
                 <XAxis
                   dataKey={xKey}
-                  tick={{ fontSize: 11, fill: "currentColor" }}
+                  tick={{ fontSize: 10.5, fill: "currentColor" }}
                   className="text-slate-500 dark:text-slate-400"
                   axisLine={false}
                   tickLine={false}
-                  minTickGap={22}
+                  interval="preserveStartEnd"
+                  minTickGap={24}
                   padding={{ left: 6, right: 6 }}
                 />
                 <YAxis
-                  tick={{ fontSize: 11, fill: "currentColor" }}
+                  tick={{ fontSize: 10.5, fill: "currentColor" }}
+                  tickFormatter={formatYAxisTick}
                   className="text-slate-500 dark:text-slate-400"
                   axisLine={false}
                   tickLine={false}
@@ -379,15 +391,17 @@ export const BuzzChart = createComponentImplementation(ChartApi, ({ props }) => 
                 ) : null}
                 <XAxis
                   dataKey={xKey}
-                  tick={{ fontSize: 11, fill: "currentColor" }}
+                  tick={{ fontSize: 10.5, fill: "currentColor" }}
                   className="text-slate-500 dark:text-slate-400"
                   axisLine={false}
                   tickLine={false}
-                  minTickGap={22}
+                  interval="preserveStartEnd"
+                  minTickGap={24}
                   padding={{ left: 6, right: 6 }}
                 />
                 <YAxis
-                  tick={{ fontSize: 11, fill: "currentColor" }}
+                  tick={{ fontSize: 10.5, fill: "currentColor" }}
+                  tickFormatter={formatYAxisTick}
                   className="text-slate-500 dark:text-slate-400"
                   axisLine={false}
                   tickLine={false}
@@ -430,14 +444,16 @@ export const BuzzChart = createComponentImplementation(ChartApi, ({ props }) => 
                 ) : null}
                 <XAxis
                   dataKey={xKey}
-                  tick={{ fontSize: 11, fill: "currentColor" }}
+                  tick={{ fontSize: 10.5, fill: "currentColor" }}
                   className="text-slate-500 dark:text-slate-400"
                   axisLine={false}
                   tickLine={false}
-                  minTickGap={22}
+                  interval="preserveStartEnd"
+                  minTickGap={24}
                 />
                 <YAxis
-                  tick={{ fontSize: 11, fill: "currentColor" }}
+                  tick={{ fontSize: 10.5, fill: "currentColor" }}
+                  tickFormatter={formatYAxisTick}
                   className="text-slate-500 dark:text-slate-400"
                   axisLine={false}
                   tickLine={false}

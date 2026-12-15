@@ -31,14 +31,14 @@ Live Worker URL: `https://buzz-ai.dassusuman2009.workers.dev`
      - `"30 3 * * *"` (9:00 AM IST: morning Out-of-Stock / Low-Stock, Missing Buy-Cost, and Per-Batch 6-Day Elapsed / 4-Days-Left Quantity Expiry reminders)
 
 2. Verify what changed in `cloudflare-worker/buzz-ai.mjs` for `v1.4.6`:
-   - **Autonomous Compact A2UI Cards & Zero-Assumption Buzz AI (`v1.4.6`)**:
-     - `buildStoreSystemPrompt()` enforces zero silent assumptions for missing price, initial stock, category, restock qty, or expense details, asking 1 missing field at a time with a sleek 3-option picker card.
-     - Always includes the compact ` ```a2ui ... ``` ` card grammar (`kicker`, `title`, `subtitle`, `options` with optional `hint`, `customMode: "currency"|"units"|"number"|"text"`, `sendTemplate`) so Buzz AI can autonomously author interactive picker cards for ANY topic (e.g., *"which product should I add?"*, restock picks, reports, or missing fields).
+   - **Adaptive A2UI v0.9 Policy & Full-Month (30-Day) Analytics (`v1.4.6`)**:
+     - `buildStoreSystemPrompt()` injects full `FINANCIAL ANALYTICS`, `30-DAY DAILY PROFIT & SALES SERIES`, `HISTORICAL BILL SEARCH MATCHES`, `UDHAR / CREDIT RECORD MATCHES`, and `ACTIVITY & STOCK MODIFICATION AUDIT MATCHES` for verified Admins (strictly stripped for staff).
+     - Enforces the 4-tier Adaptive A2UI policy: interactive action dialogs (`update_stock`, `update_price`, `add_product`, `add_expense`) when mutation fields are missing so admins don't type manually; full 30-day Recharts `Chart` + 2×2 `KpiCard` Grid + `Modal` daily table for monthly profit/sales requests; autonomous AI choice (plain text OR compact `MetricRow` detail Card) for lookup queries like `"Who made the last udhaar?"`; plain text only for simple greetings/Q&A.
      - `isCompactA2uiCardWorker` + `extractA2uiFromTextWorker` cleanly extract both standard A2UI v0.9 JSONL and compact cards into `data: {"a2ui": [...]}` SSE frames and `a2uiMessages` on `{ done: true }` while stripping raw JSON from prose.
      - `buildStoreSystemPrompt(storeContext, prompt)` explicitly includes:
        `App Version: v1.4.6 | Creator & Developer: Susuman Das, email: dassusuman2009@gmail.com`.
      - `/api/health` returns `"version": "1.4.6"`.
-     - `buildGeminiChatPayload` uses `maxOutputTokens: 3072` and `thinkingConfig: { thinkingLevel: "MINIMAL" }` (while strictly keeping `CLOUDFLARE_GEMINI_MODEL = "gemini-3.5-flash-lite"` and `CLOUDFLARE_TTS_MODEL = "gemini-3.8-flash-lite-tts"`).
+     - `buildGeminiChatPayload` uses `maxOutputTokens: 4096` and `thinkingConfig: { thinkingLevel: "MINIMAL" }` (while strictly keeping `CLOUDFLARE_GEMINI_MODEL = "gemini-3.5-flash-lite"` and `CLOUDFLARE_TTS_MODEL = "gemini-3.8-flash-lite-tts"`).
    - **Video Attachment & Media Processing (`v1.4.5`)**:
      - `extractImageInlineParts()` supports video inline parts, chronological keyframe snapshots, poster URL preview recovery, and size guards, while pairing text labels with inline media parts.
    - **Partial Payment & Udhar Split Ledger + Udhar Category Alignment**:

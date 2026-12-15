@@ -20,9 +20,10 @@ import {
   extractPendingProductAddDraft,
   normalizeA2uiEnvelopes,
 } from "./a2uiProtocol";
-import type {
-  AdminStoreAnalytics,
-  StoreQueryMatches,
+import {
+  buildEdgeAnalyticsPromptBridge,
+  type AdminStoreAnalytics,
+  type StoreQueryMatches,
 } from "./buzzAiStoreIntelligence";
 
 export interface BatchProductItem {
@@ -293,6 +294,28 @@ export function getApiBaseUrl(): string {
   return CLOUDFLARE_EDGE_AI_URL;
 }
 
+/**
+ * Primary base URL for Buzz AI chat endpoints (`/api/gemini/chat` & `/api/gemini/chat-stream`).
+ * On Web, routes to the same-origin Express backend (`""`) first so live Firestore hydration
+ * and server-side adaptive A2UI logic run directly; on Native Android APK, routes straight to
+ * the 24/7 Cloudflare Edge AI endpoint.
+ */
+export function getAiChatBaseUrl(): string {
+  const customHost =
+    typeof localStorage !== "undefined" ? localStorage.getItem("buzz_api_server_url") : null;
+  if (
+    customHost &&
+    customHost.startsWith("http") &&
+    (!Capacitor.isNativePlatform() || !isCookieGatedAiStudioUrl(customHost))
+  ) {
+    return customHost.replace(/\/$/, "");
+  }
+  if (!Capacitor.isNativePlatform()) {
+    return "";
+  }
+  return CLOUDFLARE_EDGE_AI_URL;
+}
+
 function getCandidateApiBaseUrls(): string[] {
   const urls: string[] = [];
   const customHost =
@@ -304,10 +327,10 @@ function getCandidateApiBaseUrls(): string[] {
   ) {
     urls.push(customHost.replace(/\/$/, ""));
   }
-  urls.push(CLOUDFLARE_EDGE_AI_URL);
   if (!Capacitor.isNativePlatform()) {
     urls.push("");
   }
+  urls.push(CLOUDFLARE_EDGE_AI_URL);
   if (
     cachedBridgeServerUrl &&
     cachedBridgeServerUrl.startsWith("http") &&
@@ -558,7 +581,13 @@ export function compactStoreContext(ctx: StoreContext): StoreContext {
       ...(b?.dateIso ? { dateIso: String(b.dateIso) } : {}),
       ...(typeof b?.daysAgo === "number" ? { daysAgo: b.daysAgo } : {}),
       status: String(b?.status || "completed"),
-      ...(isAdmin && b?.isUdhar ? { isUdhar: true, udharAmount: Number(b?.udharAmount) || Number(b?.total) || 0 } : {}),
+      ...(isAdmin && b?.isUdhar
+        ? {
+            isUdhar: true,
+            udharAmount: Number(b?.udharAmount) || Number(b?.total) || 0,
+            ...(Number(b?.udharPaidAmount) > 0 ? { udharPaidAmount: Number(b.udharPaidAmount) } : {}),
+          }
+        : {}),
       ...(isAdmin && b?.customerName ? { customerName: String(b.customerName) } : {}),
       ...(isAdmin && b?.customerPhone ? { customerPhone: String(b.customerPhone) } : {}),
       ...(isAdmin && b?.udhaarNote ? { udhaarNote: String(b.udhaarNote) } : {}),
@@ -582,6 +611,7 @@ export function compactStoreContext(ctx: StoreContext): StoreContext {
           ...(c?.dateIso ? { dateIso: String(c.dateIso) } : {}),
           ...(typeof c?.daysAgo === "number" ? { daysAgo: c.daysAgo } : {}),
           ...(c?.customerName ? { customerName: String(c.customerName) } : {}),
+          ...(c?.customerPhone ? { customerPhone: String(c.customerPhone) } : {}),
           ...(c?.udhaarNote ? { udhaarNote: String(c.udhaarNote) } : {}),
           ...(c?.linkedBillId ? { linkedBillId: String(c.linkedBillId) } : {}),
           ...(c?.recordedBy ? { recordedBy: String(c.recordedBy) } : {}),
@@ -2229,7 +2259,13 @@ export async function askGeminiAssistantStream(
   const compactedContext = compactStoreContext(storeContext);
   const scopedContext = scopeStoreContextForPrompt(compactedContext, prompt);
   const compactedHistory = compactConversationHistory(conversationHistory, prompt);
-  const outgoingPrompt = formatOutgoingPromptForFastLiveGemini(prompt).slice(0, 1400);
+  const baseOutgoingPrompt = formatOutgoingPromptForFastLiveGemini(prompt).slice(0, 420);
+  const primaryChatBaseUrl = getAiChatBaseUrl();
+  const edgePromptBridge =
+    primaryChatBaseUrl === CLOUDFLARE_EDGE_AI_URL
+      ? buildEdgeAnalyticsPromptBridge(prompt, scopedContext)
+      : "";
+  const outgoingPrompt = `${baseOutgoingPrompt}${edgePromptBridge}`.slice(0, 1380);
   const localActionCandidate = generateClientStoreResponse(
     prompt,
     compactedContext,
@@ -2385,7 +2421,7 @@ export async function askGeminiAssistantStream(
         reject(new Error("Aborted"));
         return;
       }
-      const primaryBaseUrl = getApiBaseUrl();
+      const primaryBaseUrl = getAiChatBaseUrl();
       (async (): Promise<AssistantResponse> => {
         if (userAborted || completed || externalSignal?.aborted || lastStreamedChunk) {
           throw new Error("Aborted");
@@ -2484,7 +2520,7 @@ export async function askGeminiAssistantStream(
   // Uses CORS-safelisted text/plain;charset=UTF-8 header so the browser sends POST immediately in 0ms without an OPTIONS preflight round-trip,
   // and hedges the initial SSE connection at 1,000ms if Attempt #1 hits a congested Google TPU node.
   const streamPromise = (async (): Promise<AssistantResponse> => {
-    const baseUrl = getApiBaseUrl();
+    const baseUrl = getAiChatBaseUrl();
     if (Capacitor.isNativePlatform() && !baseUrl) {
       throw new Error("No server URL configured on native platform");
     }

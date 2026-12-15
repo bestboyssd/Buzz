@@ -88,7 +88,10 @@ export interface UdharLedgerSummary {
   records: Array<{
     id: string;
     source: "bill" | "other_cost";
+    category?: string;
     dateIso: string;
+    timeStr?: string;
+    timestamp?: number;
     daysAgo: number;
     amount: number;
     billTotal?: number;
@@ -608,14 +611,17 @@ export function computeAdminStoreAnalytics(params: {
       udharRecords.push({
         id: String(bill.id || ""),
         source: "bill",
+        category: String(bill.costCategory || "udhar").trim(),
         dateIso: dayIso,
+        timeStr: formatTimeShort(ts),
+        timestamp: ts,
         daysAgo: computeDaysAgo(ts, todayStartMs),
         amount: round2(breakdown.udharAmount),
         billTotal: round2(breakdown.billTotal),
         paidAmount: round2(breakdown.paidAmount),
         customerName: String(bill.customerName || "Unnamed Customer").trim(),
         ...(bill.customerPhone ? { customerPhone: String(bill.customerPhone).trim() } : {}),
-        ...(bill.udhaarNote ? { note: String(bill.udhaarNote).trim() } : {}),
+        ...(bill.udhaarNote || bill.note ? { note: String(bill.udhaarNote || bill.note).trim() } : {}),
         recordedBy: actor.name,
         ...(actor.email ? { recordedByEmail: actor.email } : {}),
         ...(itemsSummary ? { itemsSummary } : {}),
@@ -757,12 +763,19 @@ export function computeAdminStoreAnalytics(params: {
         udharRecords.push({
           id: String(cost.id || ""),
           source: "other_cost",
+          category: String(cost.category || "borrow").trim(),
           dateIso: dayIso,
+          timeStr: formatTimeShort(ts),
+          timestamp: ts,
           daysAgo: computeDaysAgo(ts, todayStartMs),
           amount: round2(amount),
           customerName: String(cost.customerName || cost.title || "Customer Due").trim(),
           ...(cost.customerPhone ? { customerPhone: String(cost.customerPhone).trim() } : {}),
-          ...(cost.udhaarNote || cost.title ? { note: String(cost.udhaarNote || cost.title).trim() } : {}),
+          ...(cost.udhaarNote || cost.note
+            ? { note: String(cost.udhaarNote || cost.note).trim() }
+            : cost.title && cost.customerName && cost.title !== cost.customerName
+              ? { note: String(cost.title).trim() }
+              : {}),
           recordedBy: actor.name,
           ...(actor.email ? { recordedByEmail: actor.email } : {}),
         });
@@ -798,7 +811,7 @@ export function computeAdminStoreAnalytics(params: {
     mp.netProfit = round2(mp.grossProfit - mp.expenses);
   }
 
-  udharRecords.sort((a, b) => a.daysAgo - b.daysAgo);
+  udharRecords.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0) || a.daysAgo - b.daysAgo);
   const totalOutstandingUdhar = round2(udharRecords.reduce((s, r) => s + r.amount, 0));
 
   const productsWithCostCount = products.filter(
@@ -1172,7 +1185,10 @@ export function searchStoreHistoryForAdmin(params: {
         rec: {
           id: String(b.id || ""),
           source: "bill",
+          category: String(b.costCategory || "udhar").trim(),
           dateIso: formatDateIso(ts),
+          timeStr: formatTimeShort(ts),
+          timestamp: ts,
           daysAgo: computeDaysAgo(ts, todayStartMs),
           amount: round2(breakdown.udharAmount),
           billTotal: round2(breakdown.billTotal),
@@ -1206,12 +1222,15 @@ export function searchStoreHistoryForAdmin(params: {
         rec: {
           id: String(c.id || ""),
           source: "other_cost",
+          category: String(c.category || "borrow").trim(),
           dateIso: formatDateIso(ts),
+          timeStr: formatTimeShort(ts),
+          timestamp: ts,
           daysAgo: computeDaysAgo(ts, todayStartMs),
           amount: round2(amt),
           customerName: String(c.customerName || c.title || "Customer Due").trim(),
           ...(c.customerPhone ? { customerPhone: String(c.customerPhone).trim() } : {}),
-          ...(c.udhaarNote || c.title ? { note: String(c.udhaarNote || c.title).trim() } : {}),
+          ...(c.udhaarNote ? { note: String(c.udhaarNote).trim() } : c.title && c.customerName && c.title !== c.customerName ? { note: String(c.title).trim() } : {}),
           recordedBy: actor.name,
           ...(actor.email ? { recordedByEmail: actor.email } : {}),
         },
@@ -1492,6 +1511,7 @@ export function buildRoleAwareStoreContext(input: RoleAwareContextInput) {
       status: String(b?.status || "completed"),
       isUdhar: breakdown.isUdhar,
       ...(breakdown.isUdhar ? { udharAmount: round2(breakdown.udharAmount) } : {}),
+      ...(breakdown.isPartialUdhar ? { udharPaidAmount: round2(breakdown.paidAmount) } : {}),
       ...(b?.customerName ? { customerName: String(b.customerName).trim() } : {}),
       ...(b?.customerPhone ? { customerPhone: String(b.customerPhone).trim() } : {}),
       ...(b?.udhaarNote ? { udhaarNote: String(b.udhaarNote).trim() } : {}),
@@ -1519,6 +1539,7 @@ export function buildRoleAwareStoreContext(input: RoleAwareContextInput) {
       dateIso: formatDateIso(ts),
       daysAgo: computeDaysAgo(ts, todayStartMs),
       ...(c?.customerName ? { customerName: String(c.customerName).trim() } : {}),
+      ...(c?.customerPhone ? { customerPhone: String(c.customerPhone).trim() } : {}),
       ...(c?.udhaarNote ? { udhaarNote: String(c.udhaarNote).trim() } : {}),
       ...(c?.linkedBillId ? { linkedBillId: String(c.linkedBillId).trim() } : {}),
       recordedBy: actor.name,
@@ -1567,4 +1588,140 @@ export function buildRoleAwareStoreContext(input: RoleAwareContextInput) {
     queryMatches,
     currentUser,
   };
+}
+
+/**
+ * Builds a compact, strictly RBAC-guarded ground-truth store data bridge (~<=900 chars)
+ * for legacy or edge AI endpoints that may not yet read `storeContext.analytics` / `queryMatches`.
+ * Returns "" for non-admin sessions or prompts that don't query analytics/history/udhaar.
+ */
+export function buildEdgeAnalyticsPromptBridge(
+  rawPrompt: string,
+  context?: {
+    accessLevel?: string;
+    analytics?: AdminStoreAnalytics;
+    queryMatches?: StoreQueryMatches;
+    currentUser?: { isAdmin?: boolean; isSuperAdmin?: boolean } | null;
+  }
+): string {
+  const isAdmin = Boolean(
+    context?.currentUser?.isAdmin ||
+      context?.currentUser?.isSuperAdmin ||
+      context?.accessLevel === "admin"
+  );
+  if (!isAdmin) return "";
+
+  const prompt = String(rawPrompt || "").trim();
+  if (!prompt || prompt.includes("[VERIFIED STORE DATA]")) return "";
+
+  const lower = prompt.toLowerCase();
+  const analytics = context?.analytics;
+  const qm = context?.queryMatches;
+
+  const wantsAnalytics =
+    /\b(profit|margin|loss|revenue|sale|sales|chart|graph|trend|analytics|dashboard|report|summary|30\s*days?|last\s+month|this\s+month|month|monthly|week|weekly|insight|insights|performance|overview|earning|earnings|bikri|lav|labh)\b/i.test(
+      lower
+    );
+  const wantsUdhar =
+    /\b(udhar|udhaar|credit|baki|due|dues|borrow|borrowed|debt|owe|owed|outstanding)\b/i.test(
+      lower
+    );
+  const wantsAuditOrBills =
+    /\b(days?\s+ago|yesterday|history|historical|last\s+bill|recent\s+bill|modified|audit|who\s+(?:sold|made|billed|changed|updated|added|restocked|deleted))\b/i.test(
+      lower
+    );
+
+  if (!wantsAnalytics && !wantsUdhar && !wantsAuditOrBills) return "";
+
+  const lines: string[] = [];
+
+  if (wantsAnalytics && analytics) {
+    const series = Array.isArray(analytics.dailySeries30d) ? analytics.dailySeries30d : [];
+    const firstDate = series[0]?.date || "";
+    const lastDate = series[series.length - 1]?.date || analytics.anchorDateIso;
+    const activeDays = series.filter((d) => d.billsCount > 0 || d.revenue > 0);
+    const peakDay = activeDays.reduce<DailyAnalyticsPoint | null>(
+      (best, d) => (!best || d.netProfit > best.netProfit ? d : best),
+      null
+    );
+    const avgDailyProfit =
+      activeDays.length > 0
+        ? round2(analytics.last30Days.netProfit / activeDays.length)
+        : 0;
+    const topProds = (analytics.topProducts30d || [])
+      .slice(0, 4)
+      .map((p) => `${p.name}(rev ₹${p.revenue}, prof ₹${p.profit})`)
+      .join(", ");
+
+    lines.push(
+      `30d Window (${firstDate}..${lastDate}, ${series.length}d full month): Rev ₹${analytics.last30Days.revenue} | COGS ₹${analytics.last30Days.cogs} | GrossProf ₹${analytics.last30Days.grossProfit} | Exp ₹${analytics.last30Days.expenses} | NetProf ₹${analytics.last30Days.netProfit} (${analytics.last30Days.marginPct}% margin, ${analytics.last30Days.billsCount} bills across ${activeDays.length}/30 active days, avg ₹${avgDailyProfit}/active day)`
+    );
+    if (peakDay) {
+      lines.push(
+        `Peak Day: ${peakDay.date} (${peakDay.label}) Rev ₹${peakDay.revenue}, NetProf ₹${peakDay.netProfit} (${peakDay.billsCount} bills)`
+      );
+    }
+    lines.push(
+      `Today: Rev ₹${analytics.today.revenue} (${analytics.today.billsCount} bills) | 7d: Rev ₹${analytics.last7Days.revenue}, NetProf ₹${analytics.last7Days.netProfit} | Udhar: ₹${analytics.udharSummary.totalOutstanding} (${analytics.udharSummary.activeCount} records)`
+    );
+    if (topProds) {
+      lines.push(`Top 30d Items: ${topProds}`);
+    }
+    lines.push(
+      `RULE: Use these exact 30-day figures for insights; NEVER claim history is empty or profit is ₹0 when bills > 0.`
+    );
+  }
+
+  if (wantsUdhar) {
+    const recs =
+      (qm?.matchedUdhar && qm.matchedUdhar.length > 0
+        ? qm.matchedUdhar
+        : analytics?.udharSummary?.records) || [];
+    if (recs.length > 0) {
+      const topRecs = recs.slice(0, 4).map((u, idx) => {
+        const parts = [
+          `#${idx + 1} ${u.customerName}`,
+          `₹${u.amount}`,
+          u.category ? `type:${u.category}` : u.source,
+          `${u.dateIso}${u.timeStr ? ` ${u.timeStr}` : ""} (${u.daysAgo}d ago)`,
+        ];
+        if (u.customerPhone) parts.push(`phone:${u.customerPhone}`);
+        if (u.billTotal) parts.push(`bill:₹${u.billTotal},paid:₹${u.paidAmount || 0}`);
+        if (u.itemsSummary) parts.push(`items:${u.itemsSummary.slice(0, 70)}`);
+        if (u.note) parts.push(`note:${u.note.slice(0, 60)}`);
+        if (u.recordedBy) parts.push(`by:${u.recordedBy}`);
+        return parts.join(" | ");
+      });
+      lines.push(`Latest Udhar Records (newest first):\n${topRecs.join("\n")}`);
+      const isEnglishPrompt = !/[\u0980-\u09FF\u0900-\u097F]/.test(prompt);
+      lines.push(
+        `RULE: ${isEnglishPrompt ? "Reply in English. " : ""}For udhaar lookup, answer cleanly in plain text OR render a compact \`\`\`a2ui\`\`\` detail Card showing the customer's saved fields.`
+      );
+    } else {
+      lines.push(`Udhar Ledger: 0 active udhaar records.`);
+    }
+  }
+
+  if (wantsAuditOrBills && !wantsAnalytics && qm) {
+    if (qm.matchedBills.length > 0) {
+      const topBills = qm.matchedBills
+        .slice(0, 3)
+        .map(
+          (b) =>
+            `${b.dateIso} ${b.timeStr} (${b.daysAgo}d ago) ₹${b.total} prof:₹${b.profit} by:${b.createdBy} (${b.itemsSummary.slice(0, 50)})`
+        )
+        .join("; ");
+      lines.push(`Matched Bills: ${topBills}`);
+    }
+    if (qm.matchedActivityLogs.length > 0) {
+      const topLogs = qm.matchedActivityLogs
+        .slice(0, 3)
+        .map((l) => `${l.dateIso} ${l.eventType} by:${l.userName} ${l.description.slice(0, 60)}`)
+        .join("; ");
+      lines.push(`Audit Logs: ${topLogs}`);
+    }
+  }
+
+  if (lines.length === 0) return "";
+  return `\n\n[VERIFIED STORE DATA]\n${lines.join("\n")}`.slice(0, 960);
 }
