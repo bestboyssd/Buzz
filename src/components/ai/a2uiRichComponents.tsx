@@ -582,7 +582,7 @@ export function createBuzzRichComponents(
           </div>
         ) : null}
 
-        <div className="w-full max-h-[196px] overflow-auto overscroll-contain">
+        <div className="w-full overflow-x-auto">
           <table className="w-full border-collapse text-left text-xs">
             <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-[#111524]">
               <tr className="border-b border-slate-200/80 dark:border-white/[0.08]">

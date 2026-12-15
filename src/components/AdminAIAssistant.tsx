@@ -21,6 +21,8 @@ import { BuzzA2uiMessageSurface } from "./ai/BuzzA2uiMessageSurface";
 import { buildRoleAwareStoreContext } from "../lib/buzzAiStoreIntelligence";
 import {
   composeSmartA2uiForTurn,
+  isSpuriousActionOnReadOnlyPrompt,
+  repairVagueUdharReply,
   repairZeroHistoryAnalyticsReply,
 } from "../lib/a2uiSmartComposer";
 import {
@@ -3013,14 +3015,17 @@ export function AdminAIAssistant({
                 );
           const recoveredByFallback = Boolean(!explicitAction && inferredFallbackAction);
           const rawCandidateAction = explicitAction || inferredFallbackAction;
-          let effectiveAction = isBlockedOrRefused
-            ? null
-            : resolveUploadedImageForAction(
-                rawCandidateAction,
-                attachmentsToSend,
-                newHistory,
-                rawPrompt
-              );
+          let effectiveAction =
+            isBlockedOrRefused ||
+            (rawCandidateAction?.type &&
+              isSpuriousActionOnReadOnlyPrompt(rawCandidateAction.type, rawPrompt))
+              ? null
+              : resolveUploadedImageForAction(
+                  rawCandidateAction,
+                  attachmentsToSend,
+                  newHistory,
+                  rawPrompt
+                );
 
           const recentUserPrompts = newHistory
             .filter((m) => m.role === "user" && Boolean(m.content?.trim()))
@@ -3074,6 +3079,11 @@ export function AdminAIAssistant({
 
           if (effectiveUserIsAdmin && !effectiveAction) {
             effectiveReply = repairZeroHistoryAnalyticsReply(
+              effectiveReply,
+              rawPrompt,
+              turnStoreContext.analytics
+            );
+            effectiveReply = repairVagueUdharReply(
               effectiveReply,
               rawPrompt,
               turnStoreContext.analytics
@@ -4798,6 +4808,21 @@ export function AdminAIAssistant({
 
               const hasA2uiPayload =
                 Array.isArray(msg.a2uiMessages) && msg.a2uiMessages.length > 0;
+              const isLatestMsgForA2ui = messages[messages.length - 1]?.id === msg.id;
+              const a2uiMsgStatus = a2uiStatusByMessage[msg.id] || msg.a2uiStatus || null;
+              const isA2uiAlreadyConfirmed =
+                Boolean(msg.actionApplied) ||
+                a2uiMsgStatus?.tone === "info" ||
+                a2uiMsgStatus?.tone === "success";
+              const keepA2uiVisibleInHistory = hasA2uiPayload
+                ? isAnalyticalOrInformationalA2ui(msg.a2uiMessages)
+                : false;
+              const hasVisibleA2uiSurface =
+                hasA2uiPayload &&
+                !msg.action &&
+                !isAiRefusalReply(msg.content) &&
+                (keepA2uiVisibleInHistory ||
+                  (isLatestMsgForA2ui && !isA2uiAlreadyConfirmed));
               const trimmedMsgContent = (msg.content || "").trim();
               const displayMsgContent =
                 trimmedMsgContent ||
@@ -4847,7 +4872,7 @@ export function AdminAIAssistant({
                     </span>
                   </div>
 
-                  <div className={`${msg.action ? "w-full sm:max-w-[430px]" : "w-fit max-w-[96%] sm:max-w-[88%]"} rounded-2xl rounded-tl-xs p-3.5 sm:p-4 bg-white dark:bg-[#0f172a] dark:bg-gradient-to-b dark:from-slate-900 dark:via-slate-900 dark:to-slate-950 border border-slate-200/90 dark:border-slate-700/70 text-slate-800 dark:text-slate-100 shadow-lg shadow-slate-900/[0.04] dark:shadow-xl dark:shadow-black/40 relative overflow-hidden break-words [overflow-wrap:anywhere] [word-break:break-word] min-w-0 [backface-visibility:hidden]`}>
+                  <div className={`${msg.action || hasVisibleA2uiSurface ? "w-full sm:max-w-[460px]" : "w-fit max-w-[96%] sm:max-w-[88%]"} rounded-2xl rounded-tl-xs p-3.5 sm:p-4 bg-white dark:bg-[#0f172a] dark:bg-gradient-to-b dark:from-slate-900 dark:via-slate-900 dark:to-slate-950 border border-slate-200/90 dark:border-slate-700/70 text-slate-800 dark:text-slate-100 shadow-lg shadow-slate-900/[0.04] dark:shadow-xl dark:shadow-black/40 relative overflow-hidden break-words [overflow-wrap:anywhere] [word-break:break-word] min-w-0 [backface-visibility:hidden]`}>
                     {/* While Streaming: Compact Thinking Indicator with Live Stopwatch */}
                     {msg.isStreaming && !trimmedMsgContent && !hasA2uiPayload && (
                       <div

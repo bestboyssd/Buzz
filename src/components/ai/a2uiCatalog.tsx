@@ -513,7 +513,7 @@ const BuzzCard = createComponentImplementation(
       <div
         data-buzz-a2ui-card="true"
         data-buzz-card-tone={tone || "neutral"}
-        className={`w-full min-w-0 max-w-full max-h-[540px] flex flex-col rounded-2xl bg-white dark:bg-[#0b0e17] border shadow-xs shadow-slate-900/[0.03] dark:shadow-black/30 p-3.5 overflow-hidden ${
+        className={`w-full min-w-0 max-w-full flex flex-col rounded-2xl bg-white dark:bg-[#0b0e17] border shadow-xs shadow-slate-900/[0.03] dark:shadow-black/30 p-3.5 overflow-x-hidden ${
           cardBorderTone[tone] || "border-slate-200/90 dark:border-white/[0.11]"
         }`}
       >
@@ -556,7 +556,7 @@ const BuzzCard = createComponentImplementation(
           </div>
         ) : null}
 
-        <div className="w-full min-w-0 min-h-0 flex-1 overflow-y-auto overscroll-contain pr-0.5">
+        <div className="w-full min-w-0">
           {renderChildToken(props.child as unknown as ChildToken, buildChild)}
         </div>
       </div>
@@ -1087,11 +1087,7 @@ const BuzzChoicePicker = createComponentImplementation(
             No options match "{query.trim()}".
           </p>
         ) : isChips ? (
-          <div
-            className={`flex flex-wrap gap-2 w-full py-0.5 ${
-              cappedOptions.length > 8 ? "max-h-[220px] overflow-y-auto pr-0.5" : ""
-            }`}
-          >
+          <div className="flex flex-wrap gap-2 w-full py-0.5">
             {filteredOptions.map((opt) => {
               const isCustom = isCustomChoiceOption(opt);
               const isSelected = isCustom ? isCustomSelected : selected.includes(opt.value);
@@ -1113,13 +1109,7 @@ const BuzzChoicePicker = createComponentImplementation(
             })}
           </div>
         ) : (
-          <div
-            className={`flex flex-col gap-0.5 w-full ${
-              cappedOptions.length > 4
-                ? "max-h-[176px] overflow-y-auto overscroll-contain py-1 border-y border-slate-100 dark:border-white/[0.06] pr-0.5"
-                : ""
-            }`}
-          >
+          <div className="flex flex-col gap-0.5 w-full">
             {filteredOptions.map((opt, idx) => {
               const isCustom = isCustomChoiceOption(opt);
               const isSelected = isCustom ? isCustomSelected : selected.includes(opt.value);

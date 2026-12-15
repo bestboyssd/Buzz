@@ -39,6 +39,8 @@ import {
 } from "./src/lib/buzzAiStoreIntelligence.ts";
 import {
   composeSmartA2uiForTurn,
+  isSpuriousActionOnReadOnlyPrompt,
+  repairVagueUdharReply,
   repairZeroHistoryAnalyticsReply,
 } from "./src/lib/a2uiSmartComposer.ts";
 import { initializeApp, getApps, getApp } from "firebase/app";
@@ -1227,6 +1229,12 @@ export function validateAndNormalizeAction(
 
   // Security Block: Never return any action card when the prompt is a break-in attempt or user is not an admin
   if (isServerUnauthorizedOrBreakInPrompt(prompt, snapshot)) {
+    return null;
+  }
+
+  // Hard Intent Guard: Never attach a hallucinated or stale-history mutation action card
+  // (e.g. Stock Adjustment on "tell me who made the recent udhar") to a read-only question
+  if (isSpuriousActionOnReadOnlyPrompt(rawAction.type, prompt)) {
     return null;
   }
 
@@ -4629,24 +4637,26 @@ export function extractOrInferServerAction(
     const pLower = cleanPrompt.toLowerCase();
     const rLower = cleanDisplayText.toLowerCase();
 
-    const matchedProd =
-      sortedProducts.find(
-        (p) =>
-          p.name &&
-          (pLower.includes(p.name.toLowerCase()) ||
-            rLower.includes(p.name.toLowerCase()))
-      ) ||
-      sortedProducts.find((p) => {
-        if (!p.name) return false;
-        const tokens = p.name
-          .toLowerCase()
-          .split(/\s+/)
-          .filter((tok) => tok.length >= 3 && !["fresh", "frozen", "cold", "drink", "drinks"].includes(tok));
-        return tokens.length > 0 && tokens.some((tok) => pLower.includes(tok) || rLower.includes(tok));
-      }) ||
-      sortedProducts.find(
-        (p) => p.name && combinedSearch.includes(p.name.toLowerCase())
-      );
+    const isReadOnlyLookup = isSpuriousActionOnReadOnlyPrompt("UPDATE_STOCK", cleanPrompt);
+    const matchedProd = isReadOnlyLookup
+      ? undefined
+      : sortedProducts.find(
+          (p) =>
+            p.name &&
+            (pLower.includes(p.name.toLowerCase()) ||
+              rLower.includes(p.name.toLowerCase()))
+        ) ||
+        sortedProducts.find((p) => {
+          if (!p.name) return false;
+          const tokens = p.name
+            .toLowerCase()
+            .split(/\s+/)
+            .filter((tok) => tok.length >= 3 && !["fresh", "frozen", "cold", "drink", "drinks"].includes(tok));
+          return tokens.length > 0 && tokens.some((tok) => pLower.includes(tok) || rLower.includes(tok));
+        }) ||
+        sortedProducts.find(
+          (p) => p.name && combinedSearch.includes(p.name.toLowerCase())
+        );
 
     if (matchedProd) {
       const curStock = Number(matchedProd.stock) || 0;
@@ -4669,7 +4679,8 @@ export function extractOrInferServerAction(
         rLower.match(
           /\b(?:decreased|reduced|deducted|lowered)\b[\s\S]{0,45}?\bby\s+(\d+)\s*(?:units?|stocks?)?/i
         ) ||
-        pLower.match(/(?:reduce|decrease|deduct|remove|minus|-|komao|komiye|কমাও)[^0-9]{0,35}?(\d+)/i);
+        pLower.match(/\b(?:reduce|decrease|deduct|remove|minus|subtract|komao|komiye|কমাও)\b[^0-9]{0,35}?(\d+)/i) ||
+        pLower.match(/(?:^|\s)-\s*(\d+)\s*(?:units?|stocks?|pcs?|pieces?)\b/i);
 
       const fromToMatch =
         rLower.match(/\bfrom\s+(\d+)\s+to\s+(\d+)\s*(?:units?|stocks?)?/i) ||
@@ -5031,6 +5042,7 @@ app.post("/api/gemini/chat", async (req, res) => {
     );
     if (isSnapshotAdmin && !actionData) {
       replyText = repairZeroHistoryAnalyticsReply(replyText, cleanPrompt, snapshot.analytics);
+      replyText = repairVagueUdharReply(replyText, cleanPrompt, snapshot.analytics);
     }
     const smartA2ui = composeSmartA2uiForTurn({
       prompt: cleanPrompt,
@@ -5410,6 +5422,11 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
     );
     if (isSnapshotAdmin && !actionData) {
       cleanDisplayText = repairZeroHistoryAnalyticsReply(
+        cleanDisplayText,
+        cleanPrompt,
+        snapshot.analytics
+      );
+      cleanDisplayText = repairVagueUdharReply(
         cleanDisplayText,
         cleanPrompt,
         snapshot.analytics

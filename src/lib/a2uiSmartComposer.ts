@@ -85,11 +85,62 @@ export function is30DayOrMonthlyChartPrompt(prompt: string): boolean {
 export function isUdharLookupPrompt(prompt: string): boolean {
   const lower = String(prompt || "").toLowerCase();
   if (!lower) return false;
-  const mentionsUdhar = /\b(udhar|udhaar|baki|credit|due|borrow)\b/i.test(lower);
+  const mentionsUdhar = /\b(udhar|udhaar|baki|baaki|credit|due|dues|borrow|borrowed)\b/i.test(lower);
   const isMutation =
-    /\b(add|record|log|create|set|put|make|delete|remove|clear|mark\s+paid)\b/i.test(lower) &&
-    !/\b(who|last|latest|recent|show|check|tell|details|made)\b/i.test(lower);
+    /\b(add|record|log|create|set|put|delete|remove|clear|mark\s+paid)\b/i.test(lower) &&
+    !/\b(who|last|lastly|latest|recent|recently|show|check|tell|details|made)\b/i.test(lower);
   return mentionsUdhar && !isMutation;
+}
+
+/**
+ * Fail-closed guard preventing hallucinated or stale-history POS mutation action cards
+ * (like a phantom "Stock Adjustment: Matarsuti Kachori -2") from ever attaching to
+ * read-only lookup / analytics / udhaar questions.
+ */
+export function isSpuriousActionOnReadOnlyPrompt(
+  actionType: string | undefined | null,
+  prompt: string
+): boolean {
+  const type = String(actionType || "").trim().toUpperCase();
+  const clean = String(prompt || "").trim();
+  if (!type || !clean) return false;
+  const lower = clean.toLowerCase();
+
+  // Strip read-only "who added / who updated / who deleted / who made" audit phrasings before testing for imperative verbs
+  const withoutWhoAudit = lower.replace(
+    /\bwho\s+(?:has\s+|had\s+)?(?:made|added|updated|modified|changed|edited|deleted|removed|restocked|created|logged|recorded|billed|sold)\b/gi,
+    "who_audit"
+  );
+
+  const hasExplicitImperativeVerb =
+    /\b(?:add|create|insert|update|set|change|edit|adjust|increase|decrease|reduce|deduct|remove|delete|void|cancel|purge|wipe|clear|refill|restock|record|log|promote|demote|barao|komao)\b/i.test(
+      withoutWhoAudit
+    ) || /(?:যোগ|বাড়া|বাড়া|কমা|ডিলিট|মুছ|আপডেট|जोड़|बढ़ा|घटा|हटा|डिलीट|अपडेट)/i.test(clean);
+
+  const isReadOnlyQuestion =
+    /\b(?:who_audit|who\s+(?:is|was|did|has|took|borrowed|owes)|tell\s+me\s+who|show\s+me|what\s+(?:is|was|are|were)|how\s+(?:much|many)|recent\s+udhar|last\s+udhar|lastly|latest\s+udhar|profit\s+chart|sales\s+chart|revenue\s+chart)\b/i.test(
+      withoutWhoAudit
+    ) || isUdharLookupPrompt(clean) || is30DayOrMonthlyChartPrompt(clean);
+
+  if (isReadOnlyQuestion && !hasExplicitImperativeVerb) {
+    return true;
+  }
+
+  // Extra hard guard for UPDATE_STOCK: never allow a stock adjustment card unless the prompt
+  // actually mentions stock/inventory/restock/quantity/digits or an explicit stock-mutation verb.
+  if (type === "UPDATE_STOCK") {
+    const hasStockOrQtyCue =
+      /\d/.test(clean) ||
+      /\b(?:stock|stocks|inventory|unit|units|qty|quantity|restock|refill|sold\s*out|out\s+of\s+stock|add|increase|reduce|decrease|deduct|remove|set|update|change|adjust|barao|komao)\b/i.test(
+        withoutWhoAudit
+      ) ||
+      /(?:স্টক|যোগ|বাড়া|বাড়া|কমা|स्टॉक|जोड़|घटा)/i.test(clean);
+    if (!hasStockOrQtyCue) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 function findMentionedProduct(
@@ -895,6 +946,265 @@ export function repairZeroHistoryAnalyticsReply(
   return `Here is your full 30-day profit & revenue chart for **SmartRooti** with key insights:\n\n${insightBullets.join("\n")}`;
 }
 
+function formatReadableDateFromIso(dateIso: string): string {
+  if (!dateIso || !/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) return dateIso || "Recent";
+  const [y, m, d] = dateIso.split("-").map(Number);
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return `${months[(m || 1) - 1] || "Jan"} ${d}, ${y}`;
+}
+
+function formatUdharCategoryLabel(category?: string, source?: string): string {
+  const c = String(category || "").trim().toLowerCase();
+  if (c === "borrow" || c === "udhar" || c === "udhaar") return "Borrow (Udhar)";
+  if (c === "due") return "Due";
+  if (source === "bill") return "Udhar Bill";
+  return c ? c.charAt(0).toUpperCase() + c.slice(1) : "Udhar";
+}
+
+function isHumanActorLabel(name?: string): boolean {
+  const n = String(name || "").trim();
+  if (!n) return false;
+  return !/^user\s*\([a-z0-9_-]+\)$/i.test(n) && n.toLowerCase() !== "staff";
+}
+
+/**
+ * Builds a sleek, compact A2UI v0.9 detail Card for the MOST RECENT Udhar record,
+ * displaying every saved field entered when that udhar was created, plus a Modal Table
+ * to inspect earlier recent udhar entries without overflowing one phone screen.
+ */
+export function buildLatestUdharDetailCardA2ui(
+  analytics: AdminStoreAnalytics,
+  options: { surfaceId?: string } = {}
+): A2uiEnvelope[] {
+  const records = Array.isArray(analytics?.udharSummary?.records)
+    ? analytics.udharSummary.records
+    : [];
+  if (records.length === 0) return [];
+
+  const surfaceId = options.surfaceId || "buzz_latest_udhar_card";
+  const latest = records[0];
+  const dateLabel = formatReadableDateFromIso(latest.dateIso);
+  const daysAgoLabel =
+    latest.daysAgo === 0 ? "Today" : latest.daysAgo === 1 ? "Yesterday" : `${latest.daysAgo} days ago`;
+  const categoryLabel = formatUdharCategoryLabel(latest.category, latest.source);
+
+  const metricRows: Array<Record<string, unknown>> = [
+    {
+      id: "m_amount",
+      component: "MetricRow",
+      label: "Udhar Amount",
+      value: formatInr(latest.amount),
+      tone: "amber",
+    },
+    {
+      id: "m_category",
+      component: "MetricRow",
+      label: "Type",
+      value: categoryLabel,
+      tone: "neutral",
+    },
+    {
+      id: "m_date",
+      component: "MetricRow",
+      label: "Date",
+      value: latest.timeStr ? `${dateLabel} · ${latest.timeStr}` : dateLabel,
+      tone: "neutral",
+    },
+  ];
+
+  if (latest.customerPhone) {
+    metricRows.push({
+      id: "m_phone",
+      component: "MetricRow",
+      label: "Phone",
+      value: latest.customerPhone,
+      tone: "blue",
+    });
+  }
+  if (latest.billTotal && latest.billTotal > 0) {
+    metricRows.push({
+      id: "m_bill",
+      component: "MetricRow",
+      label: "Bill Total / Paid",
+      value: `${formatInr(latest.billTotal)} · Paid ${formatInr(latest.paidAmount || 0)}`,
+      tone: "indigo",
+    });
+  }
+  if (latest.itemsSummary) {
+    metricRows.push({
+      id: "m_items",
+      component: "MetricRow",
+      label: "Items",
+      value: latest.itemsSummary,
+      tone: "neutral",
+    });
+  }
+  if (latest.note) {
+    metricRows.push({
+      id: "m_note",
+      component: "MetricRow",
+      label: "Note",
+      value: latest.note,
+      tone: "neutral",
+    });
+  }
+  if (isHumanActorLabel(latest.recordedBy)) {
+    metricRows.push({
+      id: "m_by",
+      component: "MetricRow",
+      label: "Recorded By",
+      value: latest.recordedBy,
+      tone: "neutral",
+    });
+  }
+
+  const colChildren: string[] = metricRows.map((m) => String(m.id));
+  const components: Array<Record<string, unknown>> = [
+    {
+      id: "root",
+      component: "Card",
+      kicker: "MOST RECENT UDHAR",
+      title: latest.customerName,
+      subtitle: `${dateLabel} · ${daysAgoLabel}`,
+      icon: "receipt",
+      tone: "amber",
+      child: "col",
+    },
+    {
+      id: "col",
+      component: "Column",
+      children: colChildren,
+    },
+    ...metricRows,
+  ];
+
+  if (records.length > 1) {
+    colChildren.push("all_udhar_modal");
+    const tableRows = records.slice(0, 20).map((r) => ({
+      customer: r.customerName,
+      type: formatUdharCategoryLabel(r.category, r.source),
+      date: formatReadableDateFromIso(r.dateIso),
+      amount: Math.round(r.amount * 100) / 100,
+    }));
+    components.push(
+      {
+        id: "all_udhar_btn_txt",
+        component: "Text",
+        text: `View All Recent Udhar (${records.length} · ${formatInr(analytics.udharSummary.totalOutstanding)})`,
+      },
+      {
+        id: "all_udhar_btn",
+        component: "Button",
+        child: "all_udhar_btn_txt",
+        variant: "default",
+        fullWidth: true,
+      },
+      {
+        id: "all_udhar_tbl",
+        component: "Table",
+        columns: [
+          { key: "customer", label: "Customer", align: "left", format: "text" },
+          { key: "type", label: "Type", align: "left", format: "badge" },
+          { key: "date", label: "Date", align: "left", format: "text" },
+          { key: "amount", label: "Amount", align: "right", format: "currency" },
+        ],
+        rows: tableRows,
+        sortable: true,
+        searchable: tableRows.length > 6,
+      },
+      {
+        id: "all_udhar_modal",
+        component: "Modal",
+        title: `Recent Udhar Ledger (${records.length} records)`,
+        size: "md",
+        trigger: "all_udhar_btn",
+        content: "all_udhar_tbl",
+      }
+    );
+  }
+
+  const raw: A2uiEnvelope[] = [
+    {
+      version: BUZZ_A2UI_PROTOCOL_VERSION,
+      createSurface: {
+        surfaceId,
+        catalogId: BUZZ_A2UI_CATALOG_ID,
+      },
+    },
+    {
+      version: BUZZ_A2UI_PROTOCOL_VERSION,
+      updateComponents: {
+        surfaceId,
+        components,
+      },
+    },
+  ];
+
+  return normalizeA2uiEnvelopes(raw, surfaceId);
+}
+
+/**
+ * Guards against vague or chatty Udhar lookup replies (e.g. "Madhu Kaka and Pradip Da have been
+ * keeping a little running tab!") that fail to identify WHO made the MOST RECENT udhar along with
+ * their exact saved amount & date.
+ */
+export function repairVagueUdharReply(
+  replyText: string,
+  prompt: string,
+  analytics?: AdminStoreAnalytics
+): string {
+  const reply = String(replyText || "").trim();
+  if (!analytics || !isUdharLookupPrompt(prompt)) return reply;
+  const records = Array.isArray(analytics.udharSummary?.records)
+    ? analytics.udharSummary.records
+    : [];
+  if (records.length === 0) return reply;
+
+  const latest = records[0];
+  const lowerReply = reply.toLowerCase();
+  const hasLatestName =
+    latest.customerName.length > 0 && lowerReply.includes(latest.customerName.toLowerCase());
+  const amtInt = String(Math.round(latest.amount));
+  const hasLatestAmount =
+    new RegExp(`(?:₹|rs\\.?|inr|\\s|^)${amtInt}(?:\\.\\d+)?\\b`, "i").test(reply);
+  const looksFluffy = /\b(running\s+tab|keeping\s+a\s+(?:little\s+)?tab|how\s+can\s+i\s+help\s+you\s+manage)\b/i.test(
+    reply
+  );
+
+  // If the AI already clearly stated the most recent customer + amount without fluff, keep its prose!
+  if (hasLatestName && hasLatestAmount && !looksFluffy) {
+    return reply;
+  }
+
+  const dateLabel = formatReadableDateFromIso(latest.dateIso);
+  const daysAgoLabel =
+    latest.daysAgo === 0 ? "today" : latest.daysAgo === 1 ? "yesterday" : `${latest.daysAgo} days ago`;
+  const catLabel = formatUdharCategoryLabel(latest.category, latest.source);
+
+  const extraBits: string[] = [];
+  if (latest.customerPhone) extraBits.push(`Phone: ${latest.customerPhone}`);
+  if (latest.billTotal && latest.billTotal > 0) {
+    extraBits.push(`Bill: ${formatInr(latest.billTotal)} (Paid: ${formatInr(latest.paidAmount || 0)})`);
+  }
+  if (latest.itemsSummary) extraBits.push(`Items: ${latest.itemsSummary}`);
+  if (latest.note) extraBits.push(`Note: ${latest.note}`);
+  if (isHumanActorLabel(latest.recordedBy)) extraBits.push(`Recorded by: ${latest.recordedBy}`);
+
+  const detailSuffix = extraBits.length > 0 ? ` (${extraBits.join(" · ")})` : "";
+  const lines: string[] = [
+    `The most recent udhar was made by **${latest.customerName}** for **${formatInr(latest.amount)}** (**${catLabel}**) on **${dateLabel}** (${daysAgoLabel})${detailSuffix}.`,
+  ];
+
+  if (records.length > 1) {
+    const prev = records[1];
+    lines.push(
+      `Before that, **${prev.customerName}** had **${formatInr(prev.amount)}** (${formatUdharCategoryLabel(prev.category, prev.source)}) on **${formatReadableDateFromIso(prev.dateIso)}** (${records.length} total active records · ${formatInr(analytics.udharSummary.totalOutstanding)} outstanding).`
+    );
+  }
+
+  return lines.join("\n\n");
+}
+
 function hasInteractiveMutationForm(
   envelopes: readonly A2uiEnvelope[] | undefined,
   actionNames: readonly string[]
@@ -974,8 +1284,20 @@ export function composeSmartA2uiForTurn(
     });
   }
 
-  // 2. Lookup queries like "Who made the last udhaar?" -> let AI decide autonomously!
+  // 2. Lookup queries like "Who made the last udhaar?" / "tell me who made the recent udhar"
+  //    - If the AI already designed its own custom Udhaar A2UI Card -> preserve it untouched.
+  //    - If user explicitly requested plain text only -> return undefined.
+  //    - Otherwise -> emit a sleek compact Most Recent Udhar detail Card showing all saved fields!
   if (isUdharLookupPrompt(cleanPrompt)) {
+    if (hasExisting) return undefined;
+    if (/\b(plain\s+text|no\s+card|text\s+only|without\s+card)\b/i.test(pLower)) {
+      return undefined;
+    }
+    if (analytics && analytics.udharSummary.records.length > 0) {
+      return buildLatestUdharDetailCardA2ui(analytics, {
+        surfaceId: `${surfaceId}_latest_udhar`,
+      });
+    }
     return undefined;
   }
 

@@ -1678,24 +1678,31 @@ export function buildEdgeAnalyticsPromptBridge(
         ? qm.matchedUdhar
         : analytics?.udharSummary?.records) || [];
     if (recs.length > 0) {
-      const topRecs = recs.slice(0, 4).map((u, idx) => {
+      const fmtDate = (iso: string) => {
+        if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso || "";
+        const [y, m, d] = iso.split("-").map(Number);
+        const mos = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        return `${mos[(m || 1) - 1]} ${d}, ${y}`;
+      };
+      const formatRec = (u: (typeof recs)[number], idx: number) => {
         const parts = [
-          `#${idx + 1} ${u.customerName}`,
+          idx === 0 ? `MOST RECENT (#1): ${u.customerName}` : `#${idx + 1} ${u.customerName}`,
           `₹${u.amount}`,
           u.category ? `type:${u.category}` : u.source,
-          `${u.dateIso}${u.timeStr ? ` ${u.timeStr}` : ""} (${u.daysAgo}d ago)`,
+          `${fmtDate(u.dateIso)} (${u.daysAgo}d ago)`,
         ];
         if (u.customerPhone) parts.push(`phone:${u.customerPhone}`);
         if (u.billTotal) parts.push(`bill:₹${u.billTotal},paid:₹${u.paidAmount || 0}`);
         if (u.itemsSummary) parts.push(`items:${u.itemsSummary.slice(0, 70)}`);
         if (u.note) parts.push(`note:${u.note.slice(0, 60)}`);
-        if (u.recordedBy) parts.push(`by:${u.recordedBy}`);
+        if (u.recordedBy && !/^user\s*\(/i.test(u.recordedBy)) parts.push(`by:${u.recordedBy}`);
         return parts.join(" | ");
-      });
-      lines.push(`Latest Udhar Records (newest first):\n${topRecs.join("\n")}`);
+      };
+      const topRecs = recs.slice(0, 4).map(formatRec);
+      lines.push(`Udhar Records (strictly newest first):\n${topRecs.join("\n")}`);
       const isEnglishPrompt = !/[\u0980-\u09FF\u0900-\u097F]/.test(prompt);
       lines.push(
-        `RULE: ${isEnglishPrompt ? "Reply in English. " : ""}For udhaar lookup, answer cleanly in plain text OR render a compact \`\`\`a2ui\`\`\` detail Card showing the customer's saved fields.`
+        `RULE: ${isEnglishPrompt ? "Reply in English. " : ""}ALWAYS answer MOST RECENT (#1) FIRST with exact customer name, ₹amount, type, date, and all saved details. NEVER emit any \`\`\`action\`\`\` block for read-only lookups.`
       );
     } else {
       lines.push(`Udhar Ledger: 0 active udhaar records.`);

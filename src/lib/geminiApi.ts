@@ -25,6 +25,7 @@ import {
   type AdminStoreAnalytics,
   type StoreQueryMatches,
 } from "./buzzAiStoreIntelligence";
+import { isSpuriousActionOnReadOnlyPrompt } from "./a2uiSmartComposer";
 
 export interface BatchProductItem {
   name: string;
@@ -931,6 +932,11 @@ export function validateClientAction(
     return null;
   }
 
+  // Hard Intent Guard: Block hallucinated/stale mutation action cards on read-only queries
+  if (rawAction?.type && isSpuriousActionOnReadOnlyPrompt(rawAction.type, prompt)) {
+    return null;
+  }
+
   const isAuthorizedMultiDeleteFalseRefusal =
     rawAction?.type === "DELETE_PRODUCT" &&
     (!storeContext?.currentUser || storeContext.currentUser.isAdmin === true) &&
@@ -1009,7 +1015,8 @@ export function validateClientAction(
         rLower.match(
           /\b(?:decreased|reduced|deducted|lowered)\b[\s\S]{0,45}?\bby\s+(\d+)\s*(?:units?|stocks?)?/i
         ) ||
-        pLower.match(/(?:reduce|decrease|deduct|remove|minus|-|komao|komiye|কমাও)[^0-9]{0,35}?(\d+)/i);
+        pLower.match(/\b(?:reduce|decrease|deduct|remove|minus|subtract|komao|komiye|কমাও)\b[^0-9]{0,35}?(\d+)/i) ||
+        pLower.match(/(?:^|\s)-\s*(\d+)\s*(?:units?|stocks?|pcs?|pieces?)\b/i);
 
       const fromToMatch =
         rLower.match(/\bfrom\s+(\d+)\s+to\s+(\d+)\s*(?:units?|stocks?)?/i) ||
@@ -1051,6 +1058,9 @@ export function validateClientAction(
   }
 
   if (!candidateAction || typeof candidateAction !== "object" || !candidateAction.type) {
+    return null;
+  }
+  if (isSpuriousActionOnReadOnlyPrompt(candidateAction.type, prompt)) {
     return null;
   }
 
@@ -2262,7 +2272,7 @@ export async function askGeminiAssistantStream(
   const baseOutgoingPrompt = formatOutgoingPromptForFastLiveGemini(prompt).slice(0, 420);
   const primaryChatBaseUrl = getAiChatBaseUrl();
   const edgePromptBridge =
-    primaryChatBaseUrl === CLOUDFLARE_EDGE_AI_URL
+    primaryChatBaseUrl.includes("workers.dev")
       ? buildEdgeAnalyticsPromptBridge(prompt, scopedContext)
       : "";
   const outgoingPrompt = `${baseOutgoingPrompt}${edgePromptBridge}`.slice(0, 1380);
@@ -4968,7 +4978,8 @@ export function inferClientActionFromTurn(
 ): AssistantAction | null {
   if (
     isUnauthorizedOrBreakInPrompt(rawPrompt, storeContext) ||
-    isAiRefusalReply(replyText)
+    isAiRefusalReply(replyText) ||
+    isSpuriousActionOnReadOnlyPrompt("GENERIC", rawPrompt)
   ) {
     return null;
   }
@@ -5018,6 +5029,9 @@ export function inferClientActionFromTurn(
   if (storeContext) {
     const det = generateClientStoreResponse(rawPrompt, storeContext, conversationHistory);
     if (det?.action) {
+      if (isSpuriousActionOnReadOnlyPrompt(det.action.type, rawPrompt)) {
+        return null;
+      }
       // Never infer a destructive action unless the AI reply explicitly confirms preparing it
       if (
         det.action.type === "PURGE_STORE_DATA" ||
@@ -5102,7 +5116,7 @@ export function inferClientActionFromTurn(
       `${rawPrompt} ${replyText}`
     ) && !/\b(price|rupee|rupees|rs\.?|₹)\b/i.test(rawPrompt);
 
-  if (mentionsStockIntent) {
+  if (mentionsStockIntent && !isSpuriousActionOnReadOnlyPrompt("UPDATE_STOCK", rawPrompt)) {
     let inferredNewStock: number | null = null;
     if (fromToMatch) {
       inferredNewStock = parseInt(fromToMatch[2] || fromToMatch[1], 10);

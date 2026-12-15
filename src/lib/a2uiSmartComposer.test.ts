@@ -5,10 +5,13 @@ import {
   buildAddExpenseDialogA2ui,
   buildAddProductDialogA2ui,
   buildAddStockDialogA2ui,
+  buildLatestUdharDetailCardA2ui,
   buildUpdatePriceDialogA2ui,
   composeSmartA2uiForTurn,
   is30DayOrMonthlyChartPrompt,
+  isSpuriousActionOnReadOnlyPrompt,
   isUdharLookupPrompt,
+  repairVagueUdharReply,
   repairZeroHistoryAnalyticsReply,
   type SmartA2uiProductLike,
 } from "./a2uiSmartComposer";
@@ -310,21 +313,35 @@ test("composeSmartA2uiForTurn builds Update Price, Add Product, and Add Expense 
   assert.ok(buildAddExpenseDialogA2ui({ defaultCategory: "borrow" }).length === 3);
 });
 
-test("composeSmartA2uiForTurn preserves AI autonomous choice for 'Who made the last udhaar?'", () => {
+test("composeSmartA2uiForTurn renders Most Recent Udhar detail Card (with all saved fields + Modal) when AI omitted A2UI, preserves AI custom card, and respects plain-text-only requests", () => {
   const analytics = buildSampleAnalytics();
   const ctx = { accessLevel: "admin", products: SAMPLE_PRODUCTS, analytics };
 
   assert.equal(isUdharLookupPrompt("Who made the last udhaar?"), true);
+  assert.equal(isUdharLookupPrompt("tell me who made the recent udhar"), true);
   assert.equal(is30DayOrMonthlyChartPrompt("Who made the last udhaar?"), false);
 
-  // Case 1: AI chose plain text -> composer returns undefined (does NOT force a card)
-  const plainChoice = composeSmartA2uiForTurn({
-    prompt: "Who made the last udhaar?",
-    replyText: "Ramesh Da made the last udhaar of ₹75 on 2026-12-10.",
+  // Case 1: AI replied without A2UI -> renders sleek MOST RECENT UDHAR detail Card with all saved fields + Modal
+  const udharCard = composeSmartA2uiForTurn({
+    prompt: "tell me who made the recent udhar",
+    replyText: "Ramesh Da made the last udhaar of ₹75 on Dec 10, 2026.",
     storeContext: ctx,
     isRealAdmin: true,
   });
-  assert.equal(plainChoice, undefined);
+  assert.ok(udharCard && udharCard.length >= 2, "Expected Most Recent Udhar A2UI detail Card");
+  const cardComps = getComponents(udharCard);
+  const rootCard = cardComps.find((c) => c.id === "root") as { kicker?: string; title?: string };
+  assert.equal(rootCard?.kicker, "MOST RECENT UDHAR");
+  assert.equal(rootCard?.title, "Ramesh Da");
+  const rows = cardComps.filter((c) => c.component === "MetricRow") as Array<{
+    label?: string;
+    value?: string;
+  }>;
+  assert.ok(rows.some((r) => r.label === "Udhar Amount" && r.value === "₹75"));
+  assert.ok(rows.some((r) => r.label === "Phone" && r.value === "9000012345"));
+  assert.ok(rows.some((r) => r.label === "Note" && r.value === "Evening udhar (newest)"));
+  assert.ok(cardComps.some((c) => c.component === "Modal"), "Expected Modal for all recent udhar records");
+  assert.ok(buildLatestUdharDetailCardA2ui(analytics).length >= 2);
 
   // Case 2: AI chose to render its own Udhaar detail Card -> composer returns undefined so existing AI card is preserved untouched
   const aiCustomCard: A2uiEnvelope[] = [
@@ -351,6 +368,47 @@ test("composeSmartA2uiForTurn preserves AI autonomous choice for 'Who made the l
     isRealAdmin: true,
   });
   assert.equal(cardChoice, undefined);
+
+  // Case 3: Explicit plain text only -> returns undefined
+  assert.equal(
+    composeSmartA2uiForTurn({
+      prompt: "Who made the last udhaar in plain text only?",
+      replyText: "Ramesh Da (₹75).",
+      storeContext: ctx,
+      isRealAdmin: true,
+    }),
+    undefined
+  );
+});
+
+test("reproduces screenshot bug: blocks phantom Stock Adjustment on 'tell me who made the recent udhar' and repairs vague Udhar reply", () => {
+  const analytics = buildSampleAnalytics();
+  const prompt = "tell me who made the recent udhar";
+
+  // 1. Hard intent guard strictly blocks phantom UPDATE_STOCK / DELETE_PRODUCT / ADD_EXPENSE on read-only Udhar lookups
+  assert.equal(isSpuriousActionOnReadOnlyPrompt("UPDATE_STOCK", prompt), true);
+  assert.equal(isSpuriousActionOnReadOnlyPrompt("UPDATE_STOCK", "who made the last udhaar?"), true);
+  assert.equal(isSpuriousActionOnReadOnlyPrompt("UPDATE_STOCK", "who modified stock yesterday?"), true);
+  assert.equal(isSpuriousActionOnReadOnlyPrompt("DELETE_PRODUCT", prompt), true);
+
+  // Real stock mutations and multi-turn wizard replies MUST still pass through
+  assert.equal(isSpuriousActionOnReadOnlyPrompt("UPDATE_STOCK", "remove 2 Matarsuti Kachori"), false);
+  assert.equal(isSpuriousActionOnReadOnlyPrompt("UPDATE_STOCK", "add 25 stock to Luchi"), false);
+  assert.equal(isSpuriousActionOnReadOnlyPrompt("UPDATE_STOCK", "25"), false);
+  assert.equal(isSpuriousActionOnReadOnlyPrompt("ADD_PRODUCT", "Put cat in frozen category"), false);
+
+  // 2. Vague chatty reply ("keeping a little running tab!") is repaired to state MOST RECENT customer + exact amount & date FIRST
+  const vagueReply =
+    "Ah, it looks like Madhu Kaka and Pradip Da from Nagendranagar have been keeping a little running tab with us recently! How can I help you manage SmartRooti today?";
+  const repaired = repairVagueUdharReply(vagueReply, prompt, analytics);
+  assert.notEqual(repaired, vagueReply);
+  assert.ok(repaired.includes("Ramesh Da"), "Must name the MOST RECENT udhar customer first");
+  assert.ok(repaired.includes("₹75"), "Must state exact udhar amount");
+  assert.ok(repaired.includes("Dec 10, 2026"), "Must include exact date");
+
+  // Accurate reply with latest name + amount is preserved untouched
+  const accurateReply = "The most recent udhar was made by Ramesh Da for ₹75 on Dec 10, 2026.";
+  assert.equal(repairVagueUdharReply(accurateReply, prompt, analytics), accurateReply);
 });
 
 test("composeSmartA2uiForTurn returns undefined for greetings, simple Q&A, and non-admin Staff (strict RBAC)", () => {
