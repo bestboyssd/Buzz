@@ -2524,7 +2524,7 @@ CATALOG: ${JSON.stringify(productListBrief)}
 RECENT BILLS: ${JSON.stringify(billsBrief)}
 RECENT EXPENSES: ${JSON.stringify(expensesBrief)}
 ACTION RULES:
-1. INTERACTIVE A2UI DIALOGS WHEN FIELDS ARE MISSING: If the user wants to add/update stock, update a price, add a new product, or log an expense/udhaar WITHOUT providing all required fields (e.g. "I need to add stock"), NEVER emit \`\`\`action\`\`\` and DO NOT make them type everything manually — instead, emit a compact interactive \`\`\`a2ui\`\`\` v0.9 form Card (ChoicePicker of real CATALOG products + TextField for quantity/price/amount + primary Button with action.event.name = "update_stock"|"update_price"|"add_product"|"add_expense" bound via {"path":"/form/..."}). Only ask in plain text if they explicitly say "ask me details".
+1. INTERACTIVE A2UI DIALOGS WHEN FIELDS ARE MISSING: If the user wants to add/update stock, update a price, add a new product, or log an expense/udhaar WITHOUT providing all required fields (e.g. "I need to add stock"), NEVER emit \`\`\`action\`\`\` and DO NOT make them type everything manually — instead, emit a compact interactive \`\`\`a2ui\`\`\` v0.9 form Card (ChoicePicker of real CATALOG products + TextField for quantity/price/amount + primary Button with action.event.name = "update_stock"|"update_price"|"add_product"|"add_expense" bound via {"path":"/form/..."}). CRITICAL: NEVER emit a ChoicePicker, TextField, Slider, DateTimeInput, or CheckBox Card without a primary fullWidth \`Button\` in \`Column.children\`! Only ask in plain text if they explicitly say "ask me details".
 2. Product categories for ADD_PRODUCT: ONLY "fresh", "frozen", or "cold drinks".
 3. Permanent Admins MAY promote/demote other users via UPDATE_ROLE (never demote themselves or the primary owner; if user or role is missing, ask or emit a compact A2UI user/role ChoicePicker first).
 4. When all required fields are known, you MUST append at the very end of your reply:
@@ -2655,7 +2655,7 @@ RULES:
    - FULL COMPONENT CATALOG:
      Layout: Card(child,kicker?,title?,subtitle?,icon?,tone?), Column(children,justify?,align?), Row(children,justify?,align?), Grid(columns:1|2|3|4|"auto",gap?,children), List(direction?,children), Tabs(tabs:[{title,child}]), Accordion(items:[{title,subtitle?,badge?,child,defaultOpen?}],allowMultiple?), Modal(title,size?,trigger,content), Divider(axis?)
      Visual/Analytics: KpiCard(label,value,delta?,trend?:"up"|"down"|"flat",subtitle?,icon?,tone?), Chart(chartType:"bar"|"line"|"area"|"pie"|"donut",title?,subtitle?,xKey,series:[{key,label?,tone?}],data:[...],valuePrefix?,valueSuffix?,height?:156,showLegend?,showGrid?), Table(title?,columns:[{key,label,align?,format?:"text"|"currency"|"number"|"percent"|"badge"}],rows:[...],sortable?,searchable?), ProgressBar(label?,value,max?,valueLabel?,tone?,showPercent?), Alert(title?,message,tone?,icon?), MetricRow(label,value,previousValue?,delta?,tone?,striped?), Text(text,variant?:"h1"-"h5"|"body"|"caption"), Badge(text,tone?), Icon(name), Image(url,description?,variant?,fit?)
-     Inputs/Actions: TextField(label,variant?:"shortText"|"longText"|"number",value:{"path":"/form/..."}), ChoicePicker(label?,variant:"mutuallyExclusive"|"multipleSelection",displayStyle?:"checkbox"|"chips",options:[{label,value,hint?}] up to 40,filterable?,customMode?,customPlaceholder?,value:{"path":"/form/..."}), Slider(label?,min,max,value:{"path":"/form/..."}), DateTimeInput(label?,enableDate?,enableTime?,value:{"path":"/form/..."}), CheckBox(label,value:{"path":"/form/..."}), Button(child,variant?:"primary"|"default"|"borderless",tone?,fullWidth?,action:{event:{name,context:{sendAsMessage:true,sendTemplate?,...}}})
+     Inputs/Actions: TextField(label,variant?:"shortText"|"longText"|"number",value:{"path":"/form/..."}), ChoicePicker(label?,variant:"mutuallyExclusive"|"multipleSelection",displayStyle?:"checkbox"|"chips",options:[{label,value,hint?}] up to 40,filterable?,customMode?,customPlaceholder?,value:{"path":"/form/..."}), Slider(label?,min,max,value:{"path":"/form/..."}), DateTimeInput(label?,enableDate?,enableTime?,value:{"path":"/form/..."}), CheckBox(label,value:{"path":"/form/..."}), Button(child,variant?:"primary"|"default"|"borderless",tone?,fullWidth?,action:{event:{name,context:{sendAsMessage:true,sendTemplate?,...}}}) — CRITICAL: Every interactive Card with ChoicePicker/TextField/Slider/DateTimeInput MUST include a primary Button inside Column.children!
    - COMPACT EXAMPLES (EACH FITS IN ONE PHONE SCREEN):
      1) Profit Dashboard: Card -> Column -> [Grid(2, [KpiCard x4]), Chart(area, height:156), Modal(trigger:"Inspect Details", content:Table)]
      2) Role / Item Picker: Card -> Column -> [ChoicePicker(filterable:true), Button(primary, sendAsMessage:true, sendTemplate:"Change role of {choice}")]
@@ -4196,55 +4196,104 @@ async function callCloudflareEdgeAiChat(
   conversationHistory: any[] = [],
   attachments: any[] = [],
   externalSignal?: AbortSignal
-): Promise<{ text: string; modelUsed: string }> {
-  const controller = new AbortController();
+): Promise<{ text: string; modelUsed: string; a2uiMessages?: unknown[] }> {
+  const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
+  const scopedEdgeCtx = buildScopedEdgeStoreContext(snapshot, prompt);
+  const edgeBridge = buildEdgeAnalyticsPromptBridge(prompt, scopedEdgeCtx);
+  const bridgedPrompt = `${String(prompt || "").trim().slice(0, 420)}${edgeBridge}`.slice(0, 1380);
+  const requestBody = JSON.stringify({
+    prompt: bridgedPrompt,
+    conversationHistory: (conversationHistory || []).slice(-3),
+    attachments,
+    storeContext: scopedEdgeCtx,
+  });
+
+  const attemptControllers: Array<{ abort: () => void }> = [];
+  let settled = false;
   const onExternalAbort = () => {
-    try {
-      controller.abort();
-    } catch {}
+    for (const c of attemptControllers) {
+      try {
+        c.abort();
+      } catch {}
+    }
   };
   if (externalSignal) {
     if (externalSignal.aborted) {
-      controller.abort();
-    } else {
-      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+      throw new Error("Aborted");
     }
+    externalSignal.addEventListener("abort", onExternalAbort, { once: true });
   }
-  const timeout = setTimeout(() => controller.abort(), 16000);
-  try {
-    const scopedEdgeCtx = buildScopedEdgeStoreContext(snapshot, prompt);
-    const edgeBridge = buildEdgeAnalyticsPromptBridge(prompt, scopedEdgeCtx);
-    const bridgedPrompt = `${String(prompt || "").trim().slice(0, 420)}${edgeBridge}`.slice(0, 1380);
-    const res = await fetch(`${CLOUDFLARE_EDGE_AI_URL}/api/gemini/chat`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: controller.signal,
-      body: JSON.stringify({
-        prompt: bridgedPrompt,
-        conversationHistory: (conversationHistory || []).slice(-3),
-        attachments,
-        storeContext: scopedEdgeCtx,
-      }),
+
+  const perAttemptTimeoutMs = hasAttachments ? 15000 : 8000;
+  const hedgeDelayMs = hasAttachments ? 5000 : 2100;
+
+  const fireAttempt = (delayMs: number) =>
+    new Promise<{ text: string; modelUsed: string; a2uiMessages?: unknown[] }>((resolve, reject) => {
+      const delayTimer = setTimeout(async () => {
+        if (settled || externalSignal?.aborted) {
+          reject(new Error("Aborted"));
+          return;
+        }
+        const ctrl = new AbortController();
+        attemptControllers.push(ctrl);
+        const reqTimeout = setTimeout(() => {
+          try {
+            ctrl.abort();
+          } catch {}
+        }, perAttemptTimeoutMs);
+        try {
+          const res = await fetch(`${CLOUDFLARE_EDGE_AI_URL}/api/gemini/chat`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal: ctrl.signal,
+            body: requestBody,
+          });
+          if (!res.ok) {
+            const errBody = await res.text().catch(() => "");
+            throw new Error(`Cloudflare Edge AI HTTP ${res.status}: ${errBody.slice(0, 140)}`);
+          }
+          const data: any = await res.json();
+          const reply = String(data?.reply || data?.text || "").trim();
+          const a2uiMessages = Array.isArray(data?.a2uiMessages) ? data.a2uiMessages : undefined;
+          if (!reply && (!a2uiMessages || a2uiMessages.length === 0)) {
+            throw new Error(String(data?.error || "Empty response from Cloudflare Edge AI."));
+          }
+          if (settled) {
+            reject(new Error("Already settled"));
+            return;
+          }
+          settled = true;
+          for (const c of attemptControllers) {
+            if (c !== ctrl) {
+              try {
+                c.abort();
+              } catch {}
+            }
+          }
+          const rawWithAction =
+            data?.action && typeof data.action === "object"
+              ? `${reply}\n\`\`\`action\n${JSON.stringify(data.action)}\n\`\`\``
+              : reply;
+          resolve({
+            text: rawWithAction,
+            modelUsed: String(data?.model || data?.modelUsed || "gemini-3.5-flash-lite"),
+            ...(a2uiMessages && a2uiMessages.length > 0 ? { a2uiMessages } : {}),
+          });
+        } catch (err) {
+          reject(err);
+        } finally {
+          clearTimeout(reqTimeout);
+        }
+      }, delayMs);
+      attemptControllers.push({ abort: () => clearTimeout(delayTimer) });
     });
-    if (!res.ok) {
-      const errBody = await res.text().catch(() => "");
-      throw new Error(`Cloudflare Edge AI HTTP ${res.status}: ${errBody.slice(0, 140)}`);
-    }
-    const data: any = await res.json();
-    const reply = String(data?.reply || data?.text || "").trim();
-    if (!reply) {
-      throw new Error(String(data?.error || "Empty response from Cloudflare Edge AI."));
-    }
-    const rawWithAction =
-      data?.action && typeof data.action === "object"
-        ? `${reply}\n\`\`\`action\n${JSON.stringify(data.action)}\n\`\`\``
-        : reply;
-    return {
-      text: rawWithAction,
-      modelUsed: String(data?.model || data?.modelUsed || "gemini-3.5-flash-lite"),
-    };
+
+  try {
+    return await Promise.any([fireAttempt(0), fireAttempt(hedgeDelayMs)]);
+  } catch (aggErr: any) {
+    const firstErr = Array.isArray(aggErr?.errors) ? aggErr.errors[0] : aggErr;
+    throw firstErr || new Error("Cloudflare Edge AI request failed.");
   } finally {
-    clearTimeout(timeout);
     if (externalSignal) {
       externalSignal.removeEventListener("abort", onExternalAbort);
     }
@@ -4260,21 +4309,32 @@ async function streamCloudflareEdgeAiChat(
   externalSignal?: AbortSignal,
   onA2ui?: (envelopes: unknown[]) => void
 ): Promise<{ text: string; modelUsed: string; action?: any; thought?: string; a2uiMessages?: unknown[] }> {
+  const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
   const controller = new AbortController();
+  const hedgeController = new AbortController();
   const onExternalAbort = () => {
     try {
       controller.abort();
+    } catch {}
+    try {
+      hedgeController.abort();
     } catch {}
   };
   if (externalSignal) {
     if (externalSignal.aborted) {
       controller.abort();
+      hedgeController.abort();
     } else {
       externalSignal.addEventListener("abort", onExternalAbort, { once: true });
     }
   }
-  const timeout = setTimeout(() => controller.abort(), 18000);
-  try {
+
+  let receivedFirstPayload = false;
+  let winnerClaimed = false;
+  const streamHardTimeoutMs = hasAttachments ? 20000 : 9500;
+  const timeout = setTimeout(() => controller.abort(), streamHardTimeoutMs);
+
+  const runStreamAttempt = async () => {
     const scopedEdgeCtx = buildScopedEdgeStoreContext(snapshot, prompt);
     const edgeBridge = buildEdgeAnalyticsPromptBridge(prompt, scopedEdgeCtx);
     const bridgedPrompt = `${String(prompt || "").trim().slice(0, 420)}${edgeBridge}`.slice(0, 1380);
@@ -4311,6 +4371,7 @@ async function streamCloudflareEdgeAiChat(
     let modelUsed = "gemini-3.5-flash-lite";
 
     const consumeLine = (rawLine: string) => {
+      if (winnerClaimed) return;
       const trimmed = rawLine.trim();
       if (!trimmed || !trimmed.startsWith("data:")) return;
       const payloadStr = trimmed.replace(/^data:\s*/, "");
@@ -4320,18 +4381,30 @@ async function streamCloudflareEdgeAiChat(
         if (parsed.a2ui) {
           const batch = Array.isArray(parsed.a2ui) ? parsed.a2ui : [parsed.a2ui];
           if (batch.length > 0) {
+            receivedFirstPayload = true;
+            try {
+              hedgeController.abort();
+            } catch {}
             doneA2uiMessages = [...doneA2uiMessages, ...batch];
             if (onA2ui) onA2ui(batch);
           }
         }
         if (parsed.chunk && typeof parsed.chunk === "string") {
+          receivedFirstPayload = true;
+          try {
+            hedgeController.abort();
+          } catch {}
           fullOutput += parsed.chunk;
           if (!fullOutput.includes("```action") && !fullOutput.includes("```a2ui")) {
             onChunk(parsed.chunk);
           }
         }
         if (parsed.done) {
+          receivedFirstPayload = true;
           receivedDone = true;
+          try {
+            hedgeController.abort();
+          } catch {}
           if (typeof parsed.fullText === "string" && parsed.fullText.trim()) {
             doneText = parsed.fullText.trim();
           }
@@ -4351,14 +4424,22 @@ async function streamCloudflareEdgeAiChat(
       } catch {}
     };
 
+    const readTimeoutMs = hasAttachments ? 16000 : 7500;
     while (true) {
-      if (externalSignal?.aborted) {
+      if (externalSignal?.aborted || winnerClaimed) {
         try {
           await reader.cancel();
         } catch {}
         break;
       }
-      const { done, value } = await reader.read();
+      let stepTimeout: ReturnType<typeof setTimeout> | null = null;
+      const { done, value } = await Promise.race([
+        reader.read(),
+        new Promise<never>((_, reject) => {
+          stepTimeout = setTimeout(() => reject(new Error("Edge stream read timeout")), readTimeoutMs);
+        }),
+      ]);
+      if (stepTimeout) clearTimeout(stepTimeout);
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split("\n");
@@ -4367,10 +4448,14 @@ async function streamCloudflareEdgeAiChat(
         consumeLine(line);
       }
     }
-    if (buffer.trim()) {
+    if (buffer.trim() && !winnerClaimed) {
       for (const line of buffer.split("\n")) {
         consumeLine(line);
       }
+    }
+
+    if (winnerClaimed) {
+      throw new Error("Superseded by hedged backup");
     }
 
     const baseText = (doneText || fullOutput).trim();
@@ -4383,6 +4468,10 @@ async function streamCloudflareEdgeAiChat(
         externalSignal
       );
     }
+    winnerClaimed = true;
+    try {
+      hedgeController.abort();
+    } catch {}
     const rawWithAction =
       doneAction && !baseText.includes("```action")
         ? `${baseText}\n\`\`\`action\n${JSON.stringify(doneAction)}\n\`\`\``
@@ -4394,8 +4483,57 @@ async function streamCloudflareEdgeAiChat(
       thought: doneThought,
       ...(doneA2uiMessages.length > 0 ? { a2uiMessages: doneA2uiMessages } : {}),
     };
+  };
+
+  // First-token hedge at 2200ms (non-media) so if the edge SSE stream stalls before emitting any token,
+  // a fresh hedged non-streaming call wins immediately and aborts the hung stream.
+  const hedgeDelayMs = hasAttachments ? 5500 : 2200;
+  let hedgeTimer: ReturnType<typeof setTimeout> | null = null;
+  const hedgePromise = new Promise<{
+    text: string;
+    modelUsed: string;
+    action?: any;
+    thought?: string;
+    a2uiMessages?: unknown[];
+  }>((resolve, reject) => {
+    hedgeTimer = setTimeout(() => {
+      if (receivedFirstPayload || winnerClaimed || externalSignal?.aborted) {
+        reject(new Error("Hedge unnecessary"));
+        return;
+      }
+      callCloudflareEdgeAiChat(
+        prompt,
+        snapshot,
+        conversationHistory,
+        attachments,
+        hedgeController.signal
+      )
+        .then((res) => {
+          if (receivedFirstPayload || winnerClaimed) {
+            reject(new Error("Stream already active"));
+            return;
+          }
+          winnerClaimed = true;
+          try {
+            controller.abort();
+          } catch {}
+          resolve(res);
+        })
+        .catch(reject);
+    }, hedgeDelayMs);
+  });
+
+  try {
+    return await Promise.any([runStreamAttempt(), hedgePromise]);
+  } catch (aggErr: any) {
+    const firstErr = Array.isArray(aggErr?.errors) ? aggErr.errors[0] : aggErr;
+    throw firstErr || new Error("Edge AI stream failed");
   } finally {
     clearTimeout(timeout);
+    if (hedgeTimer) clearTimeout(hedgeTimer);
+    try {
+      hedgeController.abort();
+    } catch {}
     if (externalSignal) {
       externalSignal.removeEventListener("abort", onExternalAbort);
     }
@@ -4408,7 +4546,7 @@ export async function executeAiQuery(
   snapshot: StoreSnapshot,
   conversationHistory: any[] = [],
   attachments: any[] = []
-): Promise<{ text: string; modelUsed: string }> {
+): Promise<{ text: string; modelUsed: string; a2uiMessages?: unknown[] }> {
   const hasDirectAttachments = Array.isArray(attachments) && attachments.length > 0;
 
   if (!getServerGeminiKey()) {
@@ -4454,7 +4592,7 @@ export async function executeAiQuery(
           config: {
             systemInstruction,
             maxOutputTokens: 1536,
-            ...(model === "gemini-3.1-flash-lite"
+            ...(model === "gemini-3.5-flash-lite" || model === "gemini-3.1-flash-lite"
               ? {
                   thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
                 }
@@ -4483,14 +4621,14 @@ export async function executeAiQuery(
     }
   };
 
-  // Race primary gemini-3.1-flash-lite and hedged gemini-4-hydrogen for both text and media queries so responses always finish in ~0.8s-1.5s
+  // Race primary gemini-3.5-flash-lite and hedged gemini-4-hydrogen for both text and media queries so responses always finish in ~0.8s-1.5s
   try {
     let settled = false;
-    const primaryTimeout = hasMedia ? 11000 : 6000;
-    const hedgeTimeout = hasMedia ? 12000 : 6500;
+    const primaryTimeout = hasMedia ? 11000 : 5000;
+    const hedgeTimeout = hasMedia ? 12000 : 6000;
     const hedgeDelayMs = hasMedia ? 300 : 220;
 
-    const primaryPromise = callSingleModel("gemini-3.1-flash-lite", primaryTimeout).then((res) => {
+    const primaryPromise = callSingleModel(PRIMARY_AI_MODEL, primaryTimeout).then((res) => {
       settled = true;
       return res;
     });
@@ -4523,7 +4661,7 @@ export async function executeAiQuery(
           if (settled) return;
           callSingleModel(
             "gemini-3.8-flash",
-            hasMedia ? 12000 : 6500,
+            hasMedia ? 12000 : 6000,
             hasDirectAttachments ? fallbackFrameContents : contents
           ).then((res) => {
             settled = true;
@@ -4541,6 +4679,7 @@ export async function executeAiQuery(
 
   // Tier 2 & Multimodal Fallback: Multi-model sequential failover
   const allModels = [
+    PRIMARY_AI_MODEL,
     "gemini-3.1-flash-lite",
     "gemini-4-hydrogen",
     "gemini-3.8-flash",
@@ -5025,7 +5164,11 @@ app.post("/api/gemini/chat", async (req, res) => {
     replyText = aiResult.text;
     activeModel = aiResult.modelUsed;
 
-    const parsedA2ui = extractAndStripAiActions(replyText).a2uiMessages;
+    const extractedFromRaw = extractAndStripAiActions(replyText).a2uiMessages;
+    const parsedA2ui = [
+      ...(Array.isArray(aiResult.a2uiMessages) ? aiResult.a2uiMessages : []),
+      ...(Array.isArray(extractedFromRaw) ? extractedFromRaw : []),
+    ];
     const extracted = extractOrInferServerAction(
       replyText,
       cleanPrompt,
@@ -5262,7 +5405,7 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
       for (let i = 0; i < candidates.length; i++) {
         const model = candidates[i];
         if (clientAborted) break;
-        const firstChunkTimeoutMs = hasAnyStreamMedia ? 16000 : 4500;
+        const firstChunkTimeoutMs = hasAnyStreamMedia ? 16000 : 2500;
         let inactivityTimer: ReturnType<typeof setTimeout> | null = null;
         try {
           await new Promise<void>((resolve, reject) => {
@@ -5282,7 +5425,7 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
                   config: {
                     systemInstruction,
                     maxOutputTokens: 4096,
-                    ...(model === "gemini-3.1-flash-lite"
+                    ...(model === "gemini-3.5-flash-lite" || model === "gemini-3.1-flash-lite"
                       ? {
                           thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
                         }
@@ -5297,7 +5440,7 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
                 let emittedLocalA2uiCount = 0;
                 for await (const chunk of stream) {
                   if (clientAborted || res.writableEnded) break;
-                  resetInactivity(14000);
+                  resetInactivity(hasAnyStreamMedia ? 16000 : 8000);
                   const chunkText = chunk.text || "";
                   if (chunkText) {
                     fullOutput += chunkText;
@@ -5891,7 +6034,7 @@ Output ONLY the final transcription text with no quotes or commentary.`;
         config: {
           temperature: 0,
           maxOutputTokens: 320,
-          ...(model === "gemini-3.1-flash-lite"
+          ...(model === "gemini-3.5-flash-lite" || model === "gemini-3.1-flash-lite"
             ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
             : model === "gemini-4-hydrogen"
               ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }

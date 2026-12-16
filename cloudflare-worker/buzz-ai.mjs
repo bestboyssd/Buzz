@@ -2904,7 +2904,7 @@ function buildStoreSystemPrompt(ctx = {}, rawPrompt = "", history = []) {
   2. CHARTS & FULL-MONTH ANALYTICS (ALWAYS SHOW A2UI): For 30-day/monthly profit, revenue, or sales charts, ALWAYS emit a 2×2 KpiCard Grid + full 30-day Recharts Chart (ALL 30 daily points from 30-DAY DAILY PROFIT & SALES SERIES, height: 180) + Modal daily breakdown table, with 3–4 crisp insights in prose above it.
   3. SINGLE-RECORD LOOKUPS (AI AUTONOMOUS CHOICE): For questions like "Who made the last udhaar?" or "Show the last bill", YOU decide autonomously — answer cleanly in plain text with the person's name and all saved details, OR render a compact \`\`\`a2ui\`\`\` detail Card (MetricRows) showing the exact fields entered when it was created.
   4. SIMPLE GREETINGS & SHORT FACTUAL Q&A (PLAIN TEXT ONLY): Do NOT emit \`\`\`a2ui\`\`\` for greetings, thanks, or simple 1-line answers.
-- ONE-PHONE-SCREEN MAXIMUM HEIGHT: Every A2UI Card MUST fit inside ONE phone screen (~460px–520px). Limit EVERY Card to 2–3 focused blocks; put secondary tables behind a \`Modal\` trigger Button. Always write 1–3 concise sentences of natural prose BEFORE any \`\`\`a2ui\`\`\` fence.
+- ONE-PHONE-SCREEN MAXIMUM HEIGHT: Every A2UI Card MUST fit inside ONE phone screen (~460px–520px). Limit EVERY Card to 2–3 focused blocks; put secondary tables behind a \`Modal\` trigger Button. Always write 1–3 concise sentences of natural prose BEFORE any \`\`\`a2ui\`\`\` fence. CRITICAL: Whenever a Card contains ANY ChoicePicker, TextField, Slider, DateTimeInput, or CheckBox, you MUST include a primary fullWidth \`Button\` inside \`Column.children\` so the user can confirm without getting stuck!
 - NEVER ASSUME MISSING DETAILS (ZERO ASSUMPTIONS) & MULTI-TURN COMPLETION: Never invent missing selling price, initial stock, category ("fresh" | "frozen" | "cold drinks"), restock quantity, or expense amount. Track fields gathered across earlier turns; as soon as ALL required fields for a store mutation are explicitly provided across the conversation, immediately emit ONLY the native \`\`\`action ... \`\`\` JSON block (never emit both \`\`\`action\`\`\` and \`\`\`a2ui\`\`\` in the same reply; never use square-bracket tags like [ADD_PRODUCT: ...]).
 - PRODUCT CATEGORY RULE: There are ONLY 3 store categories. Whenever asking for a product category, ALWAYS use these exact 3 options in exact order — Fresh, Frozen, Cold Drinks — with NO hint, NO Custom option, and NO customMode:
   [{"label":"Fresh","value":"fresh"},{"label":"Frozen","value":"frozen"},{"label":"Cold Drinks","value":"cold drinks"}]
@@ -3724,6 +3724,11 @@ async function runGeminiGenerateContent(env, payload) {
         }
         const ctrl = new AbortController();
         controllers.push(ctrl);
+        const reqTimeout = setTimeout(() => {
+          try {
+            ctrl.abort();
+          } catch {}
+        }, 6500);
         try {
           const response = await fetch(endpoint, {
             method: "POST",
@@ -3743,6 +3748,10 @@ async function runGeminiGenerateContent(env, payload) {
           if (!extracted.text || !extracted.text.trim()) {
             throw new Error(`Empty response from ${CLOUDFLARE_GEMINI_MODEL}.`);
           }
+          if (settled) {
+            reject(new Error("Settled"));
+            return;
+          }
           settled = true;
           for (const c of controllers) {
             if (c !== ctrl) {
@@ -3759,13 +3768,15 @@ async function runGeminiGenerateContent(env, payload) {
           });
         } catch (err) {
           reject(err);
+        } finally {
+          clearTimeout(reqTimeout);
         }
       }, delayMs);
       controllers.push({ abort: () => clearTimeout(timer) });
     });
 
   try {
-    return await Promise.any([attemptCall(0), attemptCall(950), attemptCall(1900)]);
+    return await Promise.any([attemptCall(0), attemptCall(900), attemptCall(1800)]);
   } catch (aggErr) {
     const firstErr = Array.isArray(aggErr?.errors) ? aggErr.errors[0] : aggErr;
     throw firstErr || new Error(`Failed to generate content from ${CLOUDFLARE_GEMINI_MODEL}.`);
@@ -3794,7 +3805,7 @@ async function handleChatStream(request, env) {
     attachments
   );
 
-  let upstreamStream = null;
+  let upstreamWinner = null;
   let fallbackRawText = "";
   let fallbackThought = "";
   let lastErr = null;
@@ -3805,10 +3816,9 @@ async function handleChatStream(request, env) {
     let streamSettled = false;
     const streamControllers = [];
 
-    // Adaptive tail-latency hedging at 1300ms:
-    // If Attempt 1 lands on a fast Google TPU replica (~750ms-1100ms), Attempt 2 is cancelled before it ever fires (0 extra quota).
-    // If Attempt 1 lands on a congested TPU replica (which stalls 4s-15s or throws HTTP 503 High Demand), Attempt 2 fires at 1300ms
-    // onto a fresh replica and wins immediately, aborting the stuck attempt.
+    // First-byte adaptive tail-latency hedging (0ms / 900ms / 1800ms):
+    // Settle ONLY after reading the first actual non-empty streamed chunk so stalled HTTP-200
+    // TPU replicas never cancel backup hedges prematurely.
     const fireStreamAttempt = (delayMs) =>
       new Promise((resolve, reject) => {
         const timer = setTimeout(async () => {
@@ -3818,6 +3828,12 @@ async function handleChatStream(request, env) {
           }
           const ctrl = new AbortController();
           streamControllers.push(ctrl);
+          const attemptTimeout = setTimeout(() => {
+            try {
+              ctrl.abort();
+            } catch {}
+          }, 6500);
+          let reader = null;
           try {
             const upstream = await fetch(endpoint, {
               method: "POST",
@@ -3828,44 +3844,65 @@ async function handleChatStream(request, env) {
               body: bodyJson,
               signal: ctrl.signal,
             });
-            if (upstream.ok && upstream.body) {
-              if (streamSettled) {
-                try {
-                  ctrl.abort();
-                } catch {}
-                reject(new Error("Already settled"));
-                return;
-              }
-              streamSettled = true;
-              for (const c of streamControllers) {
-                if (c !== ctrl) {
-                  try {
-                    c.abort();
-                  } catch {}
-                }
-              }
-              resolve(upstream.body);
-            } else {
+            if (!upstream.ok || !upstream.body) {
               const errText = await upstream.text().catch(() => "");
-              reject(new Error(`Gemini stream (${upstream.status}): ${errText.slice(0, 220)}`));
+              throw new Error(`Gemini stream (${upstream.status}): ${errText.slice(0, 220)}`);
             }
+            reader = upstream.body.getReader();
+            let firstValue = null;
+            while (true) {
+              const step = await reader.read();
+              if (step.done) {
+                throw new Error("Upstream stream closed before first chunk");
+              }
+              if (step.value && step.value.length > 0) {
+                firstValue = step.value;
+                break;
+              }
+            }
+            if (streamSettled) {
+              try {
+                await reader.cancel();
+              } catch {}
+              try {
+                ctrl.abort();
+              } catch {}
+              reject(new Error("Already settled"));
+              return;
+            }
+            streamSettled = true;
+            clearTimeout(attemptTimeout);
+            for (const c of streamControllers) {
+              if (c !== ctrl) {
+                try {
+                  c.abort();
+                } catch {}
+              }
+            }
+            resolve({ reader, firstValue });
           } catch (err) {
+            clearTimeout(attemptTimeout);
+            if (reader && streamSettled) {
+              try {
+                await reader.cancel();
+              } catch {}
+            }
             reject(err);
           }
         }, delayMs);
         streamControllers.push({ abort: () => clearTimeout(timer) });
       });
 
-    upstreamStream = await Promise.any([
+    upstreamWinner = await Promise.any([
       fireStreamAttempt(0),
-      fireStreamAttempt(950),
-      fireStreamAttempt(1900),
+      fireStreamAttempt(900),
+      fireStreamAttempt(1800),
     ]);
   } catch (err) {
     lastErr = Array.isArray(err?.errors) ? err.errors[0] : err;
   }
 
-  if (!upstreamStream) {
+  if (!upstreamWinner) {
     try {
       const completed = await runGeminiGenerateContent(env, payload);
       fallbackRawText = completed.rawText;
@@ -3929,11 +3966,19 @@ async function handleChatStream(request, env) {
           } catch {}
         };
 
-        if (upstreamStream) {
-          const reader = upstreamStream.getReader();
+        if (upstreamWinner) {
+          const { reader, firstValue } = upstreamWinner;
           let buffer = "";
 
           try {
+            if (firstValue) {
+              buffer += decoder.decode(firstValue, { stream: true });
+              const initialLines = buffer.split("\n");
+              buffer = initialLines.pop() || "";
+              for (const rawLine of initialLines) {
+                consumeSseDataLine(rawLine);
+              }
+            }
             while (true) {
               const { done, value } = await reader.read();
               if (done) break;
@@ -3969,7 +4014,7 @@ async function handleChatStream(request, env) {
         }
 
         let { reply, action, thought, a2uiMessages } = parseAssistantOutput(fullRaw);
-        const didStreamStopCleanly = !upstreamStream || (!streamReadFailed && lastFinishReason === "STOP");
+        const didStreamStopCleanly = !upstreamWinner || (!streamReadFailed && lastFinishReason === "STOP");
 
         // If the upstream stream dropped before finishReason: "STOP" or cut off mid-sentence
         // (e.g. "আপনার একদম সঠিক প্রশ্ন! আমার আগের উত্তরে ভুলে ₹"), automatically fetch a complete

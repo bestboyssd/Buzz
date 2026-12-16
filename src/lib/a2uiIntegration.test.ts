@@ -1772,6 +1772,112 @@ test("buildA2uiFallbackLeadIn and buildA2uiReadableSummary prevent blank top tex
   assert.ok(kpiSummary.includes("Net Profit: ₹14,200"));
 });
 
+test("normalizeA2uiEnvelopes self-heals buttonless ChoicePicker cards ('Category for ghop ghop') with a reachable Confirm button and routes selection cleanly", () => {
+  const buttonlessEnvelopes = [
+    {
+      version: "v0.9",
+      createSurface: {
+        surfaceId: "cat_ghop_1",
+        catalogId: BUZZ_A2UI_CATALOG_ID,
+      },
+    },
+    {
+      version: "v0.9",
+      updateComponents: {
+        surfaceId: "cat_ghop_1",
+        components: [
+          {
+            id: "root",
+            component: "Card",
+            kicker: "NEW PRODUCT",
+            title: "Category for ghop ghop",
+            subtitle: "Please pick the store category",
+            child: "col",
+          },
+          { id: "col", component: "Column", children: ["cat_pick"] },
+          {
+            id: "cat_pick",
+            component: "ChoicePicker",
+            label: "Category",
+            variant: "mutuallyExclusive",
+            options: [
+              { label: "Fresh", value: "fresh" },
+              { label: "Frozen", value: "frozen" },
+              { label: "Cold Drinks", value: "cold drinks" },
+            ],
+            value: { path: "/form/category" },
+          },
+        ],
+      },
+    },
+    {
+      version: "v0.9",
+      updateDataModel: {
+        surfaceId: "cat_ghop_1",
+        value: { form: { category: ["frozen"] } },
+      },
+    },
+  ];
+
+  const normalized = normalizeA2uiEnvelopes(buttonlessEnvelopes);
+  const upd = normalized.find((e) => "updateComponents" in e) as
+    | { updateComponents: { components: Array<Record<string, unknown>> } }
+    | undefined;
+  assert.ok(upd, "Expected normalized updateComponents envelope");
+
+  const comps = upd.updateComponents.components;
+  const col = comps.find((c) => c.id === "col");
+  const btn = comps.find((c) => c.component === "Button") as
+    | { id: string; variant?: string; fullWidth?: boolean; action?: { event?: { name?: string; context?: Record<string, unknown> } } }
+    | undefined;
+
+  assert.ok(btn, "Expected auto-attached Confirm Button");
+  assert.equal(btn.variant, "primary");
+  assert.equal(btn.fullWidth, true);
+  assert.ok(Array.isArray(col?.children) && col.children.includes(btn.id), "Confirm Button must be inside Column.children");
+  assert.equal(btn.action?.event?.name, "choose_category");
+  assert.equal(btn.action?.event?.context?.productName, "ghop ghop");
+  assert.deepEqual(btn.action?.event?.context?.category, { path: "/form/category" });
+
+  // Verify real @a2ui/web_core MessageProcessor with buzzA2uiCatalog accepts it cleanly
+  const processor = new MessageProcessor([buzzA2uiCatalog], async () => {}, {
+    version: "v0.9",
+  });
+  processor.processMessages(normalized as unknown as A2uiMessage[]);
+  const surface = processor.model.getSurface("cat_ghop_1");
+  assert.ok(surface, "Surface cat_ghop_1 must exist in MessageProcessor");
+  const resolvedCategory = surface.dataModel.get("/form/category");
+  assert.deepEqual(resolvedCategory, ["frozen"]);
+
+  // Verify clicking Confirm routes cleanly into a natural follow-up turn
+  const routed = classifyAndValidateA2uiAction(
+    {
+      name: btn.action!.event!.name!,
+      surfaceId: "cat_ghop_1",
+      sourceComponentId: btn.id,
+      context: {
+        ...btn.action!.event!.context,
+        category: resolvedCategory,
+      },
+    },
+    { isRealAdmin: true, storeContext: { products: [] } }
+  );
+  assert.equal(routed.kind, "agent_followup");
+  if (routed.kind === "agent_followup") {
+    assert.equal(routed.prompt, "Put ghop ghop in Frozen category");
+  }
+
+  // Also test when model omits BOTH Button AND updateDataModel -> default selection injected
+  const noDataNormalized = normalizeA2uiEnvelopes(buttonlessEnvelopes.slice(0, 2));
+  const autoData = noDataNormalized.find((e) => "updateDataModel" in e) as
+    | { updateDataModel: { path?: string; value?: unknown } }
+    | undefined;
+  assert.ok(autoData, "Expected default updateDataModel envelope when none was emitted");
+  assert.equal(autoData.updateDataModel.path, "/form/category");
+  assert.deepEqual(autoData.updateDataModel.value, ["fresh"]);
+});
+
+
 
 
 

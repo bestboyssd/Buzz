@@ -545,3 +545,28 @@ test("composeSmartA2uiForTurn upgrades legacy 2-option shorthand pickers on 'I n
   assert.equal(btn?.action?.event?.name, "update_stock");
 });
 
+test("composeSmartA2uiForTurn builds a prefilled Add New Product dialog for named incomplete requests like 'Add ghop ghop' when AI omits A2UI", () => {
+  const analytics = buildSampleAnalytics();
+  const envs = composeSmartA2uiForTurn({
+    prompt: "Add ghop ghop",
+    replyText:
+      "Sure! Please provide the Selling Price, Initial Stock, and Category (Fresh, Frozen, or Cold Drinks) for ghop ghop.",
+    storeContext: { accessLevel: "admin", products: SAMPLE_PRODUCTS, analytics },
+    isRealAdmin: true,
+  });
+
+  assert.ok(envs && envs.length === 3, "Expected prefilled 3-envelope Add New Product dialog");
+  const comps = getComponents(envs);
+  const btn = comps.find((c) => c.component === "Button") as {
+    action?: { event?: { name?: string } };
+  };
+  assert.equal(btn?.action?.event?.name, "add_product");
+
+  const dataEnv = envs.find((e) => "updateDataModel" in e) as
+    | { updateDataModel?: { value?: { form?: { name?: string; category?: string[] } } } }
+    | undefined;
+  assert.equal(dataEnv?.updateDataModel?.value?.form?.name, "Ghop Ghop");
+  assert.deepEqual(dataEnv?.updateDataModel?.value?.form?.category, ["fresh"]);
+});
+
+

@@ -934,6 +934,7 @@ export function normalizeA2uiEnvelopes(
   const acceptedSurfaces: string[] = [];
   const customRootAliasBySurface = new Map<string, string>();
   const productCategoryDataPathsBySurface = new Map<string, Set<string>>();
+  const selfHealedPickersBySurface = new Map<string, Array<{ path: string; defaultValue: string }>>();
   let syntheticCounter = 0;
   const nextId = (prefix: string) => `__buzz_${prefix}_${++syntheticCounter}`;
 
@@ -2209,6 +2210,177 @@ export function normalizeA2uiEnvelopes(
           pruneGraph("root", 0, new Set());
         }
 
+        // Self-heal interactive A2UI Cards that contain ChoicePicker / TextField / Slider / DateTimeInput
+        // but omitted a reachable Button (or placed the Button outside Column.children).
+        const rootComp = byId.get("root");
+        if (rootComp && rootComp.component === "Card") {
+          const reachableIds = new Set<string>();
+          const collectReachable = (nodeId: string, depth: number) => {
+            if (!nodeId || depth > MAX_A2UI_NESTING_DEPTH || reachableIds.has(nodeId)) return;
+            const c = byId.get(nodeId);
+            if (!c) return;
+            reachableIds.add(nodeId);
+            if (typeof c.child === "string") collectReachable(c.child, depth + 1);
+            if (Array.isArray(c.children)) {
+              for (const cid of c.children) {
+                if (typeof cid === "string") collectReachable(cid, depth + 1);
+              }
+            }
+            if (Array.isArray(c.tabs)) {
+              for (const t of c.tabs as Array<Record<string, unknown>>) {
+                if (isPlainRecord(t) && typeof t.child === "string") {
+                  collectReachable(t.child, depth + 1);
+                }
+              }
+            }
+            if (Array.isArray(c.items) && c.component === "Accordion") {
+              for (const it of c.items as Array<Record<string, unknown>>) {
+                if (isPlainRecord(it) && typeof it.child === "string") {
+                  collectReachable(it.child, depth + 1);
+                }
+              }
+            }
+            if (c.component === "Modal") {
+              if (typeof c.trigger === "string") collectReachable(c.trigger, depth + 1);
+              if (typeof c.content === "string") collectReachable(c.content, depth + 1);
+            }
+          };
+          collectReachable("root", 0);
+
+          const interactiveInputTypes = new Set([
+            "ChoicePicker",
+            "TextField",
+            "Slider",
+            "DateTimeInput",
+            "CheckBox",
+          ]);
+          const reachableComps = Array.from(reachableIds)
+            .map((cid) => byId.get(cid)!)
+            .filter(Boolean);
+          const reachableButtons = reachableComps.filter((c) => c.component === "Button");
+          const reachableInputs = reachableComps.filter((c) =>
+            interactiveInputTypes.has(String(c.component || ""))
+          );
+
+          if (reachableInputs.length > 0 && reachableButtons.length === 0) {
+            const orphanBtn = cappedComponents.find(
+              (c) => c.component === "Button" && !reachableIds.has(String(c.id))
+            );
+            let btnIdToAttach = orphanBtn ? String(orphanBtn.id) : "";
+
+            if (!btnIdToAttach) {
+              const firstPicker = reachableInputs.find((c) => c.component === "ChoicePicker");
+              const firstPickerOpts = Array.isArray(firstPicker?.options)
+                ? (firstPicker!.options as Array<{ label?: unknown; value?: unknown }>)
+                : [];
+              const pickerLabelHint = `${String(rootComp.kicker || "")} ${String(rootComp.title || "")} ${String(rootComp.subtitle || "")} ${String(firstPicker?.label || "")}`;
+              const isProdCategory = isProductCategoryPickerOptions(firstPickerOpts, pickerLabelHint);
+
+              let inferredProductName = "";
+              const cardText = `${String(rootComp.title || "")}\n${String(rootComp.subtitle || "")}`;
+              const nameMatch =
+                cardText.match(/\b(?:category|price|stock|section|details)\s+(?:for|of)\s+["']?([A-Za-z0-9\u0980-\u09FF\u0900-\u097F][A-Za-z0-9\u0980-\u09FF\u0900-\u097F .&'-]{1,36}?)["']?(?=[?!.,\r\n]|$)/i) ||
+                cardText.match(/\bshould\s+["']?([A-Za-z0-9\u0980-\u09FF\u0900-\u097F][A-Za-z0-9\u0980-\u09FF\u0900-\u097F .&'-]{1,36}?)["']?\s+(?:go|be|start|cost)\b/i);
+              if (nameMatch?.[1]) {
+                inferredProductName = nameMatch[1].trim();
+              }
+
+              const actionContext: Record<string, unknown> = {
+                sendAsMessage: true,
+              };
+              if (inferredProductName) {
+                actionContext.productName = inferredProductName;
+              }
+
+              for (const inp of reachableInputs) {
+                const val = inp.value;
+                if (isPlainRecord(val) && typeof val.path === "string" && val.path.trim()) {
+                  const cleanPath = normalizeDataPath(val.path);
+                  const seg = cleanPath.replace(/^\/+/, "").split("/").pop() || "choice";
+                  const key = isProdCategory && inp === firstPicker ? "category" : seg;
+                  if (!(key in actionContext)) {
+                    actionContext[key] = { path: cleanPath };
+                  }
+                  if (
+                    inp.component === "ChoicePicker" &&
+                    inp.variant === "mutuallyExclusive" &&
+                    Array.isArray(inp.options)
+                  ) {
+                    const firstValidOpt = (inp.options as Array<{ value?: unknown; label?: unknown }>).find(
+                      (o) => {
+                        const v = String(o?.value ?? "").trim().toLowerCase();
+                        return v && v !== "custom";
+                      }
+                    );
+                    if (firstValidOpt?.value !== undefined) {
+                      const existing = selfHealedPickersBySurface.get(surfaceId) || [];
+                      existing.push({ path: cleanPath, defaultValue: String(firstValidOpt.value) });
+                      selfHealedPickersBySurface.set(surfaceId, existing);
+                    }
+                  }
+                } else if (inp.component === "ChoicePicker" && Array.isArray(val) && val.length > 0) {
+                  actionContext[isProdCategory ? "category" : "choice"] = val;
+                }
+              }
+
+              const pickerCustomMode = String(firstPicker?.customMode || "").toLowerCase();
+              const actionName = isProdCategory
+                ? "choose_category"
+                : pickerCustomMode === "currency"
+                  ? "choose_price"
+                  : pickerCustomMode === "units"
+                    ? "choose_stock"
+                    : "pick_option";
+
+              const btnTextId = nextId("auto_confirm_txt");
+              const autoBtnId = nextId("auto_confirm_btn");
+              cappedComponents.push(
+                {
+                  id: btnTextId,
+                  component: "Text",
+                  text: "Confirm",
+                },
+                {
+                  id: autoBtnId,
+                  component: "Button",
+                  child: btnTextId,
+                  variant: "primary",
+                  fullWidth: true,
+                  action: {
+                    event: {
+                      name: actionName,
+                      context: actionContext,
+                    },
+                  },
+                }
+              );
+              btnIdToAttach = autoBtnId;
+            }
+
+            if (btnIdToAttach) {
+              const cardChildId = typeof rootComp.child === "string" ? rootComp.child : "";
+              const cardChildComp = cardChildId ? byId.get(cardChildId) : undefined;
+              if (
+                cardChildComp &&
+                cardChildComp.component === "Column" &&
+                Array.isArray(cardChildComp.children)
+              ) {
+                if (!cardChildComp.children.includes(btnIdToAttach)) {
+                  cardChildComp.children = [...cardChildComp.children, btnIdToAttach];
+                }
+              } else if (cardChildId) {
+                const wrapColId = nextId("auto_col");
+                cappedComponents.push({
+                  id: wrapColId,
+                  component: "Column",
+                  children: [cardChildId, btnIdToAttach],
+                });
+                rootComp.child = wrapColId;
+              }
+            }
+          }
+        }
+
         normalized.push({
           version: BUZZ_A2UI_PROTOCOL_VERSION,
           updateComponents: {
@@ -2216,6 +2388,26 @@ export function normalizeA2uiEnvelopes(
             components: cappedComponents,
           },
         });
+      }
+    }
+  }
+
+  if (selfHealedPickersBySurface.size > 0) {
+    for (const [sId, picks] of selfHealedPickersBySurface.entries()) {
+      const hasSurfaceDataModel = normalized.some(
+        (env) => "updateDataModel" in env && env.updateDataModel.surfaceId === sId
+      );
+      if (!hasSurfaceDataModel) {
+        for (const pick of picks) {
+          normalized.push({
+            version: BUZZ_A2UI_PROTOCOL_VERSION,
+            updateDataModel: {
+              surfaceId: sId,
+              path: pick.path,
+              value: [pick.defaultValue],
+            },
+          });
+        }
       }
     }
   }

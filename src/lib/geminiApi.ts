@@ -2405,7 +2405,7 @@ export async function askGeminiAssistantStream(
     (m: any) => Array.isArray(m?.attachments) && m.attachments.length > 0
   );
   const hasAnyMedia = hasAttachments || hasHistoryMedia;
-  const tierTimeoutMs = hasAnyMedia ? 26000 : 18000;
+  const tierTimeoutMs = hasAnyMedia ? 26000 : 9500;
   let lastFallbackError = "";
   let hedgedChatPayload: AssistantResponse | null = null;
 
@@ -2421,110 +2421,118 @@ export async function askGeminiAssistantStream(
     }, ms);
   };
 
-  // 1. Direct JSON HTTP endpoint (/api/gemini/chat) — adaptive tail-latency hedge at 1500ms:
-  // If SSE streaming starts within 1.5s (normal ~0.8s-1.2s path), lastStreamedChunk is non-empty so this NEVER fires (0 extra quota).
-  // If the primary stream lands on a congested Google TPU node (>1.5s with no chunk), this fires a hedged attempt immediately.
-  const directHttpPromise = new Promise<AssistantResponse>((resolve, reject) => {
-    const httpDelayMs = shouldPreferFirestoreBridge(hasVideoAttachment) ? 0 : hasAnyMedia ? 4500 : 1500;
-    const httpStartTimer = setTimeout(() => {
-      if (userAborted || completed || externalSignal?.aborted || lastStreamedChunk) {
-        reject(new Error("Aborted"));
-        return;
-      }
-      const primaryBaseUrl = getAiChatBaseUrl();
-      (async (): Promise<AssistantResponse> => {
+  // 1. Direct JSON HTTP endpoint (/api/gemini/chat) — adaptive tail-latency hedges at 1500ms & 3400ms:
+  // If SSE streaming starts within 1.5s (normal ~0.8s-1.2s path), lastStreamedChunk is non-empty so hedges NEVER fire (0 extra quota).
+  // If the primary stream hits a congested node (>1.5s / >3.4s with no chunk), fresh hedged attempts rescue latency well under 5s.
+  const fireDirectHttpHedge = (delayMs: number): Promise<AssistantResponse> =>
+    new Promise<AssistantResponse>((resolve, reject) => {
+      const httpStartTimer = setTimeout(() => {
         if (userAborted || completed || externalSignal?.aborted || lastStreamedChunk) {
-          throw new Error("Aborted");
+          reject(new Error("Aborted"));
+          return;
         }
-        const chatEndpoint = `${primaryBaseUrl}/api/gemini/chat`;
-        const chatController = new AbortController();
-        const onOuterAbort = () => {
-          try {
-            chatController.abort();
-          } catch {}
-        };
-        bridgeAbortController.signal.addEventListener("abort", onOuterAbort, { once: true });
-        const chatTimer = setTimeout(() => chatController.abort(), tierTimeoutMs);
-        try {
-          const response = await fetch(chatEndpoint, {
-            method: "POST",
-            headers: { "Content-Type": "text/plain;charset=UTF-8" },
-            body: JSON.stringify({
-              prompt: outgoingPrompt,
-              conversationHistory: compactedHistory.slice(hasHistoryMedia ? -5 : -3),
-              storeContext: scopedContext,
-              ...(hasAttachments ? { attachments: serializedAttachments } : {}),
-            }),
-            signal: chatController.signal,
-          });
-          clearTimeout(chatTimer);
-          bridgeAbortController.signal.removeEventListener("abort", onOuterAbort);
-          const contentType = response.headers.get("content-type") || "";
-          if (contentType.includes("application/json")) {
-            const data = await response.json().catch(() => ({}));
-            if (response.ok) {
-              lastHttpFailureAt = 0;
-              const rawReplyStr = String(data?.reply || "").trim();
-              const parsedHttp = extractAndStripAiActions(rawReplyStr);
-              const replyStr = parsedHttp.cleanText;
-              const httpA2ui = normalizeA2uiEnvelopes([
-                ...(Array.isArray(data?.a2uiMessages) ? data.a2uiMessages : []),
-                ...(Array.isArray(parsedHttp.a2uiMessages) ? parsedHttp.a2uiMessages : []),
-              ]);
-              const validatedHttpAction = validateClientAction(
-                data.action || parsedHttp.action || localActionCandidate,
-                prompt,
-                replyStr || rawReplyStr,
-                compactedContext
-              );
-              if (
-                (replyStr && !isTruncatedOrIncompleteAiReply(replyStr)) ||
-                validatedHttpAction ||
-                httpA2ui.length > 0
-              ) {
-                const payload: AssistantResponse = {
-                  reply: replyStr || rewriteFalseSuccessActionReply("", validatedHttpAction),
-                  action: validatedHttpAction,
-                  thought: data.thought || parsedHttp.thought || generateDynamicThought(prompt, replyStr, storeContext),
-                  ...(httpA2ui.length > 0 ? { a2uiMessages: httpA2ui } : {}),
-                };
-                if (!lastStreamedChunk) {
-                  if (httpA2ui.length > 0) emitA2ui(httpA2ui);
-                  if (payload.reply) emitChunk(payload.reply);
-                  safeComplete(payload);
-                  try {
-                    controller.abort();
-                  } catch {}
-                  return payload;
-                }
-                // Stream already started after 1.5s; stash this full response as an instant 0ms backup
-                // in case the active SSE stream drops or truncates mid-sentence, and defer to streamPromise.
-                hedgedChatPayload = payload;
-                throw new Error("Stream already active");
-              }
-            } else if (data?.error) {
-              lastFallbackError = String(data.error);
-              throw new Error(lastFallbackError);
-            }
+        const primaryBaseUrl = getAiChatBaseUrl();
+        (async (): Promise<AssistantResponse> => {
+          if (userAborted || completed || externalSignal?.aborted || lastStreamedChunk) {
+            throw new Error("Aborted");
           }
-          throw new Error(`Status ${response.status}`);
-        } catch (err) {
-          clearTimeout(chatTimer);
-          bridgeAbortController.signal.removeEventListener("abort", onOuterAbort);
-          throw err;
-        }
-      })().then(resolve, reject);
-    }, httpDelayMs);
+          const chatEndpoint = `${primaryBaseUrl}/api/gemini/chat`;
+          const chatController = new AbortController();
+          const onOuterAbort = () => {
+            try {
+              chatController.abort();
+            } catch {}
+          };
+          bridgeAbortController.signal.addEventListener("abort", onOuterAbort, { once: true });
+          const perAttemptChatTimeout = hasAnyMedia ? tierTimeoutMs : 6500;
+          const chatTimer = setTimeout(() => chatController.abort(), perAttemptChatTimeout);
+          try {
+            const response = await fetch(chatEndpoint, {
+              method: "POST",
+              headers: { "Content-Type": "text/plain;charset=UTF-8" },
+              body: JSON.stringify({
+                prompt: outgoingPrompt,
+                conversationHistory: compactedHistory.slice(hasHistoryMedia ? -5 : -3),
+                storeContext: scopedContext,
+                ...(hasAttachments ? { attachments: serializedAttachments } : {}),
+              }),
+              signal: chatController.signal,
+            });
+            clearTimeout(chatTimer);
+            bridgeAbortController.signal.removeEventListener("abort", onOuterAbort);
+            const contentType = response.headers.get("content-type") || "";
+            if (contentType.includes("application/json")) {
+              const data = await response.json().catch(() => ({}));
+              if (response.ok) {
+                lastHttpFailureAt = 0;
+                const rawReplyStr = String(data?.reply || "").trim();
+                const parsedHttp = extractAndStripAiActions(rawReplyStr);
+                const replyStr = parsedHttp.cleanText;
+                const httpA2ui = normalizeA2uiEnvelopes([
+                  ...(Array.isArray(data?.a2uiMessages) ? data.a2uiMessages : []),
+                  ...(Array.isArray(parsedHttp.a2uiMessages) ? parsedHttp.a2uiMessages : []),
+                ]);
+                const validatedHttpAction = validateClientAction(
+                  data.action || parsedHttp.action || localActionCandidate,
+                  prompt,
+                  replyStr || rawReplyStr,
+                  compactedContext
+                );
+                if (
+                  (replyStr && !isTruncatedOrIncompleteAiReply(replyStr)) ||
+                  validatedHttpAction ||
+                  httpA2ui.length > 0
+                ) {
+                  const payload: AssistantResponse = {
+                    reply: replyStr || rewriteFalseSuccessActionReply("", validatedHttpAction),
+                    action: validatedHttpAction,
+                    thought: data.thought || parsedHttp.thought || generateDynamicThought(prompt, replyStr, storeContext),
+                    ...(httpA2ui.length > 0 ? { a2uiMessages: httpA2ui } : {}),
+                  };
+                  if (!lastStreamedChunk) {
+                    if (httpA2ui.length > 0) emitA2ui(httpA2ui);
+                    if (payload.reply) emitChunk(payload.reply);
+                    safeComplete(payload);
+                    try {
+                      controller.abort();
+                    } catch {}
+                    return payload;
+                  }
+                  // Stream already started; stash this full response as an instant 0ms backup
+                  // in case the active SSE stream drops or truncates mid-sentence, and defer to streamPromise.
+                  hedgedChatPayload = payload;
+                  throw new Error("Stream already active");
+                }
+              } else if (data?.error) {
+                lastFallbackError = String(data.error);
+                throw new Error(lastFallbackError);
+              }
+            }
+            throw new Error(`Status ${response.status}`);
+          } catch (err) {
+            clearTimeout(chatTimer);
+            bridgeAbortController.signal.removeEventListener("abort", onOuterAbort);
+            throw err;
+          }
+        })().then(resolve, reject);
+      }, delayMs);
 
-    bridgeAbortController.signal.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(httpStartTimer);
-        reject(new Error("Aborted"));
-      },
-      { once: true }
-    );
-  });
+      bridgeAbortController.signal.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(httpStartTimer);
+          reject(new Error("Aborted"));
+        },
+        { once: true }
+      );
+    });
+
+  const httpDelayMs = shouldPreferFirestoreBridge(hasVideoAttachment) ? 0 : hasAnyMedia ? 4500 : 1500;
+  const directHttpPromise = fireDirectHttpHedge(httpDelayMs);
+  const secondaryHttpHedgePromise =
+    !hasAnyMedia && !shouldPreferFirestoreBridge(hasVideoAttachment)
+      ? fireDirectHttpHedge(3400)
+      : null;
 
   // 2. SSE Stream endpoint (/api/gemini/chat-stream) — streams live tokens immediately
   // Uses CORS-safelisted text/plain;charset=UTF-8 header so the browser sends POST immediately in 0ms without an OPTIONS preflight round-trip,
@@ -2638,14 +2646,14 @@ export async function askGeminiAssistantStream(
           }
           if (parsed.a2ui) {
             emitA2ui(parsed.a2ui);
-            refreshStreamTimeout(14000);
+            refreshStreamTimeout(hasAnyMedia ? 18000 : 8500);
           }
           if (parsed.chunk) {
             accumulatedRaw += parsed.chunk;
             const cleanDisplay = stripStreamingJsonTail(accumulatedRaw);
             if (cleanDisplay && !userAborted && !completed) {
               emitChunk(cleanDisplay);
-              refreshStreamTimeout(14000);
+              refreshStreamTimeout(hasAnyMedia ? 18000 : 8500);
             }
           }
           if (parsed.done) {
@@ -2939,7 +2947,12 @@ export async function askGeminiAssistantStream(
   });
 
   try {
-    const winner = await Promise.any([directHttpPromise, streamPromise, bridgePromise]);
+    const winner = await Promise.any([
+      directHttpPromise,
+      ...(secondaryHttpHedgePromise ? [secondaryHttpHedgePromise] : []),
+      streamPromise,
+      bridgePromise,
+    ]);
     if (!userAborted && !completed && !externalSignal?.aborted && String(winner?.reply || "").trim()) {
       emitChunk(winner.reply);
       safeComplete(winner);

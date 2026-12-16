@@ -395,9 +395,10 @@ export function buildUpdatePriceDialogA2ui(
  * Builds a compact interactive A2UI v0.9 "Add New Product" dialog Card.
  */
 export function buildAddProductDialogA2ui(
-  options: { surfaceId?: string } = {}
+  options: { surfaceId?: string; preselectedName?: string } = {}
 ): A2uiEnvelope[] {
   const surfaceId = options.surfaceId || "buzz_add_product_dialog";
+  const initialName = String(options.preselectedName || "").trim();
   const raw: A2uiEnvelope[] = [
     {
       version: BUZZ_A2UI_PROTOCOL_VERSION,
@@ -499,7 +500,7 @@ export function buildAddProductDialogA2ui(
         surfaceId,
         value: {
           form: {
-            name: "",
+            name: initialName,
             price: "",
             stock: "25",
             category: ["fresh"],
@@ -1348,7 +1349,7 @@ export function composeSmartA2uiForTurn(
     });
   }
 
-  // 3c. Generic Add New Product Dialog ("I need to add a new product", "add a product" with NO name/number)
+  // 3c. Generic or Named Incomplete Add New Product Dialog ("I need to add a new product", "Add ghop ghop")
   const wantsGenericAddProductDialog =
     !hasNumberInPrompt &&
     !mentionedProduct &&
@@ -1356,11 +1357,39 @@ export function composeSmartA2uiForTurn(
       cleanPrompt
     );
 
-  if (wantsGenericAddProductDialog) {
-    if (hasInteractiveMutationForm(existingA2ui, ["add_product", "create_product"])) {
+  const namedNewProductMatch =
+    !hasExisting &&
+    !hasNumberInPrompt &&
+    !mentionedProduct &&
+    !/\b(stock|price|expense|cost|udhar|udhaar|borrow|due|bill|role|admin|staff|category|fresh|frozen|cold\s*drinks?)\b/i.test(
+      pLower
+    )
+      ? cleanPrompt.match(
+          /^\s*(?:please\s+|can\s+you\s+)?(?:add|create)\s+(?:(?:a|an)\s+)?(?:new\s+(?:product|item)\s+(?:called|named)\s+)?["']?([A-Za-z0-9\u0980-\u09FF\u0900-\u097F][A-Za-z0-9\u0980-\u09FF\u0900-\u097F\s.&'-]{1,40})["']?\s*[.!?]?\s*$/i
+        )
+      : null;
+
+  const extractedNewProductName = namedNewProductMatch?.[1]?.trim() || "";
+  const isBlockedGenericPhrase = /^(?:a|an|the|new|product|item|products|items|some|more|it|this|that)$/i.test(
+    extractedNewProductName
+  );
+  const replyAsksProductDetails =
+    /\b(?:selling\s+price|initial\s+stock|category|what\s+price|which\s+category|how\s+much)\b/i.test(
+      replyText
+    );
+
+  if (wantsGenericAddProductDialog || (extractedNewProductName && !isBlockedGenericPhrase && replyAsksProductDetails)) {
+    if (hasInteractiveMutationForm(existingA2ui, ["add_product", "create_product", "choose_category", "choose_price", "choose_stock", "pick_option"])) {
       return undefined;
     }
-    return buildAddProductDialogA2ui({ surfaceId: `${surfaceId}_add_product` });
+    const prettyPrefill =
+      extractedNewProductName && extractedNewProductName === extractedNewProductName.toLowerCase()
+        ? extractedNewProductName.replace(/\b\w/g, (c) => c.toUpperCase())
+        : extractedNewProductName;
+    return buildAddProductDialogA2ui({
+      surfaceId: `${surfaceId}_add_product`,
+      ...(prettyPrefill ? { preselectedName: prettyPrefill } : {}),
+    });
   }
 
   // 3d. Generic Add Expense / Udhar Dialog ("I need to add an expense", "record an expense", "add udhar")
