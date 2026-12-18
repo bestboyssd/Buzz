@@ -1877,10 +1877,35 @@ test("normalizeA2uiEnvelopes self-heals buttonless ChoicePicker cards ('Category
   assert.deepEqual(autoData.updateDataModel.value, ["fresh"]);
 });
 
+test("synthesizeA2uiQuickPickFromReply stays silent on read-only low-stock/out-of-stock lookups even when ending with a restock offer or mentioning long product names", () => {
+  const storeContext = {
+    products: [
+      { id: "p1", name: "Dalpuri", price: 5, stock: 40, category: "frozen" },
+      { id: "p2", name: "Roll Base", price: 8, stock: 42, category: "frozen" },
+      { id: "p3", name: "BIG Matarsuti Kochuri", price: 15, stock: 0, category: "frozen" },
+    ],
+  };
 
+  const exactScreenshotReply = [
+    "Out of Stock (0 units):",
+    "• BIG Matarsuti Kochuri: 0 units remaining (₹15 sell / ₹11 buy)",
+    "",
+    "Low Stock (<= 50 units for frozen items):",
+    "• Dalpuri: 40 units remaining (₹5 sell / ₹3.5 buy)",
+    "• Roll Base: 42 units remaining (₹8 sell / ₹6 buy)",
+    "",
+    "Would you like to restock any of these items right now?",
+  ].join("\n");
 
-
-
-
-
+  const card = synthesizeA2uiQuickPickFromReply(
+    exactScreenshotReply,
+    "Which products are low on stock or out of stock right now?",
+    storeContext
+  );
+  assert.equal(
+    card,
+    undefined,
+    "Read-only low-stock lookup must NOT trigger 'How many units to add to BIG Matarsuti Kochuri?'"
+  );
+});
 

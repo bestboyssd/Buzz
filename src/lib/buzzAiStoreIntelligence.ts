@@ -1635,7 +1635,14 @@ export function buildEdgeAnalyticsPromptBridge(
 
   const lines: string[] = [];
 
-  if (wantsAnalytics && analytics) {
+  if (
+    wantsAnalytics &&
+    analytics &&
+    analytics.last30Days &&
+    analytics.today &&
+    analytics.last7Days &&
+    analytics.udharSummary
+  ) {
     const series = Array.isArray(analytics.dailySeries30d) ? analytics.dailySeries30d : [];
     const firstDate = series[0]?.date || "";
     const lastDate = series[series.length - 1]?.date || analytics.anchorDateIso;
@@ -1646,7 +1653,7 @@ export function buildEdgeAnalyticsPromptBridge(
     );
     const avgDailyProfit =
       activeDays.length > 0
-        ? round2(analytics.last30Days.netProfit / activeDays.length)
+        ? round2((analytics.last30Days.netProfit ?? 0) / activeDays.length)
         : 0;
     const topProds = (analytics.topProducts30d || [])
       .slice(0, 4)
@@ -1654,7 +1661,7 @@ export function buildEdgeAnalyticsPromptBridge(
       .join(", ");
 
     lines.push(
-      `30d Window (${firstDate}..${lastDate}, ${series.length}d full month): Rev ₹${analytics.last30Days.revenue} | COGS ₹${analytics.last30Days.cogs} | GrossProf ₹${analytics.last30Days.grossProfit} | Exp ₹${analytics.last30Days.expenses} | NetProf ₹${analytics.last30Days.netProfit} (${analytics.last30Days.marginPct}% margin, ${analytics.last30Days.billsCount} bills across ${activeDays.length}/30 active days, avg ₹${avgDailyProfit}/active day)`
+      `30d Window (${firstDate}..${lastDate}, ${series.length}d full month): Rev ₹${analytics.last30Days.revenue ?? 0} | COGS ₹${analytics.last30Days.cogs ?? 0} | GrossProf ₹${analytics.last30Days.grossProfit ?? 0} | Exp ₹${analytics.last30Days.expenses ?? 0} | NetProf ₹${analytics.last30Days.netProfit ?? 0} (${analytics.last30Days.marginPct ?? 0}% margin, ${analytics.last30Days.billsCount ?? 0} bills across ${activeDays.length}/30 active days, avg ₹${avgDailyProfit}/active day)`
     );
     if (peakDay) {
       lines.push(
@@ -1662,7 +1669,7 @@ export function buildEdgeAnalyticsPromptBridge(
       );
     }
     lines.push(
-      `Today: Rev ₹${analytics.today.revenue} (${analytics.today.billsCount} bills) | 7d: Rev ₹${analytics.last7Days.revenue}, NetProf ₹${analytics.last7Days.netProfit} | Udhar: ₹${analytics.udharSummary.totalOutstanding} (${analytics.udharSummary.activeCount} records)`
+      `Today: Rev ₹${analytics.today.revenue ?? 0} (${analytics.today.billsCount ?? 0} bills) | 7d: Rev ₹${analytics.last7Days.revenue ?? 0}, NetProf ₹${analytics.last7Days.netProfit ?? 0} | Udhar: ₹${analytics.udharSummary.totalOutstanding ?? 0} (${analytics.udharSummary.activeCount ?? 0} records)`
     );
     if (topProds) {
       lines.push(`Top 30d Items: ${topProds}`);

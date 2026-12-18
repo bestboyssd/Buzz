@@ -4379,12 +4379,25 @@ export function synthesizeA2uiQuickPickFromReply(
   const pLower = String(lastUserPrompt || "").toLowerCase();
   const recentLower = recentUserMessages.slice(-6).join(" ").toLowerCase();
 
-  // Never synthesize on refusals, errors, or pure analytics summaries
+  // Never synthesize on refusals, errors, pure analytics, or read-only lookup queries without write intent
   if (
     /\b(access\s+denied|cannot\s+change\s+role|not\s+authorized|permission\s+denied|sorry,?\s+i\s+can'?t)\b/i.test(
       rLower
     )
   ) {
+    return undefined;
+  }
+
+  const hasWriteIntentInPrompt =
+    /\b(add|create|new|restock|refill|update|set|change|edit|adjust|increase|decrease|reduce|delete|remove|suggest|recommend|which\s+(?:product|item|snack|drink)s?\s+(?:should|can)\s+i\s+add)\b/i.test(
+      pLower
+    );
+  const isReadOnlyLookupPrompt =
+    !hasWriteIntentInPrompt &&
+    /\b(which|what|show|list|check|tell\s+me|find|how\s+many|any|who)\b[^?\n]{0,80}\b(low\s+(?:on\s+)?stock|out\s+of\s+stock|stock|inventory|available|remaining|left|udhar|udhaar|credit|baki|sales?|revenue|profit|bills?|expenses?)\b/i.test(
+      pLower
+    );
+  if (isReadOnlyLookupPrompt) {
     return undefined;
   }
 
@@ -4484,14 +4497,17 @@ export function synthesizeA2uiQuickPickFromReply(
       /\b(?:what|which|enter|specify|provide|set|choose|tell\s+me)\b[^?\n]{0,45}\b(?:initial\s+|starting\s+|opening\s+|new\s+)?(?:stock(?:\s+quantity|\s+count|\s+level)?|quantity|qty|units?)\b/i.test(
         rLower
       ) ||
-      /\b(?:initial\s+|starting\s+|opening\s+)?(?:stock|quantity|qty)\b[^?\n]{0,35}\b(?:should|would|will|to\s+(?:add|restock|set|start)|for\s+)/i.test(
+      /\b(?:initial|starting|opening)\s+(?:stock|quantity|qty)\b[^?\n]{0,35}\b(?:should|would|will|to\s+(?:add|restock|set|start)|for\s+)/i.test(
+        rLower
+      ) ||
+      /\b(?:stock|quantity|qty)\b[^?\n]{0,35}\b(?:should|would|will|to\s+(?:add|restock|set|start))\b/i.test(
         rLower
       ) ||
       /\b(?:restock|refill)\b[^?\n]{0,30}\b(?:amount|quantity|qty|units?|stock|many)\b/i.test(
         rLower
       ) ||
       /(?:স্টক|পরিমাণ|কত\s*(?:টা|টি|পিস|ইউনিট)|स्टॉक|मात्रा)/i.test(reply)) &&
-    !/\b(?:how\s+many\s+(?:bills?|orders?|sales?|customers?|products?|items?\s+(?:are|do\s+we\s+have))|current\s+stock\s+is|stock\s+is\s+currently|left\s+in\s+stock)\b/i.test(
+    !/\b(?:how\s+many\s+(?:bills?|orders?|sales?|customers?|products?|items?\s+(?:are|do\s+we\s+have))|current\s+stock\s+is|stock\s+is\s+currently|left\s+in\s+stock|low\s+stock|out\s+of\s+stock)\b/i.test(
       rLower
     );
 

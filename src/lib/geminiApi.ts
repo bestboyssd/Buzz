@@ -2405,7 +2405,7 @@ export async function askGeminiAssistantStream(
     (m: any) => Array.isArray(m?.attachments) && m.attachments.length > 0
   );
   const hasAnyMedia = hasAttachments || hasHistoryMedia;
-  const tierTimeoutMs = hasAnyMedia ? 26000 : 9500;
+  const tierTimeoutMs = hasAnyMedia ? 26000 : 6000;
   let lastFallbackError = "";
   let hedgedChatPayload: AssistantResponse | null = null;
 
@@ -2421,9 +2421,9 @@ export async function askGeminiAssistantStream(
     }, ms);
   };
 
-  // 1. Direct JSON HTTP endpoint (/api/gemini/chat) — adaptive tail-latency hedges at 1500ms & 3400ms:
-  // If SSE streaming starts within 1.5s (normal ~0.8s-1.2s path), lastStreamedChunk is non-empty so hedges NEVER fire (0 extra quota).
-  // If the primary stream hits a congested node (>1.5s / >3.4s with no chunk), fresh hedged attempts rescue latency well under 5s.
+  // 1. Direct JSON HTTP fallback (/api/gemini/chat) — runs ONLY if SSE fails or fails to yield any chunk within 5s.
+  // Because the Cloudflare Worker already runs 0ms/900ms/1800ms internal Gemini hedging, skipping duplicate
+  // client hedges prevents quadratic 429 RPM exhaustion while keeping slow/failed SSE recovery intact.
   const fireDirectHttpHedge = (delayMs: number): Promise<AssistantResponse> =>
     new Promise<AssistantResponse>((resolve, reject) => {
       const httpStartTimer = setTimeout(() => {
@@ -2444,7 +2444,7 @@ export async function askGeminiAssistantStream(
             } catch {}
           };
           bridgeAbortController.signal.addEventListener("abort", onOuterAbort, { once: true });
-          const perAttemptChatTimeout = hasAnyMedia ? tierTimeoutMs : 6500;
+          const perAttemptChatTimeout = hasAnyMedia ? tierTimeoutMs : 5500;
           const chatTimer = setTimeout(() => chatController.abort(), perAttemptChatTimeout);
           try {
             const response = await fetch(chatEndpoint, {
@@ -2498,8 +2498,6 @@ export async function askGeminiAssistantStream(
                     } catch {}
                     return payload;
                   }
-                  // Stream already started; stash this full response as an instant 0ms backup
-                  // in case the active SSE stream drops or truncates mid-sentence, and defer to streamPromise.
                   hedgedChatPayload = payload;
                   throw new Error("Stream already active");
                 }
@@ -2527,12 +2525,9 @@ export async function askGeminiAssistantStream(
       );
     });
 
-  const httpDelayMs = shouldPreferFirestoreBridge(hasVideoAttachment) ? 0 : hasAnyMedia ? 4500 : 1500;
+  const httpDelayMs = shouldPreferFirestoreBridge(hasVideoAttachment) ? 0 : hasAnyMedia ? 8000 : 5000;
   const directHttpPromise = fireDirectHttpHedge(httpDelayMs);
-  const secondaryHttpHedgePromise =
-    !hasAnyMedia && !shouldPreferFirestoreBridge(hasVideoAttachment)
-      ? fireDirectHttpHedge(3400)
-      : null;
+  const secondaryHttpHedgePromise: Promise<AssistantResponse> | null = null;
 
   // 2. SSE Stream endpoint (/api/gemini/chat-stream) — streams live tokens immediately
   // Uses CORS-safelisted text/plain;charset=UTF-8 header so the browser sends POST immediately in 0ms without an OPTIONS preflight round-trip,
@@ -2608,14 +2603,9 @@ export async function askGeminiAssistantStream(
           attemptControllers.push({ abort: () => clearTimeout(timer) });
         });
 
-      const response = await Promise.any(
-        hasAnyMedia
-          ? [openHedgedStream(0)]
-          : [openHedgedStream(0), openHedgedStream(1000)]
-      ).catch((aggErr) => {
+      const response = await openHedgedStream(0).catch((err) => {
         lastHttpFailureAt = Date.now();
-        const firstErr = Array.isArray(aggErr?.errors) ? aggErr.errors[0] : aggErr;
-        throw firstErr || new Error("Stream endpoint failed");
+        throw err || new Error("Stream endpoint failed");
       });
 
       lastHttpFailureAt = 0;
@@ -2646,14 +2636,14 @@ export async function askGeminiAssistantStream(
           }
           if (parsed.a2ui) {
             emitA2ui(parsed.a2ui);
-            refreshStreamTimeout(hasAnyMedia ? 18000 : 8500);
+            refreshStreamTimeout(hasAnyMedia ? 18000 : 3800);
           }
           if (parsed.chunk) {
             accumulatedRaw += parsed.chunk;
             const cleanDisplay = stripStreamingJsonTail(accumulatedRaw);
             if (cleanDisplay && !userAborted && !completed) {
               emitChunk(cleanDisplay);
-              refreshStreamTimeout(hasAnyMedia ? 18000 : 8500);
+              refreshStreamTimeout(hasAnyMedia ? 18000 : 3800);
             }
           }
           if (parsed.done) {
@@ -2748,7 +2738,7 @@ export async function askGeminiAssistantStream(
             break;
           }
 
-          refreshStreamTimeout(14000);
+          refreshStreamTimeout(hasAnyMedia ? 16000 : 3800);
           buffer += decoder.decode(value, { stream: true });
           const lines = buffer.split("\n");
           buffer = lines.pop() || "";

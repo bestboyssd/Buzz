@@ -569,4 +569,16 @@ test("composeSmartA2uiForTurn builds a prefilled Add New Product dialog for name
   assert.deepEqual(dataEnv?.updateDataModel?.value?.form?.category, ["fresh"]);
 });
 
+test("buildEdgeAnalyticsPromptBridge handles partial analytics objects missing last30Days safely without throwing", () => {
+  const partialAnalytics = {
+    allTime: { totalRecordedBills: 1 },
+  } as unknown as AdminStoreAnalytics;
+
+  const result = buildEdgeAnalyticsPromptBridge("Show me profit chart for last 30 days", {
+    accessLevel: "admin",
+    analytics: partialAnalytics,
+    currentUser: { isAdmin: true, isSuperAdmin: false },
+  });
+  assert.equal(typeof result, "string");
+});
 

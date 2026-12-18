@@ -362,14 +362,30 @@ export function getStoreTodayStartTimestamp(): number {
   return startOfDayStore.getTime() - STORE_TZ_OFFSET_MINUTES * 60000;
 }
 
-// Query Live Store State from Firestore
-export async function getLiveStoreSnapshot(): Promise<StoreSnapshot> {
-  const timestamp = Date.now();
-  const todayStart = getStoreTodayStartTimestamp();
+const LIVE_SNAPSHOT_CACHE_TTL_MS = 30_000;
+let cachedLiveSnapshot: { data: StoreSnapshot; ts: number } | null = null;
+let inflightLiveSnapshotPromise: Promise<StoreSnapshot> | null = null;
 
-  if (!db) {
-    throw new Error("Firestore database is not initialized.");
+export function invalidateLiveStoreSnapshotCache(): void {
+  cachedLiveSnapshot = null;
+}
+
+// Query Live Store State from Firestore (30s TTL cached + in-flight deduplicated)
+export async function getLiveStoreSnapshot(): Promise<StoreSnapshot> {
+  if (cachedLiveSnapshot && Date.now() - cachedLiveSnapshot.ts < LIVE_SNAPSHOT_CACHE_TTL_MS) {
+    return cachedLiveSnapshot.data;
   }
+  if (inflightLiveSnapshotPromise) {
+    return inflightLiveSnapshotPromise;
+  }
+
+  inflightLiveSnapshotPromise = (async (): Promise<StoreSnapshot> => {
+    const timestamp = Date.now();
+    const todayStart = getStoreTodayStartTimestamp();
+
+    if (!db) {
+      throw new Error("Firestore database is not initialized.");
+    }
 
   const billsQuery = query(
     collection(db, "bills"),
@@ -558,22 +574,31 @@ export async function getLiveStoreSnapshot(): Promise<StoreSnapshot> {
     savedBuyPrices,
   });
 
-  return {
-    products,
-    bills,
-    recentBills: bills.slice(0, 20),
-    todayBills,
-    todayRevenue,
-    todayBillsCount,
-    expenses,
-    todayExpenseTotal,
-    accounts,
-    activityLogs,
-    securityAlerts,
-    syncConflicts,
-    analytics,
-    timestamp,
-  };
+    const snapshotResult: StoreSnapshot = {
+      products,
+      bills,
+      recentBills: bills.slice(0, 20),
+      todayBills,
+      todayRevenue,
+      todayBillsCount,
+      expenses,
+      todayExpenseTotal,
+      accounts,
+      activityLogs,
+      securityAlerts,
+      syncConflicts,
+      analytics,
+      timestamp,
+    };
+    cachedLiveSnapshot = { data: snapshotResult, ts: Date.now() };
+    return snapshotResult;
+  })();
+
+  try {
+    return await inflightLiveSnapshotPromise;
+  } finally {
+    inflightLiveSnapshotPromise = null;
+  }
 }
 
 // Fast 0ms Snapshot Hydration from Client Real-Time Context (strictly RBAC-enforced)
@@ -724,6 +749,7 @@ export async function executeStockUpdate(
     category: verifiedData.category,
   };
 
+  invalidateLiveStoreSnapshotCache();
   await logStoreActivity(
     "stock_modification",
     `Stock for "${updatedProduct.name}" changed from ${prevData.stock || 0} to ${newStock} (${quantityChange && quantityChange > 0 ? "+" : ""}${quantityChange || 0} units)`,
@@ -764,6 +790,7 @@ export async function executePriceUpdate(
     stock: Number(verifiedData.stock) || 0,
   };
 
+  invalidateLiveStoreSnapshotCache();
   await logStoreActivity(
     "price_modification",
     `Price of "${updatedProduct.name}" updated from ₹${prevData.price} to ₹${newPrice}`,
@@ -799,6 +826,7 @@ export async function executeAddProduct(
   const verifiedSnap = await getDoc(docRef);
   const created = verifiedSnap.data() || {};
 
+  invalidateLiveStoreSnapshotCache();
   await logStoreActivity(
     "product_creation",
     `New product "${data.name}" added to catalog with stock ${stock} at ₹${price}`,
@@ -832,6 +860,7 @@ export async function executeDeleteProduct(
   const name = snap.data().name || productId;
   await deleteDoc(productRef);
 
+  invalidateLiveStoreSnapshotCache();
   await logStoreActivity(
     "product_deletion",
     `Product "${name}" (#${productId}) was removed from catalog`,
@@ -874,6 +903,7 @@ export async function executeBillUpdate(
     }
   }
 
+  invalidateLiveStoreSnapshotCache();
   await logStoreActivity(
     "bill_edit",
     `Transaction #${billId.slice(0, 8)} total adjusted from ₹${oldTotal} to ₹${newTotal}. ${notes || ""}`,
@@ -932,6 +962,7 @@ export async function executeBillDelete(
   batch.delete(linkedUdhaarRef);
   await batch.commit();
 
+  invalidateLiveStoreSnapshotCache();
   await logStoreActivity(
     "bill_deletion",
     `Transaction #${billId.slice(0, 8)} (₹${total}) was voided and product stock restored.`,
@@ -2330,16 +2361,24 @@ function formatServerAdminIntelligenceSections(
       : undefined);
 
   const blocks: string[] = [];
-  if (analytics) {
+  if (
+    analytics &&
+    analytics.today &&
+    analytics.last7Days &&
+    analytics.last30Days &&
+    analytics.allTime &&
+    analytics.udharSummary
+  ) {
+    const series = Array.isArray(analytics.dailySeries30d) ? analytics.dailySeries30d : [];
     blocks.push(
-      `FINANCIAL ANALYTICS (anchor ${analytics.anchorDateIso}):
-- Today: Rev ₹${analytics.today.revenue} | Gross Profit ₹${analytics.today.grossProfit} | Exp ₹${analytics.today.expenses} | Net Profit ₹${analytics.today.netProfit} (${analytics.today.billsCount} bills)
-- Last 7 Days: Rev ₹${analytics.last7Days.revenue} | Gross Profit ₹${analytics.last7Days.grossProfit} | Exp ₹${analytics.last7Days.expenses} | Net Profit ₹${analytics.last7Days.netProfit} (${analytics.last7Days.billsCount} bills)
-- Last 30 Days: Rev ₹${analytics.last30Days.revenue} | COGS ₹${analytics.last30Days.cogs} | Gross Profit ₹${analytics.last30Days.grossProfit} | Exp ₹${analytics.last30Days.expenses} | Net Profit ₹${analytics.last30Days.netProfit} (${analytics.last30Days.billsCount} bills, Margin ${analytics.last30Days.marginPct}%)
-- All-Time (${analytics.allTime.oldestBillDateIso || "n/a"} to ${analytics.allTime.newestBillDateIso || "n/a"}): Rev ₹${analytics.allTime.revenue} | Net Profit ₹${analytics.allTime.netProfit} (${analytics.allTime.totalRecordedBills} total bills)
-- Active Udhar Outstanding: ₹${analytics.udharSummary.totalOutstanding} (${analytics.udharSummary.activeCount} records)
+      `FINANCIAL ANALYTICS (anchor ${analytics.anchorDateIso || "today"}):
+- Today: Rev ₹${analytics.today.revenue ?? 0} | Gross Profit ₹${analytics.today.grossProfit ?? 0} | Exp ₹${analytics.today.expenses ?? 0} | Net Profit ₹${analytics.today.netProfit ?? 0} (${analytics.today.billsCount ?? 0} bills)
+- Last 7 Days: Rev ₹${analytics.last7Days.revenue ?? 0} | Gross Profit ₹${analytics.last7Days.grossProfit ?? 0} | Exp ₹${analytics.last7Days.expenses ?? 0} | Net Profit ₹${analytics.last7Days.netProfit ?? 0} (${analytics.last7Days.billsCount ?? 0} bills)
+- Last 30 Days: Rev ₹${analytics.last30Days.revenue ?? 0} | COGS ₹${analytics.last30Days.cogs ?? 0} | Gross Profit ₹${analytics.last30Days.grossProfit ?? 0} | Exp ₹${analytics.last30Days.expenses ?? 0} | Net Profit ₹${analytics.last30Days.netProfit ?? 0} (${analytics.last30Days.billsCount ?? 0} bills, Margin ${analytics.last30Days.marginPct ?? 0}%)
+- All-Time (${analytics.allTime.oldestBillDateIso || "n/a"} to ${analytics.allTime.newestBillDateIso || "n/a"}): Rev ₹${analytics.allTime.revenue ?? 0} | Net Profit ₹${analytics.allTime.netProfit ?? 0} (${analytics.allTime.totalRecordedBills ?? 0} total bills)
+- Active Udhar Outstanding: ₹${analytics.udharSummary.totalOutstanding ?? 0} (${analytics.udharSummary.activeCount ?? 0} records)
 30-DAY DAILY PROFIT & SALES SERIES (date|label|rev|grossProfit|exp|netProfit|bills):
-${analytics.dailySeries30d.map((d) => `${d.date}|${d.label}|${d.revenue}|${d.grossProfit}|${d.expenses}|${d.netProfit}|${d.billsCount}`).join("\n")}`
+${series.map((d) => `${d.date}|${d.label}|${d.revenue}|${d.grossProfit}|${d.expenses}|${d.netProfit}|${d.billsCount}`).join("\n")}`
     );
   }
   if (qm) {
@@ -4208,14 +4247,11 @@ async function callCloudflareEdgeAiChat(
     storeContext: scopedEdgeCtx,
   });
 
-  const attemptControllers: Array<{ abort: () => void }> = [];
-  let settled = false;
+  const ctrl = new AbortController();
   const onExternalAbort = () => {
-    for (const c of attemptControllers) {
-      try {
-        c.abort();
-      } catch {}
-    }
+    try {
+      ctrl.abort();
+    } catch {}
   };
   if (externalSignal) {
     if (externalSignal.aborted) {
@@ -4224,76 +4260,40 @@ async function callCloudflareEdgeAiChat(
     externalSignal.addEventListener("abort", onExternalAbort, { once: true });
   }
 
-  const perAttemptTimeoutMs = hasAttachments ? 15000 : 8000;
-  const hedgeDelayMs = hasAttachments ? 5000 : 2100;
-
-  const fireAttempt = (delayMs: number) =>
-    new Promise<{ text: string; modelUsed: string; a2uiMessages?: unknown[] }>((resolve, reject) => {
-      const delayTimer = setTimeout(async () => {
-        if (settled || externalSignal?.aborted) {
-          reject(new Error("Aborted"));
-          return;
-        }
-        const ctrl = new AbortController();
-        attemptControllers.push(ctrl);
-        const reqTimeout = setTimeout(() => {
-          try {
-            ctrl.abort();
-          } catch {}
-        }, perAttemptTimeoutMs);
-        try {
-          const res = await fetch(`${CLOUDFLARE_EDGE_AI_URL}/api/gemini/chat`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            signal: ctrl.signal,
-            body: requestBody,
-          });
-          if (!res.ok) {
-            const errBody = await res.text().catch(() => "");
-            throw new Error(`Cloudflare Edge AI HTTP ${res.status}: ${errBody.slice(0, 140)}`);
-          }
-          const data: any = await res.json();
-          const reply = String(data?.reply || data?.text || "").trim();
-          const a2uiMessages = Array.isArray(data?.a2uiMessages) ? data.a2uiMessages : undefined;
-          if (!reply && (!a2uiMessages || a2uiMessages.length === 0)) {
-            throw new Error(String(data?.error || "Empty response from Cloudflare Edge AI."));
-          }
-          if (settled) {
-            reject(new Error("Already settled"));
-            return;
-          }
-          settled = true;
-          for (const c of attemptControllers) {
-            if (c !== ctrl) {
-              try {
-                c.abort();
-              } catch {}
-            }
-          }
-          const rawWithAction =
-            data?.action && typeof data.action === "object"
-              ? `${reply}\n\`\`\`action\n${JSON.stringify(data.action)}\n\`\`\``
-              : reply;
-          resolve({
-            text: rawWithAction,
-            modelUsed: String(data?.model || data?.modelUsed || "gemini-3.5-flash-lite"),
-            ...(a2uiMessages && a2uiMessages.length > 0 ? { a2uiMessages } : {}),
-          });
-        } catch (err) {
-          reject(err);
-        } finally {
-          clearTimeout(reqTimeout);
-        }
-      }, delayMs);
-      attemptControllers.push({ abort: () => clearTimeout(delayTimer) });
-    });
+  const reqTimeout = setTimeout(() => {
+    try {
+      ctrl.abort();
+    } catch {}
+  }, hasAttachments ? 16000 : 6500);
 
   try {
-    return await Promise.any([fireAttempt(0), fireAttempt(hedgeDelayMs)]);
-  } catch (aggErr: any) {
-    const firstErr = Array.isArray(aggErr?.errors) ? aggErr.errors[0] : aggErr;
-    throw firstErr || new Error("Cloudflare Edge AI request failed.");
+    const res = await fetch(`${CLOUDFLARE_EDGE_AI_URL}/api/gemini/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: ctrl.signal,
+      body: requestBody,
+    });
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => "");
+      throw new Error(`Cloudflare Edge AI HTTP ${res.status}: ${errBody.slice(0, 140)}`);
+    }
+    const data: any = await res.json();
+    const reply = String(data?.reply || data?.text || "").trim();
+    const a2uiMessages = Array.isArray(data?.a2uiMessages) ? data.a2uiMessages : undefined;
+    if (!reply && (!a2uiMessages || a2uiMessages.length === 0)) {
+      throw new Error(String(data?.error || "Empty response from Cloudflare Edge AI."));
+    }
+    const rawWithAction =
+      data?.action && typeof data.action === "object"
+        ? `${reply}\n\`\`\`action\n${JSON.stringify(data.action)}\n\`\`\``
+        : reply;
+    return {
+      text: rawWithAction,
+      modelUsed: String(data?.model || data?.modelUsed || "gemini-3.5-flash-lite"),
+      ...(a2uiMessages && a2uiMessages.length > 0 ? { a2uiMessages } : {}),
+    };
   } finally {
+    clearTimeout(reqTimeout);
     if (externalSignal) {
       externalSignal.removeEventListener("abort", onExternalAbort);
     }
@@ -4311,30 +4311,23 @@ async function streamCloudflareEdgeAiChat(
 ): Promise<{ text: string; modelUsed: string; action?: any; thought?: string; a2uiMessages?: unknown[] }> {
   const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
   const controller = new AbortController();
-  const hedgeController = new AbortController();
   const onExternalAbort = () => {
     try {
       controller.abort();
-    } catch {}
-    try {
-      hedgeController.abort();
     } catch {}
   };
   if (externalSignal) {
     if (externalSignal.aborted) {
       controller.abort();
-      hedgeController.abort();
     } else {
       externalSignal.addEventListener("abort", onExternalAbort, { once: true });
     }
   }
 
-  let receivedFirstPayload = false;
-  let winnerClaimed = false;
-  const streamHardTimeoutMs = hasAttachments ? 20000 : 9500;
+  const streamHardTimeoutMs = hasAttachments ? 20000 : 7500;
   const timeout = setTimeout(() => controller.abort(), streamHardTimeoutMs);
 
-  const runStreamAttempt = async () => {
+  try {
     const scopedEdgeCtx = buildScopedEdgeStoreContext(snapshot, prompt);
     const edgeBridge = buildEdgeAnalyticsPromptBridge(prompt, scopedEdgeCtx);
     const bridgedPrompt = `${String(prompt || "").trim().slice(0, 420)}${edgeBridge}`.slice(0, 1380);
@@ -4351,14 +4344,10 @@ async function streamCloudflareEdgeAiChat(
     });
     const contentType = res.headers.get("content-type") || "";
     if (!res.ok || !res.body || !contentType.includes("text/event-stream")) {
-      return await callCloudflareEdgeAiChat(
-        prompt,
-        snapshot,
-        conversationHistory,
-        attachments,
-        externalSignal
-      );
+      const errText = await res.text().catch(() => "");
+      throw new Error(`Cloudflare Edge AI HTTP ${res.status}: ${errText.slice(0, 140)}`);
     }
+
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
@@ -4368,43 +4357,34 @@ async function streamCloudflareEdgeAiChat(
     let doneThought = "";
     let doneA2uiMessages: unknown[] = [];
     let receivedDone = false;
+    let streamError = "";
     let modelUsed = "gemini-3.5-flash-lite";
 
     const consumeLine = (rawLine: string) => {
-      if (winnerClaimed) return;
       const trimmed = rawLine.trim();
       if (!trimmed || !trimmed.startsWith("data:")) return;
       const payloadStr = trimmed.replace(/^data:\s*/, "");
       if (!payloadStr || payloadStr === "[DONE]") return;
       try {
         const parsed = JSON.parse(payloadStr);
+        if (parsed.error && typeof parsed.error === "string") {
+          streamError = parsed.error;
+        }
         if (parsed.a2ui) {
           const batch = Array.isArray(parsed.a2ui) ? parsed.a2ui : [parsed.a2ui];
           if (batch.length > 0) {
-            receivedFirstPayload = true;
-            try {
-              hedgeController.abort();
-            } catch {}
             doneA2uiMessages = [...doneA2uiMessages, ...batch];
             if (onA2ui) onA2ui(batch);
           }
         }
         if (parsed.chunk && typeof parsed.chunk === "string") {
-          receivedFirstPayload = true;
-          try {
-            hedgeController.abort();
-          } catch {}
           fullOutput += parsed.chunk;
           if (!fullOutput.includes("```action") && !fullOutput.includes("```a2ui")) {
             onChunk(parsed.chunk);
           }
         }
         if (parsed.done) {
-          receivedFirstPayload = true;
           receivedDone = true;
-          try {
-            hedgeController.abort();
-          } catch {}
           if (typeof parsed.fullText === "string" && parsed.fullText.trim()) {
             doneText = parsed.fullText.trim();
           }
@@ -4424,9 +4404,9 @@ async function streamCloudflareEdgeAiChat(
       } catch {}
     };
 
-    const readTimeoutMs = hasAttachments ? 16000 : 7500;
+    const readTimeoutMs = hasAttachments ? 16000 : 4800;
     while (true) {
-      if (externalSignal?.aborted || winnerClaimed) {
+      if (externalSignal?.aborted) {
         try {
           await reader.cancel();
         } catch {}
@@ -4448,18 +4428,17 @@ async function streamCloudflareEdgeAiChat(
         consumeLine(line);
       }
     }
-    if (buffer.trim() && !winnerClaimed) {
+    if (buffer.trim()) {
       for (const line of buffer.split("\n")) {
         consumeLine(line);
       }
     }
 
-    if (winnerClaimed) {
-      throw new Error("Superseded by hedged backup");
-    }
-
     const baseText = (doneText || fullOutput).trim();
-    if ((!baseText && !doneAction && doneA2uiMessages.length === 0) || (!receivedDone && !externalSignal?.aborted)) {
+    if (!baseText && !doneAction && doneA2uiMessages.length === 0) {
+      throw new Error(streamError || "Edge AI stream returned empty response");
+    }
+    if (!receivedDone && !externalSignal?.aborted && !streamError) {
       return await callCloudflareEdgeAiChat(
         prompt,
         snapshot,
@@ -4468,10 +4447,6 @@ async function streamCloudflareEdgeAiChat(
         externalSignal
       );
     }
-    winnerClaimed = true;
-    try {
-      hedgeController.abort();
-    } catch {}
     const rawWithAction =
       doneAction && !baseText.includes("```action")
         ? `${baseText}\n\`\`\`action\n${JSON.stringify(doneAction)}\n\`\`\``
@@ -4483,57 +4458,8 @@ async function streamCloudflareEdgeAiChat(
       thought: doneThought,
       ...(doneA2uiMessages.length > 0 ? { a2uiMessages: doneA2uiMessages } : {}),
     };
-  };
-
-  // First-token hedge at 2200ms (non-media) so if the edge SSE stream stalls before emitting any token,
-  // a fresh hedged non-streaming call wins immediately and aborts the hung stream.
-  const hedgeDelayMs = hasAttachments ? 5500 : 2200;
-  let hedgeTimer: ReturnType<typeof setTimeout> | null = null;
-  const hedgePromise = new Promise<{
-    text: string;
-    modelUsed: string;
-    action?: any;
-    thought?: string;
-    a2uiMessages?: unknown[];
-  }>((resolve, reject) => {
-    hedgeTimer = setTimeout(() => {
-      if (receivedFirstPayload || winnerClaimed || externalSignal?.aborted) {
-        reject(new Error("Hedge unnecessary"));
-        return;
-      }
-      callCloudflareEdgeAiChat(
-        prompt,
-        snapshot,
-        conversationHistory,
-        attachments,
-        hedgeController.signal
-      )
-        .then((res) => {
-          if (receivedFirstPayload || winnerClaimed) {
-            reject(new Error("Stream already active"));
-            return;
-          }
-          winnerClaimed = true;
-          try {
-            controller.abort();
-          } catch {}
-          resolve(res);
-        })
-        .catch(reject);
-    }, hedgeDelayMs);
-  });
-
-  try {
-    return await Promise.any([runStreamAttempt(), hedgePromise]);
-  } catch (aggErr: any) {
-    const firstErr = Array.isArray(aggErr?.errors) ? aggErr.errors[0] : aggErr;
-    throw firstErr || new Error("Edge AI stream failed");
   } finally {
     clearTimeout(timeout);
-    if (hedgeTimer) clearTimeout(hedgeTimer);
-    try {
-      hedgeController.abort();
-    } catch {}
     if (externalSignal) {
       externalSignal.removeEventListener("abort", onExternalAbort);
     }
@@ -5099,7 +5025,13 @@ app.post("/api/gemini/chat", async (req, res) => {
       "Analyze the attached media (images/videos), extract any visible text or spoken audio, and summarize what is shown.";
     const status = getSafeStatusMessage(cleanPrompt);
 
-    // 1. Hydrate from Client Real-Time Context (0ms) or Retrieve Real Database State
+    const promptNeedsHistory =
+      /[\u0980-\u09FF\u0900-\u097F]/.test(cleanPrompt) ||
+      /\b(profit|margin|loss|revenue|sale|sales|chart|graph|trend|analytics|dashboard|report|summary|30|days|week|month|year|top|best|worst|udhar|udhaar|credit|baki|due|borrow|expense|cost|overview|performance|today|yesterday|compare|history|historical|bill|bills|order|orders|transaction|transactions|receipt|receipts|audit|activity|log|logs|who\s+(?:sold|made|billed|changed|modified|updated|added|restocked|deleted))\b/i.test(
+        cleanPrompt
+      );
+
+    // 1. Hydrate from Client Real-Time Context (0ms) or Retrieve Cached Database State only when required
     let snapshot: StoreSnapshot;
     const hydrated = hydrateSnapshotFromClientContext(req.body?.storeContext);
     if (hydrated) {
@@ -5109,13 +5041,13 @@ app.post("/api/gemini/chat", async (req, res) => {
           snapshot.currentUser?.isAdmin ||
           snapshot.currentUser?.isSuperAdmin
       );
-      if (
-        isHydratedAdmin &&
-        db &&
-        (snapshot.products.length === 0 ||
-          !snapshot.analytics ||
-          snapshot.analytics.allTime.totalRecordedBills === 0)
-      ) {
+      const missingRequiredHistory =
+        snapshot.products.length === 0 ||
+        (promptNeedsHistory &&
+          (!snapshot.analytics ||
+            !snapshot.analytics.last30Days ||
+            snapshot.analytics.allTime?.totalRecordedBills === 0));
+      if (isHydratedAdmin && db && missingRequiredHistory) {
         try {
           const liveSnap = await getLiveStoreSnapshot();
           if (
@@ -5266,7 +5198,13 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
     req.on("aborted", markClientDisconnected);
     res.on("close", markClientDisconnected);
 
-    // 1. Hydrate from Client Real-Time Context (0ms) or Fetch Database State
+    const promptNeedsHistory =
+      /[\u0980-\u09FF\u0900-\u097F]/.test(cleanPrompt) ||
+      /\b(profit|margin|loss|revenue|sale|sales|chart|graph|trend|analytics|dashboard|report|summary|30|days|week|month|year|top|best|worst|udhar|udhaar|credit|baki|due|borrow|expense|cost|overview|performance|today|yesterday|compare|history|historical|bill|bills|order|orders|transaction|transactions|receipt|receipts|audit|activity|log|logs|who\s+(?:sold|made|billed|changed|modified|updated|added|restocked|deleted))\b/i.test(
+        cleanPrompt
+      );
+
+    // 1. Hydrate from Client Real-Time Context (0ms) or Fetch Cached Database State only when required
     let snapshot: StoreSnapshot;
     const hydrated = hydrateSnapshotFromClientContext(req.body?.storeContext);
     if (hydrated) {
@@ -5276,13 +5214,13 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
           snapshot.currentUser?.isAdmin ||
           snapshot.currentUser?.isSuperAdmin
       );
-      if (
-        isHydratedAdmin &&
-        db &&
-        (snapshot.products.length === 0 ||
-          !snapshot.analytics ||
-          snapshot.analytics.allTime.totalRecordedBills === 0)
-      ) {
+      const missingRequiredHistory =
+        snapshot.products.length === 0 ||
+        (promptNeedsHistory &&
+          (!snapshot.analytics ||
+            !snapshot.analytics.last30Days ||
+            snapshot.analytics.allTime?.totalRecordedBills === 0));
+      if (isHydratedAdmin && db && missingRequiredHistory) {
         try {
           const liveSnap = await getLiveStoreSnapshot();
           if (
