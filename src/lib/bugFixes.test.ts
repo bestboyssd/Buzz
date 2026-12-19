@@ -1,6 +1,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { sanitizeLatexAndMathFormatting, hasDisallowedTranscriptScript } from "./geminiApi";
+import {
+  sanitizeLatexAndMathFormatting,
+  hasDisallowedTranscriptScript,
+  resolveClientStreamHedgeStrategy,
+} from "./geminiApi";
 import { normalizeAndDedupeBills } from "./BillsContext";
 import { getInitialBundledVersion } from "./versionCheck";
 
@@ -59,7 +63,40 @@ describe("Bug Fix Regression Suite", () => {
     assert.equal(hasDisallowedTranscriptScript("வணக்கம்"), true);
   });
 
-  it("reports bundled app version as 1.4.6", () => {
-    assert.equal(getInitialBundledVersion(), "1.4.6");
+  it("reports bundled app version as 1.4.7", () => {
+    assert.equal(getInitialBundledVersion(), "1.4.7");
+  });
+
+  it("avoids duplicate client SSE and early HTTP hedges against Cloudflare Workers that hedge internally", () => {
+    const workerText = resolveClientStreamHedgeStrategy({
+      baseUrl: "https://buzz-ai.dassusuman2009.workers.dev",
+      hasAnyMedia: false,
+      preferFirestoreBridge: false,
+    });
+    assert.deepEqual(workerText.streamDelaysMs, [0]);
+    assert.ok(workerText.httpBackupDelayMs >= 4000);
+
+    const workerMedia = resolveClientStreamHedgeStrategy({
+      baseUrl: "https://buzz-ai-exp.dassusuman2009.workers.dev",
+      hasAnyMedia: true,
+      preferFirestoreBridge: false,
+    });
+    assert.deepEqual(workerMedia.streamDelaysMs, [0]);
+    assert.ok(workerMedia.httpBackupDelayMs >= 7000);
+
+    const localExpressText = resolveClientStreamHedgeStrategy({
+      baseUrl: "",
+      hasAnyMedia: false,
+      preferFirestoreBridge: false,
+    });
+    assert.deepEqual(localExpressText.streamDelaysMs, [0, 1100]);
+    assert.equal(localExpressText.httpBackupDelayMs, 2200);
+
+    const bridgeFallback = resolveClientStreamHedgeStrategy({
+      baseUrl: "https://buzz-ai.dassusuman2009.workers.dev",
+      hasAnyMedia: false,
+      preferFirestoreBridge: true,
+    });
+    assert.equal(bridgeFallback.httpBackupDelayMs, 0);
   });
 });

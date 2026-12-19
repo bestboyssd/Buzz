@@ -915,7 +915,8 @@ function compileCompactA2uiCardToEnvelopes(
  */
 export function normalizeA2uiEnvelopes(
   rawEnvelopes: readonly unknown[],
-  fallbackSurfaceId: string = "buzz_surface"
+  fallbackSurfaceId: string = "buzz_surface",
+  existingSurfaceIds: ReadonlySet<string> = new Set<string>()
 ): A2uiEnvelope[] {
   if (!Array.isArray(rawEnvelopes) || rawEnvelopes.length === 0) return [];
 
@@ -931,7 +932,7 @@ export function normalizeA2uiEnvelopes(
 
   const normalized: A2uiEnvelope[] = [];
   const createdSurfaces = new Set<string>();
-  const acceptedSurfaces: string[] = [];
+  const acceptedSurfaces: string[] = Array.from(existingSurfaceIds);
   const customRootAliasBySurface = new Map<string, string>();
   const productCategoryDataPathsBySurface = new Map<string, Set<string>>();
   const selfHealedPickersBySurface = new Map<string, Array<{ path: string; defaultValue: string }>>();
@@ -940,6 +941,7 @@ export function normalizeA2uiEnvelopes(
 
   const acceptSurfaceId = (candidateId: string): string | null => {
     const clean = String(candidateId || fallbackSurfaceId).trim() || fallbackSurfaceId;
+    if (existingSurfaceIds.has(clean)) return clean;
     if (acceptedSurfaces.includes(clean)) {
       return clean;
     }
@@ -953,6 +955,7 @@ export function normalizeA2uiEnvelopes(
   const ensureSurfaceCreated = (surfaceId: string) => {
     if (!createdSurfaces.has(surfaceId)) {
       createdSurfaces.add(surfaceId);
+      if (existingSurfaceIds.has(surfaceId)) return;
       normalized.push({
         version: BUZZ_A2UI_PROTOCOL_VERSION,
         createSurface: {
@@ -981,18 +984,20 @@ export function normalizeA2uiEnvelopes(
       }
       if (!createdSurfaces.has(surfaceId)) {
         createdSurfaces.add(surfaceId);
-        const createMsg: A2uiCreateSurfaceMessage = {
-          version: BUZZ_A2UI_PROTOCOL_VERSION,
-          createSurface: {
-            surfaceId,
-            catalogId: BUZZ_A2UI_CATALOG_ID,
-            ...(isPlainRecord(rawCreate.theme) ? { theme: rawCreate.theme } : {}),
-            ...(typeof rawCreate.sendDataModel === "boolean"
-              ? { sendDataModel: rawCreate.sendDataModel }
-              : {}),
-          },
-        };
-        normalized.push(createMsg);
+        if (!existingSurfaceIds.has(surfaceId)) {
+          const createMsg: A2uiCreateSurfaceMessage = {
+            version: BUZZ_A2UI_PROTOCOL_VERSION,
+            createSurface: {
+              surfaceId,
+              catalogId: BUZZ_A2UI_CATALOG_ID,
+              ...(isPlainRecord(rawCreate.theme) ? { theme: rawCreate.theme } : {}),
+              ...(typeof rawCreate.sendDataModel === "boolean"
+                ? { sendDataModel: rawCreate.sendDataModel }
+                : {}),
+            },
+          };
+          normalized.push(createMsg);
+        }
       }
       continue;
     }
@@ -2858,6 +2863,15 @@ const POS_MUTATION_ACTION_NAMES = new Set([
   "revoke_admin",
 ]);
 
+const STOCK_MUTATION_ACTION_NAMES = new Set([
+  "update_stock",
+  "submit_restock",
+  "restock",
+  "restock_product",
+  "adjust_stock",
+  "add_stock",
+]);
+
 const PRIMARY_OWNER_EMAIL = "suman.das.199972@gmail.com";
 
 /**
@@ -2931,10 +2945,21 @@ export function classifyAndValidateA2uiAction(
     }
   }
 
-  // 3. Detect direct POS store mutations (skipped when sendAsMessage is true so quick-pick
-  // cards auto-send a natural message to Buzz AI instead of mutating silently)
-  const forceSendAsMessage = ctx.sendAsMessage === true;
+  // Stock input cards are clarification steps. Route verified admin selections through Buzz AI
+  // so it prepares a separate native mutation confirmation card; block non-admins immediately.
   const ctxActionType = firstString(ctx, ["actionType", "type"]).toLowerCase().replace(/[\s-]+/g, "_");
+  const isStockMutationSubmission =
+    STOCK_MUTATION_ACTION_NAMES.has(normalizedName) ||
+    STOCK_MUTATION_ACTION_NAMES.has(ctxActionType);
+  if (isStockMutationSubmission && !options.isRealAdmin) {
+    return {
+      kind: "blocked",
+      reason:
+        "Access Denied: Only permanent Administrators can execute store inventory, pricing, expense, or billing modifications.",
+    };
+  }
+  const forceSendAsMessage = ctx.sendAsMessage === true || isStockMutationSubmission;
+  // 3. Detect direct POS store mutations (skipped for follow-up card submissions).
   const effectiveMutationKey = forceSendAsMessage
     ? ""
     : POS_MUTATION_ACTION_NAMES.has(normalizedName)
@@ -3397,16 +3422,16 @@ export function classifyAndValidateA2uiAction(
     normalizedName === "choose_stock" ||
     normalizedName === "pick_stock" ||
     normalizedName === "select_stock" ||
-    (forceSendAsMessage &&
-      (normalizedName === "submit_restock" ||
-        normalizedName === "update_stock" ||
-        normalizedName === "add_stock" ||
-        normalizedName === "restock"));
+    (forceSendAsMessage && isStockMutationSubmission);
 
   if (isStockPick) {
+    const explicitTargetStock = firstNumber(ctx, ["newStock", "new_stock", "targetStock"]);
+    const hasExplicitTargetStock = Number.isFinite(explicitTargetStock);
     const qtyNum = firstNumber(ctx, [
       "quantity",
       "quantityChange",
+      "restockQty",
+      "addQty",
       "qty",
       "units",
       "stock",
@@ -3414,6 +3439,7 @@ export function classifyAndValidateA2uiAction(
       "choice",
       "selection",
       "value",
+      ...(hasExplicitTargetStock ? [] : ["newStock", "new_stock", "targetStock"]),
     ]);
     if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
       return {
@@ -3440,6 +3466,8 @@ export function classifyAndValidateA2uiAction(
       details.push(`stock ${roundedQty}`);
       if (category) details.push(`${category} category`);
       prompt = `Add ${productName} with ${details.join(", ")}`;
+    } else if (hasExplicitTargetStock && productName) {
+      prompt = `Set stock of ${productName} to ${Math.round(explicitTargetStock)} units`;
     } else if (productName) {
       prompt = `Add ${roundedQty} stock to ${productName}`;
     } else {

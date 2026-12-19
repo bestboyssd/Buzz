@@ -79,10 +79,11 @@ export interface BuzzA2uiMessageSurfaceProps {
   isExecuting?: boolean;
   actionApplied?: boolean;
   statusNotice?: { tone: "success" | "error" | "info"; text: string } | null;
-  onAction: (payload: A2uiActionEventPayload) => void;
+  onAction?: (payload: A2uiActionEventPayload) => void;
+  onActionForMessage?: (messageId: string, payload: A2uiActionEventPayload) => void;
 }
 
-export const BuzzA2uiMessageSurface: React.FC<BuzzA2uiMessageSurfaceProps> = ({
+export const BuzzA2uiMessageSurface: React.FC<BuzzA2uiMessageSurfaceProps> = React.memo(({
   messageId,
   a2uiMessages,
   isStreaming = false,
@@ -90,9 +91,12 @@ export const BuzzA2uiMessageSurface: React.FC<BuzzA2uiMessageSurfaceProps> = ({
   actionApplied = false,
   statusNotice = null,
   onAction,
+  onActionForMessage,
 }) => {
   const onActionRef = useRef(onAction);
   onActionRef.current = onAction;
+  const onActionForMessageRef = useRef(onActionForMessage);
+  onActionForMessageRef.current = onActionForMessage;
 
   const [dismissedSurfaces, setDismissedSurfaces] = useState<Set<string>>(
     () => new Set()
@@ -151,7 +155,7 @@ export const BuzzA2uiMessageSurface: React.FC<BuzzA2uiMessageSurfaceProps> = ({
             return next;
           });
         }
-        onActionRef.current({
+        const payload: A2uiActionEventPayload = {
           name,
           surfaceId,
           sourceComponentId: action.sourceComponentId,
@@ -160,7 +164,12 @@ export const BuzzA2uiMessageSurface: React.FC<BuzzA2uiMessageSurfaceProps> = ({
             action.context && typeof action.context === "object"
               ? { ...action.context }
               : {},
-        });
+        };
+        if (onActionForMessageRef.current) {
+          onActionForMessageRef.current(messageId, payload);
+        } else {
+          onActionRef.current?.(payload);
+        }
       },
       {
         version: "v0.9",
@@ -302,4 +311,4 @@ export const BuzzA2uiMessageSurface: React.FC<BuzzA2uiMessageSurfaceProps> = ({
       </div>
     </BuzzA2uiErrorBoundary>
   );
-};
+});

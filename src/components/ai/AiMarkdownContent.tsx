@@ -1,5 +1,5 @@
 import React from "react";
-import { sanitizeLatexAndMathFormatting } from "../../lib/geminiApi";
+import { sanitizeLatexAndMathFormatting } from "../../lib/gemini/latexSanitizer";
 
 export function renderInlineTokens(text: string): React.ReactNode[] {
   if (!text) return [];
@@ -54,7 +54,7 @@ export function renderInlineTokens(text: string): React.ReactNode[] {
   });
 }
 
-export function MarkdownContent({
+export const MarkdownContent = React.memo(function MarkdownContent({
   text,
   isStreaming = false,
 }: {
@@ -285,4 +285,4 @@ export function MarkdownContent({
   flushTable(lines.length);
 
   return <div className="space-y-1 break-words [overflow-wrap:anywhere] [word-break:break-word] min-w-0 max-w-full w-full">{renderedElements}</div>;
-}
+});

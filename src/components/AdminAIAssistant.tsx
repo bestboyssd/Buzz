@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from "react";
+import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { motion, AnimatePresence } from "motion/react";
 import { computeLiveThinkingSeconds, computeFinalThoughtSeconds } from "../lib/thinkingTimer";
@@ -18,7 +18,10 @@ import {
   type A2uiActionEventPayload,
 } from "../lib/a2uiProtocol";
 import { BuzzA2uiMessageSurface } from "./ai/BuzzA2uiMessageSurface";
-import { buildRoleAwareStoreContext } from "../lib/buzzAiStoreIntelligence";
+import {
+  buildRoleAwareStoreContext,
+  isCasualConversationalPrompt,
+} from "../lib/buzzAiStoreIntelligence";
 import {
   composeSmartA2uiForTurn,
   isSpuriousActionOnReadOnlyPrompt,
@@ -346,9 +349,11 @@ export function AdminAIAssistant({
         typeof m.a2uiStatus === "object" &&
         typeof m.a2uiStatus.text === "string" &&
         m.a2uiStatus.text.trim() &&
-        (m.a2uiStatus.tone === "success" || m.a2uiStatus.tone === "info")
+        (m.a2uiStatus.tone === "success" ||
+          m.a2uiStatus.tone === "error" ||
+          m.a2uiStatus.tone === "info")
           ? {
-              tone: m.a2uiStatus.tone as "success" | "info",
+              tone: m.a2uiStatus.tone as "success" | "error" | "info",
               text: m.a2uiStatus.text.trim(),
             }
           : undefined;
@@ -839,6 +844,7 @@ export function AdminAIAssistant({
   } | null>(null);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [executingActionId, setExecutingActionId] = useState<string | null>(null);
+  const executingActionIdRef = useRef<string | null>(null);
   const [expandedThoughts, setExpandedThoughts] = useState<Record<string, boolean>>({});
   const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
 
@@ -2816,6 +2822,38 @@ export function AdminAIAssistant({
     let watchdogSettled = false;
     let firstTokenTime = 0;
     let lastReportedSec = 0;
+    let pendingChunkText = "";
+    let pendingChunkElapsedSec = 0;
+    let chunkRafId: number | null = null;
+    const cancelPendingChunkFlush = () => {
+      if (chunkRafId !== null && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(chunkRafId);
+      }
+      chunkRafId = null;
+      pendingChunkText = "";
+    };
+    const flushPendingChunk = () => {
+      chunkRafId = null;
+      if (watchdogSettled || abortController.signal.aborted) return;
+      const chunkToApply = pendingChunkText;
+      const elapsedToApply = pendingChunkElapsedSec;
+      pendingChunkText = "";
+      if (!chunkToApply && !elapsedToApply) return;
+      setMessages((prev) =>
+        prev.map((msg) =>
+          msg.id === assistantMsgId
+            ? {
+                ...msg,
+                content: chunkToApply || msg.content,
+                isStreaming: true,
+                thoughtDuration: elapsedToApply,
+              }
+            : msg
+        )
+      );
+      scrollToBottom(false);
+    };
+    abortController.signal.addEventListener("abort", cancelPendingChunkFlush, { once: true });
     const stopwatchTimer = window.setInterval(() => {
       if (watchdogSettled || firstTokenTime > 0 || abortController.signal.aborted) return;
       const elapsedSec = computeLiveThinkingSeconds(sendStartTime, Date.now());
@@ -2835,6 +2873,7 @@ export function AdminAIAssistant({
     const handleWatchdogExpire = () => {
       if (watchdogSettled || abortController.signal.aborted) return;
       watchdogSettled = true;
+      cancelPendingChunkFlush();
       window.clearInterval(stopwatchTimer);
       activeStopwatchRef.current = null;
       activeWatchdogRef.current = null;
@@ -2874,7 +2913,9 @@ export function AdminAIAssistant({
 
     let historyPayload: ConversationTurnInput[] = [];
     try {
-      historyPayload = cleanedPrevMessages
+      historyPayload = isCasualConversationalPrompt(promptText)
+        ? []
+        : cleanedPrevMessages
         .filter(
           (m) =>
             m.id !== "welcome-system-msg" &&
@@ -2939,7 +2980,7 @@ export function AdminAIAssistant({
           };
         });
 
-      // Compute turn-specific role-aware context (runs full historical search for Admins across ALL bills, Udhar, stock audit logs, expenses, alerts; strictly stripped for Standard Staff)
+      // Compute only the role-aware data requested by this turn; casual chat skips store history.
       const turnStoreContext: StoreContext = buildRoleAwareStoreContext({
         products,
         bills,
@@ -2969,23 +3010,20 @@ export function AdminAIAssistant({
           const elapsedSec = firstTokenTime
             ? computeFinalThoughtSeconds(sendStartTime, firstTokenTime)
             : computeLiveThinkingSeconds(sendStartTime, Date.now());
-          setMessages((prev) =>
-            prev.map((msg) =>
-              msg.id === assistantMsgId
-                ? {
-                    ...msg,
-                    content: cleanChunkText || msg.content,
-                    isStreaming: true,
-                    thoughtDuration: elapsedSec,
-                  }
-                : msg
-            )
-          );
-          scrollToBottom(false);
+          pendingChunkText = cleanChunkText || pendingChunkText;
+          pendingChunkElapsedSec = elapsedSec;
+          if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+            if (chunkRafId === null) {
+              chunkRafId = window.requestAnimationFrame(flushPendingChunk);
+            }
+          } else {
+            flushPendingChunk();
+          }
         },
         (finalPayload) => {
           if (watchdogSettled || abortController.signal.aborted) return;
           watchdogSettled = true;
+          cancelPendingChunkFlush();
           if (!firstTokenTime) {
             firstTokenTime = Date.now();
           }
@@ -3188,10 +3226,10 @@ export function AdminAIAssistant({
         attachmentsToSend,
         (incomingEnvelopes) => {
           if (watchdogSettled || abortController.signal.aborted) return;
-          const normalizedBatch = normalizeA2uiEnvelopes(
-            incomingEnvelopes,
-            `buzz_${assistantMsgId}`
-          );
+          // askGeminiAssistantStream already normalizes each incremental batch while
+          // preserving surfaces created by earlier SSE frames. Re-normalizing each
+          // batch here would insert a duplicate createSurface for updateComponents.
+          const normalizedBatch = incomingEnvelopes;
           if (normalizedBatch.length === 0) return;
           window.clearTimeout(watchdogTimer);
           watchdogTimer = window.setTimeout(handleWatchdogExpire, watchdogMs);
@@ -3223,6 +3261,7 @@ export function AdminAIAssistant({
       // Safeguard: if askGeminiAssistantStream resolved without triggering onComplete, finalize any streamed content
       if (!watchdogSettled && !abortController.signal.aborted) {
         watchdogSettled = true;
+        cancelPendingChunkFlush();
         window.clearTimeout(watchdogTimer);
         window.clearInterval(stopwatchTimer);
         activeStopwatchRef.current = null;
@@ -3270,6 +3309,7 @@ export function AdminAIAssistant({
     } catch (err: any) {
       if (watchdogSettled || abortController.signal.aborted) return;
       watchdogSettled = true;
+      cancelPendingChunkFlush();
       window.clearTimeout(watchdogTimer);
       window.clearInterval(stopwatchTimer);
       activeStopwatchRef.current = null;
@@ -3347,11 +3387,15 @@ export function AdminAIAssistant({
   const handleExecuteAction = async (
     messageId: string,
     action: AssistantAction
-  ) => {
-    if (!action) return;
+  ): Promise<boolean> => {
+    if (!action || executingActionIdRef.current) return false;
+    const currentMessage = messagesRef.current.find((msg) => msg.id === messageId);
+    if (currentMessage?.actionApplied) return false;
+    executingActionIdRef.current = messageId;
     triggerHaptic("heavy");
     setExecutingActionId(messageId);
 
+    let succeeded = false;
     try {
       if (!isRealAdmin) {
         throw new Error(
@@ -4165,13 +4209,16 @@ export function AdminAIAssistant({
         triggerHaptic("success");
         if (onProductUpdated) onProductUpdated();
       }
+      succeeded = true;
     } catch (e: any) {
       console.error("Action execution failed:", e);
       setErrorMessage(`Action failed: ${e.message || e}`);
       triggerHaptic("heavy");
     } finally {
+      executingActionIdRef.current = null;
       setExecutingActionId(null);
     }
+    return succeeded;
   };
 
   // Route interactive A2UI component actions through Buzz POS security, caps, and validation guards
@@ -4179,7 +4226,9 @@ export function AdminAIAssistant({
     messageId: string,
     actionPayload: A2uiActionEventPayload
   ) => {
+    if (executingActionIdRef.current === messageId) return;
     const targetMsg = messages.find((m) => m.id === messageId);
+    if (targetMsg?.actionApplied) return;
     const liveContext = {
       products,
       recentBills: bills,
@@ -4218,8 +4267,13 @@ export function AdminAIAssistant({
         delete next[messageId];
         return next;
       });
-      await handleExecuteAction(messageId, route.action as unknown as AssistantAction);
-      const nextStatus = { tone: "success" as const, text: route.summary };
+      const applied = await handleExecuteAction(
+        messageId,
+        route.action as unknown as AssistantAction
+      );
+      const nextStatus = applied
+        ? { tone: "success" as const, text: route.summary }
+        : { tone: "error" as const, text: "Update failed. Check the error message and try again." };
       setA2uiStatusByMessage((prev) => ({
         ...prev,
         [messageId]: nextStatus,
@@ -4251,6 +4305,15 @@ export function AdminAIAssistant({
     setMessages(updatedWithStatus);
     handleSendMessage(route.prompt);
   };
+
+  const handleA2uiActionRef = useRef(handleA2uiAction);
+  handleA2uiActionRef.current = handleA2uiAction;
+  const handleStableA2uiSurfaceAction = useCallback(
+    (targetMsgId: string, actionPayload: A2uiActionEventPayload) => {
+      void handleA2uiActionRef.current(targetMsgId, actionPayload);
+    },
+    []
+  );
 
   const handleClearHistory = () => {
     triggerHaptic("medium");
@@ -4952,7 +5015,15 @@ export function AdminAIAssistant({
                         );
 
                         if (!keepVisibleInHistory && (!isLatestMessage || isAlreadyConfirmed)) {
-                          if (status && status.tone !== "error") {
+                          if (status?.tone === "error") {
+                            return (
+                              <div className="mt-2.5 flex items-center gap-1.5 text-xs font-medium text-rose-700 dark:text-rose-300">
+                                <AlertTriangle size={13} className="shrink-0" />
+                                <span>{status.text}</span>
+                              </div>
+                            );
+                          }
+                          if (status) {
                             return (
                               <div className="mt-2.5 flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
                                 <CheckCircle2 size={13} className="text-emerald-500 shrink-0" />
@@ -4984,7 +5055,7 @@ export function AdminAIAssistant({
                             isExecuting={executingActionId === msg.id}
                             actionApplied={Boolean(msg.actionApplied)}
                             statusNotice={status}
-                            onAction={(payload) => handleA2uiAction(msg.id, payload)}
+                            onActionForMessage={handleStableA2uiSurfaceAction}
                           />
                         );
                       })()}

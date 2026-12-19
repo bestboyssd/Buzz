@@ -5,6 +5,7 @@ import {
   BASIC_COMPONENTS,
   V09_SPEC_FUNCTIONS,
 } from "@a2ui/web_core/v0_9/basic_catalog";
+import { isFastGeneralQuestion } from "./adminAccountUtils";
 import { buzzA2uiCatalog } from "../components/ai/a2uiCatalog";
 import {
   BUZZ_A2UI_CATALOG_ID,
@@ -256,13 +257,27 @@ test("classifyAndValidateA2uiAction enforces isRealAdmin, role-change RBAC, and 
   );
   assert.equal(overExpenseRes.kind, "blocked");
 
-  // 5. Valid admin restock -> pos_mutation routed through validateAction
-  let validatorCalled = false;
-  const validRes = classifyAndValidateA2uiAction(
+  // 5a. Valid admin restock form -> routes via Buzz AI follow-up before any POS confirmation
+  const validStockFollowup = classifyAndValidateA2uiAction(
     {
       name: "submit_restock",
       surfaceId: "s1",
       context: { productName: "Paratha", quantityChange: "50" },
+    },
+    { isRealAdmin: true, storeContext }
+  );
+  assert.equal(validStockFollowup.kind, "agent_followup");
+  if (validStockFollowup.kind === "agent_followup") {
+    assert.equal(validStockFollowup.prompt, "Add 50 stock to Paratha");
+  }
+
+  // 5b. Valid admin POS mutation (update_price) -> pos_mutation routed through validateAction
+  let validatorCalled = false;
+  const validPriceRes = classifyAndValidateA2uiAction(
+    {
+      name: "update_price",
+      surfaceId: "s1",
+      context: { productName: "Paratha", newPrice: "25" },
     },
     {
       isRealAdmin: true,
@@ -274,11 +289,11 @@ test("classifyAndValidateA2uiAction enforces isRealAdmin, role-change RBAC, and 
     }
   );
   assert.equal(validatorCalled, true);
-  assert.equal(validRes.kind, "pos_mutation");
-  if (validRes.kind === "pos_mutation") {
-    assert.equal(validRes.action.type, "UPDATE_STOCK");
-    assert.equal(validRes.action.productId, "prod_paratha");
-    assert.equal(validRes.action.newStock, 170);
+  assert.equal(validPriceRes.kind, "pos_mutation");
+  if (validPriceRes.kind === "pos_mutation") {
+    assert.equal(validPriceRes.action.type, "UPDATE_PRICE");
+    assert.equal(validPriceRes.action.productId, "prod_paratha");
+    assert.equal(validPriceRes.action.newPrice, 25);
   }
 
   // 6. Local dismiss -> local_ui
@@ -308,7 +323,7 @@ test("Cloudflare Worker buildGeminiChatPayload includes autonomous A2UI v0.9 des
     "Which product should I add to my store?",
     [],
     {
-      appVersion: "1.4.6",
+      appVersion: "1.4.7",
       products: [{ id: "p1", name: "Paratha", price: 20, stock: 10 }],
       currentUser: {
         uid: "owner_1",
@@ -421,7 +436,7 @@ test("classifyAndValidateA2uiAction unwraps ChoicePicker arrays for stock quick-
     otherCosts: [],
   };
 
-  // Array-bound ChoicePicker stock quick-pick ("+25 units") -> real UPDATE_STOCK
+  // Array-bound ChoicePicker stock quick-pick ("+25 units") -> routes cleanly through Buzz AI for separate native confirmation
   const stockPick = classifyAndValidateA2uiAction(
     {
       name: "submit_restock",
@@ -430,11 +445,10 @@ test("classifyAndValidateA2uiAction unwraps ChoicePicker arrays for stock quick-
     },
     { isRealAdmin: true, storeContext }
   );
-  assert.equal(stockPick.kind, "pos_mutation");
-  if (stockPick.kind === "pos_mutation") {
-    assert.equal(stockPick.action.type, "UPDATE_STOCK");
-    assert.equal(stockPick.action.newStock, 37);
-    assert.equal(stockPick.action.quantityChange, 25);
+  assert.equal(stockPick.kind, "agent_followup");
+  if (stockPick.kind === "agent_followup") {
+    assert.equal(stockPick.prompt, "Add 25 stock to Paratha");
+    assert.equal(stockPick.displayLabel, "+25 units");
   }
 
   // Empty selection blocked cleanly
@@ -1043,7 +1057,7 @@ test("product category pickers ALWAYS enforce exact order Fresh -> Frozen -> Col
     "Add Duck",
     [],
     {
-      appVersion: "1.4.6",
+      appVersion: "1.4.7",
       products: [],
       currentUser: {
         uid: "owner_1",
@@ -1075,7 +1089,7 @@ test("multi-turn ADD_PRODUCT flow (cat -> ₹99 -> 67 units -> frozen) retains f
     "Put cat in frozen category",
     historyBeforeCategory,
     {
-      appVersion: "1.4.6",
+      appVersion: "1.4.7",
       products: [{ id: "p1", name: "Paratha", price: 20, stock: 12 }],
       currentUser: {
         uid: "owner_1",
@@ -1907,5 +1921,46 @@ test("synthesizeA2uiQuickPickFromReply stays silent on read-only low-stock/out-o
     undefined,
     "Read-only low-stock lookup must NOT trigger 'How many units to add to BIG Matarsuti Kochuri?'"
   );
+});
+
+test("Buzz AI speed & stream guards preserve follow-up history, shrink read-only store prompts, and stream regular markdown cleanly", () => {
+  // 1. Standalone general questions take fast path; follow-ups preserve history
+  assert.equal(isFastGeneralQuestion("yo"), true);
+  assert.equal(isFastGeneralQuestion("what is 12 + 15?"), true);
+  assert.equal(isFastGeneralQuestion("why?"), false);
+  assert.equal(isFastGeneralQuestion("explain more"), false);
+  assert.equal(isFastGeneralQuestion("what about yesterday?"), false);
+
+  // 2. Read-only inventory Q&A skips massive A2UI catalog & uses 1024-token budget
+  const readOnlyPayload = buildGeminiChatPayload(
+    "What products are low in stock?",
+    [],
+    {
+      appVersion: "1.4.7",
+      products: [
+        { id: "p1", name: "Paratha", price: 20, stock: 3, category: "fresh" },
+        { id: "p2", name: "Dalpuri", price: 30, stock: 45, category: "frozen" },
+      ],
+      currentUser: {
+        uid: "owner_1",
+        displayName: "Suman",
+        email: "suman.das.199972@gmail.com",
+        isAdmin: true,
+        isSuperAdmin: true,
+        role: "Admin",
+      },
+    },
+    []
+  );
+  assert.equal(readOnlyPayload.generationConfig.maxOutputTokens, 1024);
+  const readOnlySys = readOnlyPayload.systemInstruction.parts[0].text;
+  assert.ok(readOnlySys.length < 2500, `Expected compact read-only system prompt, got ${readOnlySys.length} chars`);
+  assert.ok(!readOnlySys.includes("FULL COMPONENT CATALOG"));
+
+  // 3. Streaming sanitizer hides partial A2UI/action fences without stalling ordinary code snippets
+  const regularSnippet = "Use this note:\n```txt\nParatha: ₹20";
+  assert.ok(stripStreamingJsonTail(regularSnippet).includes("Paratha: ₹20"));
+  const partialA2ui = 'Here are your items:\n```a2ui\n{"version":"v0.9"';
+  assert.equal(stripStreamingJsonTail(partialA2ui), "Here are your items:");
 });
 

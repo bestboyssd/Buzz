@@ -17,7 +17,7 @@ import { useCart } from "../lib/CartContext";
 import { ProductImagePlaceholder } from "../components/ProductImagePlaceholder";
 import { getImageUrl } from "../lib/imageUtils";
 import { Product } from "../lib/firestoreHooks";
-import { normalizeProductCategory } from "../lib/geminiApi";
+import { normalizeProductCategory } from "../lib/gemini/edgeConfig";
 import {
   formatStockWithUnits,
   getExpiryStatus,

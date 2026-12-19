@@ -3,23 +3,26 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useState, useRef } from "react";
+import React, { useEffect, useState, useRef, lazy, Suspense } from "react";
 import { BrowserRouter, Routes, Route, useLocation, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion, MotionConfig } from "motion/react";
 import { BottomNav } from "./components/BottomNav";
 import { InAppNotificationBanner } from "./components/InAppNotificationBanner";
 import { Home } from "./pages/Home";
-import { Products } from "./pages/Products";
-import { History } from "./pages/History";
-import { Analytics } from "./pages/Analytics";
-import { Settings } from "./pages/Settings";
-import { Checkout } from "./pages/Checkout";
-import { Admin } from "./pages/Admin";
-import { AllBills } from "./pages/AllBills";
-import { OtherCosts } from "./pages/OtherCosts";
 import { Login } from "./pages/Login";
-import { Account } from "./pages/Account";
-import { PrivacyPolicy } from "./pages/PrivacyPolicy";
+
+const Products = lazy(() => import("./pages/Products").then((m) => ({ default: m.Products })));
+const History = lazy(() => import("./pages/History").then((m) => ({ default: m.History })));
+const Analytics = lazy(() => import("./pages/Analytics").then((m) => ({ default: m.Analytics })));
+const Settings = lazy(() => import("./pages/Settings").then((m) => ({ default: m.Settings })));
+const Checkout = lazy(() => import("./pages/Checkout").then((m) => ({ default: m.Checkout })));
+const Admin = lazy(() => import("./pages/Admin").then((m) => ({ default: m.Admin })));
+const AllBills = lazy(() => import("./pages/AllBills").then((m) => ({ default: m.AllBills })));
+const OtherCosts = lazy(() => import("./pages/OtherCosts").then((m) => ({ default: m.OtherCosts })));
+const Account = lazy(() => import("./pages/Account").then((m) => ({ default: m.Account })));
+const PrivacyPolicy = lazy(() =>
+  import("./pages/PrivacyPolicy").then((m) => ({ default: m.PrivacyPolicy }))
+);
 import { AuthProvider, useAuth } from "./lib/AuthContext";
 import { CartProvider } from "./lib/CartContext";
 
@@ -121,19 +124,21 @@ function AnimatedRoutes({ performanceMode }: { performanceMode: boolean }) {
 
   return (
     <AnimatePresence mode="wait" initial={false}>
-      <Routes location={location} key={location.pathname}>
-        <Route path="/" element={<Home />} />
-        <Route path="/checkout" element={<Checkout />} />
-        <Route path="/products" element={<Products />} />
-        <Route path="/history" element={<History />} />
-        <Route path="/admin" element={<Admin />} />
-        <Route path="/all-bills" element={<AllBills />} />
-        <Route path="/analytics" element={<Analytics />} />
-        <Route path="/other-costs" element={<OtherCosts />} />
-        <Route path="/settings" element={<Settings />} />
-        <Route path="/account" element={<Account />} />
-        <Route path="/privacy" element={<PrivacyPolicy />} />
-      </Routes>
+      <Suspense fallback={<div className="min-h-screen bg-slate-50 dark:bg-[#0B0F19]" />}>
+        <Routes location={location} key={location.pathname}>
+          <Route path="/" element={<Home />} />
+          <Route path="/checkout" element={<Checkout />} />
+          <Route path="/products" element={<Products />} />
+          <Route path="/history" element={<History />} />
+          <Route path="/admin" element={<Admin />} />
+          <Route path="/all-bills" element={<AllBills />} />
+          <Route path="/analytics" element={<Analytics />} />
+          <Route path="/other-costs" element={<OtherCosts />} />
+          <Route path="/settings" element={<Settings />} />
+          <Route path="/account" element={<Account />} />
+          <Route path="/privacy" element={<PrivacyPolicy />} />
+        </Routes>
+      </Suspense>
     </AnimatePresence>
   );
 }

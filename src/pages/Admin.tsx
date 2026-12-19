@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect, useRef } from "react";
+import React, { useState, useEffect, useLayoutEffect, useRef, lazy, Suspense } from "react";
 import { createPortal } from "react-dom";
 import { motion, AnimatePresence } from "motion/react";
 import { useNavigate, useLocation } from "react-router-dom";
@@ -45,9 +45,14 @@ import {
   TrendingUp,
   FileText,
 } from "lucide-react";
-import { AdminAIAssistant } from "../components/AdminAIAssistant";
+const AdminAIAssistant = lazy(() =>
+  import("../components/AdminAIAssistant").then((m) => ({ default: m.AdminAIAssistant }))
+);
+const preloadAdminAIAssistant = () => {
+  void import("../components/AdminAIAssistant");
+};
 import { SwipeToDeleteItem } from "../components/SwipeToDeleteItem";
-import { getApiBaseUrl } from "../lib/geminiApi";
+import { getApiBaseUrl } from "../lib/gemini/edgeConfig";
 import {
   publishCloudflareEvent,
   syncCloudflareAuthGovernance,
@@ -236,6 +241,7 @@ export function Admin() {
     } catch {}
     return false;
   });
+  const [hasOpenedAiAssistant, setHasOpenedAiAssistant] = useState(false);
   const setIsAIAssistantOpen = (open: boolean | ((prev: boolean) => boolean)) => {
     setIsAIAssistantOpenState((prev) => {
       const next = typeof open === "function" ? open(prev) : open;
@@ -245,6 +251,11 @@ export function Admin() {
       return next;
     });
   };
+  useEffect(() => {
+    if (isAIAssistantOpen) {
+      setHasOpenedAiAssistant(true);
+    }
+  }, [isAIAssistantOpen]);
   const [isViewingActivityLogs, setIsViewingActivityLogs] = useState(false);
   const [isViewingSyncConflicts, setIsViewingSyncConflicts] = useState(false);
   const [isViewingProductCosts, setIsViewingProductCosts] = useState(() => {
@@ -7568,8 +7579,11 @@ export function Admin() {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             whileTap={{ scale: 0.98 }}
             transition={{ type: "spring", stiffness: 460, damping: 28, mass: 0.65, delay: 0.02 }}
+            onPointerEnter={preloadAdminAIAssistant}
+            onTouchStart={preloadAdminAIAssistant}
             onClick={() => {
               triggerHaptic("heavy");
+              setHasOpenedAiAssistant(true);
               setIsAIAssistantOpen(true);
             }}
             className="w-full relative overflow-hidden p-6 rounded-[2rem] bg-gradient-to-br from-indigo-500/10 via-purple-500/10 to-pink-500/10 active:bg-[#f0ebf8] dark:active:!bg-[#262b3c] border-2 border-indigo-500/30 dark:border-indigo-400/30 shadow-lg shadow-indigo-500/5 hover:border-indigo-500 dark:hover:border-indigo-400 transition-[background-color,border-color,box-shadow] duration-150 flex items-center gap-5 text-left group cursor-pointer"
@@ -8751,20 +8765,23 @@ export function Admin() {
         })()}
       </AnimatePresence>
       {effectiveIsAuthenticated &&
+        (isAIAssistantOpen || hasOpenedAiAssistant) &&
         typeof document !== "undefined" &&
         createPortal(
-          <AdminAIAssistant
-            isOpen={isAIAssistantOpen}
-            onClose={() => {
-              setIsAIAssistantOpen(false);
-              setDashboardReplayKey((k) => k + 1);
-            }}
-            accounts={accounts}
-            activityLogs={activityLogs}
-            onProductUpdated={() => {
-              // Trigger refresh / feedback if needed
-            }}
-          />,
+          <Suspense fallback={null}>
+            <AdminAIAssistant
+              isOpen={isAIAssistantOpen}
+              onClose={() => {
+                setIsAIAssistantOpen(false);
+                setDashboardReplayKey((k) => k + 1);
+              }}
+              accounts={accounts}
+              activityLogs={activityLogs}
+              onProductUpdated={() => {
+                // Trigger refresh / feedback if needed
+              }}
+            />
+          </Suspense>,
           document.body
         )}
       {renderActionFeedbackPortal()}

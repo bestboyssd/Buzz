@@ -3,8 +3,21 @@ import pkg from "../../package.json";
 import { db } from "./firebase";
 import { doc, setDoc, getDoc, getDocFromServer, onSnapshot, deleteDoc } from "firebase/firestore";
 import { MAX_PRODUCT_STOCK, MAX_BILL_AMOUNT } from "./utils";
+import {
+  CLOUDFLARE_EDGE_AI_URL,
+  isCookieGatedAiStudioUrl,
+  getApiBaseUrl,
+  normalizeProductCategory,
+} from "./gemini/edgeConfig";
 
-export const BUZZ_APP_VERSION = String(pkg?.version || "1.4.6").replace(/^v/i, "");
+export {
+  CLOUDFLARE_EDGE_AI_URL,
+  isCookieGatedAiStudioUrl,
+  getApiBaseUrl,
+  normalizeProductCategory,
+};
+
+export const BUZZ_APP_VERSION = String(pkg?.version || "1.4.7").replace(/^v/i, "");
 export const BUZZ_CREATOR_INFO = "Susuman Das (dassusuman2009@gmail.com)";
 import {
   extractAndStripAiActions,
@@ -17,11 +30,14 @@ import {
   sanitizeTranscriptText,
 } from "./aiActionParser";
 import {
+  MAX_A2UI_SURFACES_PER_MESSAGE,
   extractPendingProductAddDraft,
   normalizeA2uiEnvelopes,
 } from "./a2uiProtocol";
 import {
   buildEdgeAnalyticsPromptBridge,
+  classifyStoreContextIntent,
+  isCasualConversationalPrompt,
   type AdminStoreAnalytics,
   type StoreQueryMatches,
 } from "./buzzAiStoreIntelligence";
@@ -148,7 +164,7 @@ export interface ChatMessage {
   attachments?: ChatAttachment[];
   a2uiMessages?: unknown[];
   a2uiSurfaceId?: string;
-  a2uiStatus?: { tone: "success" | "info"; text: string };
+  a2uiStatus?: { tone: "success" | "error" | "info"; text: string };
 }
 
 export interface CurrentUserIdentity {
@@ -257,15 +273,6 @@ if (
 
 syncBridgeServerUrl();
 
-// Permanent 24/7 Cloudflare Workers AI edge backend ($0 free tier, zero cold starts, CORS-enabled for native Android APK)
-export const CLOUDFLARE_EDGE_AI_URL = "https://buzz-ai.dassusuman2009.workers.dev";
-
-// AI Studio dev preview URLs (ais-dev-*.run.app) require an interactive Google browser cookie
-// and return a 200 HTML "Cookie check" page to native Capacitor Android WebView fetch() calls.
-export function isCookieGatedAiStudioUrl(url: string): boolean {
-  return /^https?:\/\/ais-dev-[^/]+\.run\.app/i.test(String(url || "").trim());
-}
-
 function shouldPreferFirestoreBridge(hasVideoAttachment: boolean = false): boolean {
   if (hasVideoAttachment) {
     return false;
@@ -277,22 +284,6 @@ function shouldPreferFirestoreBridge(hasVideoAttachment: boolean = false): boole
     }
   }
   return false;
-}
-
-// Determines the best API URL depending on web vs native Android Capacitor.
-// Uses the 24/7 Cloudflare Edge AI endpoint directly on both Web and Native Android
-// (unless a custom server URL is configured) to avoid an extra proxy hop and cold handshake on the first message.
-export function getApiBaseUrl(): string {
-  const customHost =
-    typeof localStorage !== "undefined" ? localStorage.getItem("buzz_api_server_url") : null;
-  if (
-    customHost &&
-    customHost.startsWith("http") &&
-    (!Capacitor.isNativePlatform() || !isCookieGatedAiStudioUrl(customHost))
-  ) {
-    return customHost.replace(/\/$/, "");
-  }
-  return CLOUDFLARE_EDGE_AI_URL;
 }
 
 /**
@@ -346,6 +337,7 @@ let lastWakeUpAt = 0;
 
 import {
   formatOutgoingPromptForFastLiveGemini,
+  isFastGeneralQuestion,
   isTruncatedOrIncompleteAiReply,
 } from "./adminAccountUtils";
 
@@ -655,45 +647,14 @@ export function compactStoreContext(ctx: StoreContext): StoreContext {
   return JSON.parse(JSON.stringify(safeObj));
 }
 
-export function scopeStoreContextForPrompt(ctx: StoreContext, rawPrompt: string): StoreContext {
+export function scopeStoreContextForPrompt(
+  ctx: StoreContext,
+  rawPrompt: string,
+  history: Array<{ role?: string; content?: string }> = []
+): StoreContext {
   const isAdmin = Boolean(ctx.currentUser?.isAdmin || ctx.currentUser?.isSuperAdmin);
-  const pLower = String(rawPrompt || "").toLowerCase();
-  const hasIndicChars = /[\u0980-\u09FF\u0900-\u097F]/.test(rawPrompt);
+  const intent = classifyStoreContextIntent(rawPrompt, history);
   const products = ctx.products || [];
-  const matchesProduct = products.some((p) => {
-    const n = String(p?.name || "").toLowerCase();
-    return n && (pLower.includes(n) || n.split(/\s+/).some((t) => t.length >= 3 && pLower.includes(t)));
-  });
-  const needsCatalog =
-    hasIndicChars ||
-    matchesProduct ||
-    /\b(add|create|new|update|set|change|edit|adjust|increase|decrease|reduce|restock|delete|remove|purge|clear|product|products|catalog|inventory|stock|price|cost|item|items|sell|sold|buy|out\s+of|low|recommend|suggest|list|show|many|much|left|available|image|photo|picture|pic|profit|margin|chart|graph|report|summary)\b/i.test(
-      pLower
-    );
-  const needsBills =
-    hasIndicChars ||
-    /\b(bill|bills|order|orders|transaction|transactions|receipt|receipts|history|recent|delete|void|cancel|update|change|purge|sale|sales|revenue|profit|chart|graph|trend|days|ago|week|month|udhar|udhaar|credit|baki|due|borrow|customer|cashier|who)\b/i.test(
-      pLower
-    );
-  const needsExpenses =
-    hasIndicChars ||
-    /\b(expense|expenses|cost|costs|borrow|due|udhar|udhaar|baki|credit|spend|spent|outlay|profit|margin|net|chart|graph|trend|days|ago|week|month|add|delete|remove|who)\b/i.test(
-      pLower
-    );
-  const needsStaff =
-    /\b(staff|admin|admins|user|users|account|accounts|team|member|who|role|directory|employee|cashier|modified|changed|edited|updated|deleted|audit|log|logs|security|alert)\b/i.test(
-      pLower
-    );
-  const needsActivityLogs =
-    hasIndicChars ||
-    /\b(who|modified|modify|changed|change|edited|updated|deleted|removed|added|restocked|audit|activity|log|logs|history|trail|stock|price|udhar|bill|security|alert|conflict|happened)\b/i.test(
-      pLower
-    );
-  const needsAnalytics =
-    hasIndicChars ||
-    /\b(profit|margin|loss|revenue|sale|sales|chart|graph|trend|analytics|dashboard|report|summary|30|days|week|month|year|top|best|worst|category|cashier|udhar|credit|expense|cost|overview|performance|today|yesterday|compare|history)\b/i.test(
-      pLower
-    );
 
   const baseRole =
     ctx.currentUser?.role ||
@@ -722,15 +683,15 @@ export function scopeStoreContextForPrompt(ctx: StoreContext, rawPrompt: string)
     return {
       appVersion: BUZZ_APP_VERSION,
       accessLevel: "staff",
-      products: needsCatalog ? products.slice(0, 80) : products.slice(0, 30),
-      recentBills: needsBills ? (ctx.recentBills || []).slice(0, 6) : [],
+      products: intent.needsCatalog ? products.slice(0, 80) : [],
+      recentBills: intent.needsBills ? (ctx.recentBills || []).slice(0, 6) : [],
       otherCosts: [],
       accounts: [],
       activityLogs: [],
       securityAlerts: [],
       syncConflicts: [],
       totalRevenueToday: 0,
-      billsCountToday: ctx.billsCountToday || 0,
+      billsCountToday: intent.needsBills ? ctx.billsCountToday || 0 : 0,
       currentUser: safeCurrentUser,
     };
   }
@@ -738,17 +699,21 @@ export function scopeStoreContextForPrompt(ctx: StoreContext, rawPrompt: string)
   return {
     appVersion: BUZZ_APP_VERSION,
     accessLevel: "admin",
-    products: needsCatalog ? products.slice(0, 120) : products.slice(0, 45),
-    recentBills: needsBills ? (ctx.recentBills || []).slice(0, 20) : (ctx.recentBills || []).slice(0, 6),
-    otherCosts: needsExpenses ? (ctx.otherCosts || []).slice(0, 25) : [],
-    accounts: needsStaff ? (ctx.accounts || []).slice(0, 30) : [],
-    activityLogs: needsActivityLogs ? (ctx.activityLogs || []).slice(0, 35) : [],
-    ...(ctx.securityAlerts ? { securityAlerts: ctx.securityAlerts.slice(0, 20) } : {}),
-    ...(ctx.syncConflicts ? { syncConflicts: ctx.syncConflicts.slice(0, 15) } : {}),
-    ...(ctx.analytics && (needsAnalytics || needsBills || needsExpenses) ? { analytics: ctx.analytics } : {}),
-    ...(ctx.queryMatches ? { queryMatches: ctx.queryMatches } : {}),
-    totalRevenueToday: ctx.totalRevenueToday,
-    billsCountToday: ctx.billsCountToday,
+    products: intent.needsCatalog ? products.slice(0, 120) : [],
+    recentBills: intent.needsBills ? (ctx.recentBills || []).slice(0, 20) : [],
+    otherCosts: intent.needsExpenses ? (ctx.otherCosts || []).slice(0, 25) : [],
+    accounts: intent.needsStaff ? (ctx.accounts || []).slice(0, 30) : [],
+    activityLogs: intent.needsActivity ? (ctx.activityLogs || []).slice(0, 35) : [],
+    ...(intent.needsSecurity && ctx.securityAlerts
+      ? { securityAlerts: ctx.securityAlerts.slice(0, 20) }
+      : {}),
+    ...(intent.needsConflicts && ctx.syncConflicts
+      ? { syncConflicts: ctx.syncConflicts.slice(0, 15) }
+      : {}),
+    ...(intent.needsAnalytics && ctx.analytics ? { analytics: ctx.analytics } : {}),
+    ...(intent.needsHistory && ctx.queryMatches ? { queryMatches: ctx.queryMatches } : {}),
+    totalRevenueToday: intent.needsAnalytics ? ctx.totalRevenueToday : 0,
+    billsCountToday: intent.needsBills ? ctx.billsCountToday : 0,
     currentUser: safeCurrentUser,
   };
 }
@@ -792,43 +757,6 @@ export function normalizeClientExpenseCategory(
     return "due";
   if (c.includes("other")) return "other";
   return "expense";
-}
-
-/**
- * Normalizes any product category into one of the 3 valid store categories:
- * "fresh" | "frozen" | "cold drinks" (never "General").
- */
-export function normalizeProductCategory(
-  rawCategory?: string,
-  productName?: string
-): "fresh" | "frozen" | "cold drinks" {
-  const cat = String(rawCategory || "").toLowerCase().trim();
-  if (cat === "cold drinks" || cat === "cold drink" || cat === "colddrinks" || cat === "drinks" || cat === "beverage" || cat === "beverages") {
-    return "cold drinks";
-  }
-  if (cat === "frozen") {
-    return "frozen";
-  }
-  if (cat === "fresh") {
-    return "fresh";
-  }
-
-  const combined = `${cat} ${String(productName || "").toLowerCase()}`;
-  if (
-    /\b(pepsi|coke|coca\s*cola|cola|sprite|fanta|thums\s*up|thumbs\s*up|limca|mirinda|7\s*up|seven\s*up|mountain\s*dew|dew|maaza|slice|frooti|appy|fizz|sting|red\s*bull|monster|gatorade|bisleri|kinley|aquafina|water|soda|juice|cold\s*drink|soft\s*drink|drink|drinks|beverage|lassi|chaas|buttermilk|milkshake|shake|kool|can|nimbooz|paper\s*boat|tropicana)\b/i.test(
-      combined
-    )
-  ) {
-    return "cold drinks";
-  }
-  if (
-    /\b(frozen|ice\s*cream|icecream|popsicle|chocobar|choco\s*bar|cornetto|magnum|kulfi|cassata|sundae|kwality|vadilal|havmor|mccain|french\s*fries|fries|nuggets|smiley|frozen\s*peas|green\s*peas|sweet\s*corn|momos|sausage|salami)\b/i.test(
-      combined
-    )
-  ) {
-    return "frozen";
-  }
-  return "fresh";
 }
 
 /**
@@ -2133,7 +2061,11 @@ export async function askGeminiAssistant(
     };
   }
   const compactedContext = compactStoreContext(storeContext);
-  const compactedHistory = compactConversationHistory(conversationHistory, prompt);
+  const compactedHistory =
+    isCasualConversationalPrompt(prompt) ||
+    (!attachments?.length && isFastGeneralQuestion(prompt))
+    ? []
+    : compactConversationHistory(conversationHistory, prompt);
   const localActionCandidate = generateClientStoreResponse(
     prompt,
     compactedContext,
@@ -2243,6 +2175,37 @@ export async function askGeminiAssistant(
   }
 }
 
+export interface ClientStreamHedgeStrategy {
+  streamDelaysMs: number[];
+  httpBackupDelayMs: number;
+}
+
+/**
+ * Coordinates client backup retries with backend hedging so Cloudflare Workers
+ * (which already run 0ms/900ms/1800ms upstream Gemini hedges internally) do not
+ * receive duplicate parallel requests on normal 1.5s-4s analytical or A2UI turns.
+ */
+export function resolveClientStreamHedgeStrategy(params: {
+  baseUrl: string;
+  hasAnyMedia: boolean;
+  preferFirestoreBridge: boolean;
+}): ClientStreamHedgeStrategy {
+  if (params.preferFirestoreBridge) {
+    return { streamDelaysMs: [0], httpBackupDelayMs: 0 };
+  }
+  const isWorkerEndpoint = String(params.baseUrl || "").includes("workers.dev");
+  if (isWorkerEndpoint) {
+    return {
+      streamDelaysMs: [0],
+      httpBackupDelayMs: params.hasAnyMedia ? 7500 : 4200,
+    };
+  }
+  return {
+    streamDelaysMs: params.hasAnyMedia ? [0] : [0, 1100],
+    httpBackupDelayMs: params.hasAnyMedia ? 4500 : 2200,
+  };
+}
+
 export async function askGeminiAssistantStream(
   prompt: string,
   conversationHistory: ConversationTurnInput[],
@@ -2267,8 +2230,12 @@ export async function askGeminiAssistantStream(
     return;
   }
   const compactedContext = compactStoreContext(storeContext);
-  const scopedContext = scopeStoreContextForPrompt(compactedContext, prompt);
-  const compactedHistory = compactConversationHistory(conversationHistory, prompt);
+  const compactedHistory =
+    isCasualConversationalPrompt(prompt) ||
+    (!attachments?.length && isFastGeneralQuestion(prompt))
+    ? []
+    : compactConversationHistory(conversationHistory, prompt);
+  const scopedContext = scopeStoreContextForPrompt(compactedContext, prompt, compactedHistory);
   const baseOutgoingPrompt = formatOutgoingPromptForFastLiveGemini(prompt).slice(0, 420);
   const primaryChatBaseUrl = getAiChatBaseUrl();
   const edgePromptBridge =
@@ -2290,17 +2257,37 @@ export async function askGeminiAssistantStream(
   let completed = false;
   let userAborted = false;
   let lastStreamedChunk = "";
+  let lastChunkAt = 0;
+  let stallPromoteTimer: ReturnType<typeof setTimeout> | null = null;
   let timeoutId: ReturnType<typeof setTimeout> | null = null;
   const controller = new AbortController();
   const bridgeAbortController = new AbortController();
 
   let streamedA2uiEnvelopes: unknown[] = [];
+  const streamedA2uiSurfaceIds = new Set<string>();
+  const streamedA2uiEnvelopeKeys = new Set<string>();
 
   const emitChunk = (chunkText: string) => {
     if (completed || userAborted) return;
     const sanitized = sanitizeLatexAndMathFormatting(chunkText);
     if (sanitized && sanitized.trim()) {
-      lastStreamedChunk = sanitized.trim();
+      const nextTrimmed = sanitized.trim();
+      if (nextTrimmed !== lastStreamedChunk) {
+        lastStreamedChunk = nextTrimmed;
+        lastChunkAt = Date.now();
+        if (stallPromoteTimer !== null) {
+          clearTimeout(stallPromoteTimer);
+          stallPromoteTimer = null;
+          if (hedgedChatPayload) {
+            stallPromoteTimer = setTimeout(() => {
+              stallPromoteTimer = null;
+              if (!completed && !userAborted && Date.now() - lastChunkAt >= 1100) {
+                tryPromoteHedgedPayload();
+              }
+            }, 1100);
+          }
+        }
+      }
       onChunk(sanitized);
     }
   };
@@ -2308,11 +2295,37 @@ export async function askGeminiAssistantStream(
   const emitA2ui = (rawItems: unknown) => {
     if (completed || userAborted) return;
     const list = Array.isArray(rawItems) ? rawItems : rawItems ? [rawItems] : [];
-    const normalized = normalizeA2uiEnvelopes(list);
+    const fallbackSurfaceId = `buzz_stream_surface_${Math.min(
+      MAX_A2UI_SURFACES_PER_MESSAGE,
+      streamedA2uiSurfaceIds.size + 1
+    )}`;
+    const normalized = normalizeA2uiEnvelopes(
+      list,
+      fallbackSurfaceId,
+      streamedA2uiSurfaceIds
+    );
     if (normalized.length === 0) return;
-    streamedA2uiEnvelopes = [...streamedA2uiEnvelopes, ...normalized];
+    const freshEnvelopes = normalized.filter((envelope) => {
+      const key = JSON.stringify(envelope);
+      if (streamedA2uiEnvelopeKeys.has(key)) return false;
+      streamedA2uiEnvelopeKeys.add(key);
+      return true;
+    });
+    if (freshEnvelopes.length === 0) return;
+    for (const envelope of freshEnvelopes) {
+      if ("createSurface" in envelope) {
+        streamedA2uiSurfaceIds.add(envelope.createSurface.surfaceId);
+      } else if ("updateComponents" in envelope) {
+        streamedA2uiSurfaceIds.add(envelope.updateComponents.surfaceId);
+      } else if ("updateDataModel" in envelope) {
+        streamedA2uiSurfaceIds.add(envelope.updateDataModel.surfaceId);
+      } else {
+        streamedA2uiSurfaceIds.add(envelope.deleteSurface.surfaceId);
+      }
+    }
+    streamedA2uiEnvelopes = [...streamedA2uiEnvelopes, ...freshEnvelopes];
     if (onA2uiMessage) {
-      onA2uiMessage(normalized);
+      onA2uiMessage(freshEnvelopes);
     }
   };
 
@@ -2328,6 +2341,10 @@ export async function askGeminiAssistantStream(
         if (timeoutId !== null) {
           clearTimeout(timeoutId);
           timeoutId = null;
+        }
+        if (stallPromoteTimer !== null) {
+          clearTimeout(stallPromoteTimer);
+          stallPromoteTimer = null;
         }
         try {
           controller.abort();
@@ -2388,6 +2405,10 @@ export async function askGeminiAssistantStream(
       clearTimeout(timeoutId);
       timeoutId = null;
     }
+    if (stallPromoteTimer !== null) {
+      clearTimeout(stallPromoteTimer);
+      stallPromoteTimer = null;
+    }
     try {
       bridgeAbortController.abort();
     } catch {}
@@ -2405,9 +2426,32 @@ export async function askGeminiAssistantStream(
     (m: any) => Array.isArray(m?.attachments) && m.attachments.length > 0
   );
   const hasAnyMedia = hasAttachments || hasHistoryMedia;
-  const tierTimeoutMs = hasAnyMedia ? 26000 : 6000;
+  const tierTimeoutMs = hasAnyMedia ? 26000 : 18000;
   let lastFallbackError = "";
   let hedgedChatPayload: AssistantResponse | null = null;
+
+  const tryPromoteHedgedPayload = (): AssistantResponse | null => {
+    if (
+      completed ||
+      userAborted ||
+      externalSignal?.aborted ||
+      !hedgedChatPayload
+    ) {
+      return null;
+    }
+    const payload = hedgedChatPayload;
+    if (Array.isArray(payload.a2uiMessages) && payload.a2uiMessages.length > 0) {
+      emitA2ui(payload.a2uiMessages);
+    }
+    if (payload.reply) {
+      emitChunk(payload.reply);
+    }
+    safeComplete(payload);
+    try {
+      controller.abort();
+    } catch {}
+    return payload;
+  };
 
   const refreshStreamTimeout = (ms: number = tierTimeoutMs) => {
     if (timeoutId !== null) {
@@ -2415,15 +2459,18 @@ export async function askGeminiAssistantStream(
     }
     timeoutId = setTimeout(() => {
       if (completed || userAborted) return;
+      if (hedgedChatPayload && tryPromoteHedgedPayload()) {
+        return;
+      }
       try {
         controller.abort();
       } catch {}
     }, ms);
   };
 
-  // 1. Direct JSON HTTP fallback (/api/gemini/chat) — runs ONLY if SSE fails or fails to yield any chunk within 5s.
-  // Because the Cloudflare Worker already runs 0ms/900ms/1800ms internal Gemini hedging, skipping duplicate
-  // client hedges prevents quadratic 429 RPM exhaustion while keeping slow/failed SSE recovery intact.
+  // 1. Direct JSON backup (/api/gemini/chat) starts after 1.5s without a streamed chunk (4.5s for media).
+  // The first healthy SSE chunk wins immediately; if a started stream stalls mid-sentence once backup
+  // finishes, we promote the complete backup after a short grace window instead of blinking for seconds.
   const fireDirectHttpHedge = (delayMs: number): Promise<AssistantResponse> =>
     new Promise<AssistantResponse>((resolve, reject) => {
       const httpStartTimer = setTimeout(() => {
@@ -2444,7 +2491,7 @@ export async function askGeminiAssistantStream(
             } catch {}
           };
           bridgeAbortController.signal.addEventListener("abort", onOuterAbort, { once: true });
-          const perAttemptChatTimeout = hasAnyMedia ? tierTimeoutMs : 5500;
+          const perAttemptChatTimeout = hasAnyMedia ? tierTimeoutMs : 8500;
           const chatTimer = setTimeout(() => chatController.abort(), perAttemptChatTimeout);
           try {
             const response = await fetch(chatEndpoint, {
@@ -2499,6 +2546,18 @@ export async function askGeminiAssistantStream(
                     return payload;
                   }
                   hedgedChatPayload = payload;
+                  const silentMs = lastChunkAt > 0 ? Date.now() - lastChunkAt : 0;
+                  if (silentMs >= 1100) {
+                    const promoted = tryPromoteHedgedPayload();
+                    if (promoted) return promoted;
+                  } else if (stallPromoteTimer === null) {
+                    stallPromoteTimer = setTimeout(() => {
+                      stallPromoteTimer = null;
+                      if (!completed && !userAborted && Date.now() - lastChunkAt >= 1100) {
+                        tryPromoteHedgedPayload();
+                      }
+                    }, Math.max(250, 1100 - silentMs));
+                  }
                   throw new Error("Stream already active");
                 }
               } else if (data?.error) {
@@ -2525,13 +2584,17 @@ export async function askGeminiAssistantStream(
       );
     });
 
-  const httpDelayMs = shouldPreferFirestoreBridge(hasVideoAttachment) ? 0 : hasAnyMedia ? 8000 : 5000;
-  const directHttpPromise = fireDirectHttpHedge(httpDelayMs);
+  const streamStrategy = resolveClientStreamHedgeStrategy({
+    baseUrl: primaryChatBaseUrl,
+    hasAnyMedia,
+    preferFirestoreBridge: shouldPreferFirestoreBridge(hasVideoAttachment),
+  });
+  const directHttpPromise = fireDirectHttpHedge(streamStrategy.httpBackupDelayMs);
   const secondaryHttpHedgePromise: Promise<AssistantResponse> | null = null;
 
   // 2. SSE Stream endpoint (/api/gemini/chat-stream) — streams live tokens immediately
-  // Uses CORS-safelisted text/plain;charset=UTF-8 header so the browser sends POST immediately in 0ms without an OPTIONS preflight round-trip,
-  // and hedges the initial SSE connection at 1,000ms if Attempt #1 hits a congested Google TPU node.
+  // Uses CORS-safelisted text/plain;charset=UTF-8 header so POST sends immediately without OPTIONS preflight.
+  // Avoids duplicate client stream hedging when calling Cloudflare Workers that already hedge internally.
   const streamPromise = (async (): Promise<AssistantResponse> => {
     const baseUrl = getAiChatBaseUrl();
     if (Capacitor.isNativePlatform() && !baseUrl) {
@@ -2603,9 +2666,12 @@ export async function askGeminiAssistantStream(
           attemptControllers.push({ abort: () => clearTimeout(timer) });
         });
 
-      const response = await openHedgedStream(0).catch((err) => {
+      const response = await Promise.any(
+        streamStrategy.streamDelaysMs.map((delayMs) => openHedgedStream(delayMs))
+      ).catch((aggErr) => {
         lastHttpFailureAt = Date.now();
-        throw err || new Error("Stream endpoint failed");
+        const firstErr = Array.isArray(aggErr?.errors) ? aggErr.errors[0] : aggErr;
+        throw firstErr || new Error("Stream endpoint failed");
       });
 
       lastHttpFailureAt = 0;
@@ -2636,14 +2702,21 @@ export async function askGeminiAssistantStream(
           }
           if (parsed.a2ui) {
             emitA2ui(parsed.a2ui);
-            refreshStreamTimeout(hasAnyMedia ? 18000 : 3800);
+            refreshStreamTimeout(hasAnyMedia ? 18000 : lastChunkAt > 0 ? 3600 : 14000);
           }
-          if (parsed.chunk) {
+          if (parsed.replaceChunk) {
+            accumulatedRaw = String(parsed.replaceChunk);
+            const cleanDisplay = stripStreamingJsonTail(accumulatedRaw);
+            if (cleanDisplay && !userAborted && !completed) {
+              emitChunk(cleanDisplay);
+              refreshStreamTimeout(hasAnyMedia ? 18000 : 3600);
+            }
+          } else if (parsed.chunk) {
             accumulatedRaw += parsed.chunk;
             const cleanDisplay = stripStreamingJsonTail(accumulatedRaw);
             if (cleanDisplay && !userAborted && !completed) {
               emitChunk(cleanDisplay);
-              refreshStreamTimeout(hasAnyMedia ? 18000 : 3800);
+              refreshStreamTimeout(hasAnyMedia ? 18000 : 3600);
             }
           }
           if (parsed.done) {
@@ -2738,7 +2811,7 @@ export async function askGeminiAssistantStream(
             break;
           }
 
-          refreshStreamTimeout(hasAnyMedia ? 16000 : 3800);
+          refreshStreamTimeout(hasAnyMedia ? 16000 : lastChunkAt > 0 ? 3600 : 14000);
           buffer += decoder.decode(value, { stream: true });
           const lines = buffer.split("\n");
           buffer = lines.pop() || "";
@@ -3123,10 +3196,10 @@ export function generateDynamicThought(prompt: string, reply: string = "", store
       "Prepared expense operation response",
     ].join("\n");
   }
-  if (p === "hi" || p === "hello" || p === "hey" || p.startsWith("hi ") || p.startsWith("hello ")) {
+  if (isCasualConversationalPrompt(prompt)) {
     return [
-      "Processed operator greeting and verified Buzz AI readiness",
-      `Synced live store context (${prodCount} products, ${billCount} recent bills)`,
+      "Recognized a casual greeting",
+      "Ready for a store question or a chat",
     ].join("\n");
   }
 

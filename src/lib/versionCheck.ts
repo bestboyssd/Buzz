@@ -5,7 +5,7 @@ import { Filesystem, Directory } from "@capacitor/filesystem";
 import metadata from "../../metadata.json";
 import pkg from "../../package.json";
 import { showLocalNotification } from "./utils";
-import { CLOUDFLARE_EDGE_AI_URL, getApiBaseUrl } from "./geminiApi";
+import { CLOUDFLARE_EDGE_AI_URL, getApiBaseUrl } from "./gemini/edgeConfig";
 
 const GITHUB_RELEASES_API = "https://api.github.com/repos/bestboyssd/Buzz/releases";
 const GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/bestboyssd/Buzz/releases/latest";
@@ -223,11 +223,11 @@ export function parseReleaseNotes(rawNotes?: string | null): ParsedReleaseNoteIt
 
 export function getInitialBundledVersion(): string {
   try {
-    const metaVer = extractCleanVersion((metadata as any)?.name) || "1.3.8";
-    const pkgVer = extractCleanVersion((pkg as any)?.version) || "1.3.8";
+    const metaVer = extractCleanVersion((metadata as any)?.name) || "1.4.7";
+    const pkgVer = extractCleanVersion((pkg as any)?.version) || "1.4.7";
     return compareSemver(pkgVer, metaVer) > 0 ? pkgVer : metaVer;
   } catch {
-    return "1.3.8";
+    return "1.4.7";
   }
 }
 

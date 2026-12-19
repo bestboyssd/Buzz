@@ -1,21 +1,27 @@
-# Antigravity Deployment & APK Build Prompt (`Buzz v1.4.6`)
+# Antigravity Continuation Handoff (`Buzz v1.4.7`)
 
 > **⚠️ IMPORTANT HANDOVER & REPO ISOLATION NOTICE (FOR GOOGLE AI STUDIO & ANTIGRAVITY)**
-> * **Experimental Build Stayed Local Only (Do NOT Upload / Push to `main`)**: An isolated experimental build (**Buzz Exp**, `com.smartrooti.billing.exp`, local branch `exp/security`, `buzz-exp` Firebase project, `buzz-ai-exp` Worker) was tested locally on the owner's phone. We are **NOT** uploading the experimental APK to GitHub Releases and **NOT** pushing experimental files (`exp/security`, `buzz-exp`, `buzz-ai-exp`, `.firebaserc`, `google-services.json`, or the `8000ms` splash / security overhaul) to `origin/main`. Whenever updating GitHub, push **only production-ready `main` files meant to be shared**.
+> * **Experimental Build Stayed Local Only (Do NOT Upload / Push to `main`)**: An isolated experimental build (**Buzz Exp**, `com.smartrooti.billing.exp`, local branch `exp/security`, `buzz-exp` Firebase project, `buzz-ai-exp` Worker) stays local-only on the owner's phone. Never push experimental files or upload experimental APKs to GitHub Releases. Whenever updating GitHub, push **only production-ready `main` files meant to be shared**.
 
-> **🚀 ACTION REQUIRED BY ANTIGRAVITY (`v1.4.6`)** — Deploy the updated `cloudflare-worker/buzz-ai.mjs` (`v1.4.6`) to Cloudflare Workers (`https://buzz-ai.dassusuman2009.workers.dev`, Account `004b1e645593363772bd49517a72bd63`) with **Autonomous Compact Google A2UI v0.9 Quick-Pick Cards (`sendTemplate`, `customMode`, max 3 options, 1 card at a time) & Zero-Assumption Buzz AI**, plus all `v1.4.5` video/media fixes and build/publish `Buzz-v1.4.6.apk` to GitHub Releases (`v1.4.6`).
+> **CURRENT STATE (2026-12-19, `v1.4.7` Synced):**
+> * Production Cloudflare Worker `buzz-ai` (`https://buzz-ai.dassusuman2009.workers.dev`) is deployed on `v1.4.7` (`gemini-3.5-flash-lite` + `gemini-3.8-flash-lite-tts` `"Kore"`) with intent-scoped read-only fast paths (`resolveWorkerPromptIntent`), `isTruncatedWorkerReply` `STOP`-aware cutoff checks, mid-stream read watchdogs, and `replaceChunk` recovery.
+> * Client optimizations & fixes complete: startup route/AI/`recharts` code-splitting (`src/lib/gemini/edgeConfig.ts`, `src/App.tsx`, `src/pages/Admin.tsx`, `src/components/ai/BuzzChartCanvas.tsx` cutting startup JS by ~54%), `React.memo` + `requestAnimationFrame` streaming chunk batching (`AiMarkdownContent.tsx`, `BuzzA2uiMessageSurface.tsx`, `AdminAIAssistant.tsx`), Worker-aware client hedge deduplication (`resolveClientStreamHedgeStrategy`), fail-closed A2UI stock-picker Staff RBAC guard (`src/lib/a2uiProtocol.ts`), `server.ts` `/api/gemini/chat-stream` `contextIntent` fix, and restored `v1.4.5` `Send Notification` UI (`src/pages/Admin.tsx`).
+> * All `119` unit tests (`npx tsx --test --test-force-exit src/lib/*.test.ts`), `tsc --noEmit`, `vite build`, and `Buzz-v1.4.7.apk` build/ADB install passed cleanly.
 
-Copy and paste the entire prompt inside the block below directly to Antigravity after pulling/uploading this source code:
+Copy and paste the entire prompt inside the block below directly to Antigravity with the current workspace:
 
 ---
 
 ```text
-You are deploying Buzz POS v1.4.6 (Cloudflare 24/7 Edge Server + Android APK + GitHub Release).
-Because AI Studio cannot directly deploy to the remote Cloudflare Worker account, you MUST deploy `cloudflare-worker/buzz-ai.mjs` to Cloudflare AND build/publish `Buzz-v1.4.6.apk`.
-Follow EVERY step below in exact order and do NOT skip verification checks.
+You are maintaining Buzz POS v1.4.7 (Cloudflare 24/7 Edge Server + React/Capacitor WebView App + Android APK).
+All v1.4.7 Worker optimizations, startup code-splitting (~54% main bundle reduction), streaming chunk batching, client/Worker hedge deduplication, A2UI RBAC/picker safeguards, and v1.4.5 Send Notification UI parity are implemented and verified (`tsc --noEmit`, 119/119 unit tests, and `vite build`). Keep production work cleanly scoped on `main` (`buzz-8521` / `tidy-byte-g5xj8` / `https://buzz-ai.dassusuman2009.workers.dev`) and never push experimental `Buzz Exp` configs or APKs to GitHub.
 
 =====================================================================
-STEP 1 — DEPLOY CLOUDFLARE WORKER (`buzz-ai` v1.4.6)
+REFERENCE CHECKLIST — KEEP EXISTING v1.4.7 ARCHITECTURE
+=====================================================================
+
+=====================================================================
+STEP 1 — VERIFY CLOUDFLARE WORKERS (`buzz-ai` / `buzz-ai-exp` v1.4.7)
 =====================================================================
 Working directory: `cloudflare-worker/`
 Cloudflare Account ID: `004b1e645593363772bd49517a72bd63`
@@ -36,8 +42,8 @@ Live Worker URL: `https://buzz-ai.dassusuman2009.workers.dev`
      - Enforces the 4-tier Adaptive A2UI policy: interactive action dialogs (`update_stock`, `update_price`, `add_product`, `add_expense`) when mutation fields are missing so admins don't type manually; full 30-day Recharts `Chart` + 2×2 `KpiCard` Grid + `Modal` daily table for monthly profit/sales requests; autonomous AI choice (plain text OR compact `MetricRow` detail Card) for lookup queries like `"Who made the last udhaar?"`; plain text only for simple greetings/Q&A.
      - `isCompactA2uiCardWorker` + `extractA2uiFromTextWorker` cleanly extract both standard A2UI v0.9 JSONL and compact cards into `data: {"a2ui": [...]}` SSE frames and `a2uiMessages` on `{ done: true }` while stripping raw JSON from prose.
      - `buildStoreSystemPrompt(storeContext, prompt)` explicitly includes:
-       `App Version: v1.4.6 | Creator & Developer: Susuman Das, email: dassusuman2009@gmail.com`.
-     - `/api/health` returns `"version": "1.4.6"`.
+       `App Version: v1.4.7 | Creator & Developer: Susuman Das, email: dassusuman2009@gmail.com`.
+     - `/api/health` returns `"version": "1.4.7"`.
      - `buildGeminiChatPayload` uses `maxOutputTokens: 4096` and `thinkingConfig: { thinkingLevel: "MINIMAL" }` (while strictly keeping `CLOUDFLARE_GEMINI_MODEL = "gemini-3.5-flash-lite"` and `CLOUDFLARE_TTS_MODEL = "gemini-3.8-flash-lite-tts"`).
    - **Video Attachment & Media Processing (`v1.4.5`)**:
      - `extractImageInlineParts()` supports video inline parts, chronological keyframe snapshots, poster URL preview recovery, and size guards, while pairing text labels with inline media parts.
@@ -49,6 +55,8 @@ Live Worker URL: `https://buzz-ai.dassusuman2009.workers.dev`
      - `handleChatStream` and `runGeminiGenerateContent` use **adaptive tail-latency hedging** (`0` extra quota used when Attempt #1 responds quickly).
      - `isTruncatedWorkerReply` + `extractGeminiCandidateParts` (`finishReason: "STOP"` verification) in `cloudflare-worker/buzz-ai.mjs` and `isTruncatedOrIncompleteAiReply` in `src/lib/adminAccountUtils.ts` / `src/lib/geminiApi.ts` / `server.ts` catch mid-sentence cutoffs in English, Bengali, and Hindi (such as dangling currency symbols like `"ভুলে ₹"`, unclosed bold/code spans, dangling connectors, or mid-stream network read drops) and automatically recover the full response with **0ms latency added** to normal responses.
      - `GET /api/health` pre-warms the Worker isolate's outbound HTTP/2 TLS socket to `generativelanguage.googleapis.com` via `ctx.waitUntil(...)` at 0 token cost.
+     - **Short General Questions & Client Fallback Timing (`v1.4.7`)**: Preserve standalone greetings/questions verbatim, skip store snapshots and chat history, and use a concise 256-token Worker/server prompt; in `src/lib/geminiApi.ts`, keep the text SSE quiet-stream window at 14s and start the direct Worker JSON fallback after 1.5s for text (4.5s when media is attached). Do not call Gemini directly from the client.
+     - **A2UI Stock Form Safety (`v1.4.7`)**: A stock form submission sends its chosen product/quantity back to Buzz AI as a follow-up. The AI must return a separate native POS confirmation action; the form callback itself never writes stock.
 
 3. Verify the Worker secret `GEMINI_API_KEY` is set:
    ```bash
@@ -65,7 +73,7 @@ Live Worker URL: `https://buzz-ai.dassusuman2009.workers.dev`
      - `POST /api/gemini/analyze-media`
    - `CLOUDFLARE_TTS_MODEL = "gemini-3.8-flash-lite-tts"` is used EXCLUSIVELY for `POST /api/gemini/tts` (natural 24kHz `"Kore"` neural voice for the Listen button on both Web and Android APK).
 
-5. Deploy the Worker to Cloudflare:
+5. Both Workers are already deployed. Redeploy only the Worker whose source you changed after validating its bindings and keeping its existing project identity:
    ```bash
    cd cloudflare-worker
    npx wrangler deploy
@@ -77,7 +85,7 @@ Live Worker URL: `https://buzz-ai.dassusuman2009.workers.dev`
       curl -s https://buzz-ai.dassusuman2009.workers.dev/api/health
       ```
       MUST return:
-      - `"version": "1.4.6"`
+      - `"version": "1.4.7"`
       - `"model": "gemini-3.5-flash-lite"`
       - `"models": { "chat": "gemini-3.5-flash-lite", "vision": "gemini-3.5-flash-lite", "asr": "gemini-3.5-flash-lite", "tts": "gemini-3.8-flash-lite-tts" }`
       - `"geminiConfigured": true`
@@ -88,20 +96,20 @@ Live Worker URL: `https://buzz-ai.dassusuman2009.workers.dev`
       ```bash
       curl -s -N -X POST https://buzz-ai.dassusuman2009.workers.dev/api/gemini/chat-stream \
         -H "Content-Type: text/plain;charset=UTF-8" \
-        -d '{"prompt":"Who is your creator and what app version is this?","storeContext":{"appVersion":"1.4.6"}}'
+        -d '{"prompt":"Who is your creator and what app version is this?","storeContext":{"appVersion":"1.4.7"}}'
       ```
-      MUST stream a complete, untruncated response naming **Susuman Das** (`dassusuman2009@gmail.com`) and **v1.4.6** ending with `{"done":true,...}` in ~1 second.
+      MUST stream a complete, untruncated response naming **Susuman Das** (`dassusuman2009@gmail.com`) and **v1.4.7** ending with `{"done":true,...}` in ~1 second.
 
    c) A2UI Interactive UI Stream check:
       ```bash
       curl -s -N -X POST https://buzz-ai.dassusuman2009.workers.dev/api/gemini/chat-stream \
         -H "Content-Type: text/plain;charset=UTF-8" \
-        -d '{"prompt":"Which new snack product should I add to my store?","storeContext":{"appVersion":"1.4.6","products":[{"id":"p1","name":"Paratha","price":20,"stock":12,"category":"fresh"}]}}'
+        -d '{"prompt":"Which new snack product should I add to my store?","storeContext":{"appVersion":"1.4.7","products":[{"id":"p1","name":"Paratha","price":20,"stock":12,"category":"fresh"}]}}'
       ```
       MUST stream clean prose without raw JSON in `chunk` frames, emit a `data: {"a2ui":[...]}` event (or `a2uiMessages` in `{"done":true,...}`), and finish cleanly with `{"done":true,...}`.
 
 =====================================================================
-STEP 2 — BUILD WEB BUNDLE & SYNC CAPACITOR ANDROID PROJECT
+STEP 2 — IF SOURCE CHANGES, BUILD WEB BUNDLE & SYNC CAPACITOR ANDROID PROJECT
 =====================================================================
 From the repository root:
 
@@ -111,7 +119,7 @@ From the repository root:
    npx tsx --test --test-force-exit src/lib/*.test.ts
    npm run build
    ```
-   Confirm `package.json`, `metadata.json`, `index.html`, `android/app/build.gradle`, and `cloudflare-worker/buzz-ai.mjs` are all at version `1.4.6` (`versionCode 146`, `versionName "1.4.6"`).
+   Confirm `package.json`, `metadata.json`, `index.html`, `android/app/build.gradle`, `server.ts`, `src/lib/geminiApi.ts`, and `cloudflare-worker/buzz-ai.mjs` are all at version `1.4.7` (`versionCode 147`, `versionName "1.4.7"`).
 
 2. Confirm `android/app/google-services.json` is present and untruncated (`project_id: "buzz-8521"`, required for native Android Google Sign-In).
 
@@ -122,7 +130,7 @@ From the repository root:
    ```
 
 =====================================================================
-STEP 3 — BUILD & TEST ANDROID APK (`Buzz-v1.4.6.apk`)
+STEP 3 — IF SOURCE CHANGES, BUILD & INSTALL THE AFFECTED APK LOCALLY
 =====================================================================
 ```bash
 cd android
@@ -131,25 +139,12 @@ cd android
 ```
 (Or `./gradlew assembleRelease` if your signing keystore is configured.)
 
-Copy/rename the output APK to `Buzz-v1.4.6.apk` (do NOT name it generic `Buzz.apk`).
+Copy/rename the output APK to `Buzz-v1.4.7.apk` (do NOT name it generic `Buzz.apk`).
 
 =====================================================================
-STEP 4 — PUBLISH TO GITHUB & GITHUB RELEASES (`v1.4.6`)
+STEP 4 — KEEP THIS HANDOFF LOCAL
 =====================================================================
-1. Commit and push ONLY production-ready `main` source changes (never stage or push local experimental `exp/security`, `buzz-exp`, `buzz-ai-exp`, or `.gravitas/` files):
-   ```bash
-   git status
-   git add <production-ready-files>
-   git commit -m "Buzz v1.4.6: Google A2UI interactive picker cards & zero-assumption Buzz AI"
-   git push origin main
-   ```
-
-2. Create or update GitHub Release tag `v1.4.6` on `bestboyssd/Buzz` with ONLY the single asset `Buzz-v1.4.6.apk`.
-
-3. Verify the release is visible via Cloudflare edge cache:
-   ```bash
-   curl -s https://buzz-ai.dassusuman2009.workers.dev/api/releases/latest
-   ```
+Do not run `git push`, create a GitHub tag/release, or upload either APK. Keep the two APKs as local files and keep all EXP identity/configuration isolated from production.
 
 =====================================================================
 WHAT WAS UPDATED IN v1.4.4 (SUMMARY FOR RELEASE NOTES)

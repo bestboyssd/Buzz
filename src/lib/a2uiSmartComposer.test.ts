@@ -213,7 +213,8 @@ test("composeSmartA2uiForTurn builds interactive Add Stock dialog sorted lowest-
   };
   assert.equal(btn?.action?.event?.name, "update_stock");
 
-  // Simulate submitting the Add Stock form through classifyAndValidateA2uiAction
+  // Simulate submitting the Add Stock form through classifyAndValidateA2uiAction:
+  // Stock picker selections route back through Buzz AI first instead of mutating Firestore directly.
   const routedAdmin = classifyAndValidateA2uiAction(
     {
       name: "update_stock",
@@ -226,13 +227,10 @@ test("composeSmartA2uiForTurn builds interactive Add Stock dialog sorted lowest-
       storeContext: { products: SAMPLE_PRODUCTS },
     }
   );
-  assert.equal(routedAdmin.kind, "pos_mutation");
-  if (routedAdmin.kind === "pos_mutation") {
-    assert.equal(routedAdmin.action.type, "UPDATE_STOCK");
-    assert.equal(routedAdmin.action.productName, "Luchi");
-    assert.equal(routedAdmin.action.currentStock, 4);
-    assert.equal(routedAdmin.action.newStock, 29);
-    assert.equal(routedAdmin.action.quantityChange, 25);
+  assert.equal(routedAdmin.kind, "agent_followup");
+  if (routedAdmin.kind === "agent_followup") {
+    assert.equal(routedAdmin.prompt, "Add 25 stock to Luchi");
+    assert.equal(routedAdmin.displayLabel, "+25 units");
   }
 
   // Enforces 10,000 stock cap

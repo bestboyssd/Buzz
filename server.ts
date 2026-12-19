@@ -29,10 +29,15 @@ import {
   normalizeAudioMimeType,
   sanitizeTranscriptText,
 } from "./src/lib/aiActionParser.ts";
-import { isTruncatedOrIncompleteAiReply } from "./src/lib/adminAccountUtils.ts";
+import {
+  isFastGeneralQuestion,
+  isTruncatedOrIncompleteAiReply,
+} from "./src/lib/adminAccountUtils.ts";
 import {
   buildEdgeAnalyticsPromptBridge,
+  classifyStoreContextIntent,
   computeAdminStoreAnalytics,
+  isCasualConversationalPrompt,
   searchStoreHistoryForAdmin,
   type AdminStoreAnalytics,
   type StoreQueryMatches,
@@ -691,6 +696,77 @@ export function hydrateSnapshotFromClientContext(clientContext: any): StoreSnaps
     currentUser,
     timestamp,
   };
+}
+
+async function resolveAiRequestSnapshot(
+  clientContext: any,
+  prompt: string,
+  conversationHistory: Array<{ role?: string; content?: string }> = []
+): Promise<StoreSnapshot> {
+  const intent = classifyStoreContextIntent(prompt, conversationHistory);
+  const hydrated = hydrateSnapshotFromClientContext(clientContext);
+
+  if (isCasualConversationalPrompt(prompt) || isFastGeneralQuestion(prompt)) {
+    if (hydrated) return hydrated;
+    const minimal = hydrateSnapshotFromClientContext({
+      products: [],
+      currentUser: clientContext?.currentUser || null,
+    });
+    if (minimal) return minimal;
+    throw new Error("Could not create a minimal Buzz AI request context.");
+  }
+
+  if (!hydrated) {
+    return getLiveStoreSnapshot();
+  }
+
+  const isHydratedAdmin = Boolean(
+    hydrated.accessLevel === "admin" ||
+      hydrated.currentUser?.isAdmin ||
+      hydrated.currentUser?.isSuperAdmin
+  );
+  const missingRequestedContext =
+    (intent.needsCatalog && hydrated.products.length === 0) ||
+    (intent.needsAnalytics && !hydrated.analytics) ||
+    (intent.needsHistory && !hydrated.queryMatches);
+
+  if (!isHydratedAdmin || !db || !intent.needsStoreData || !missingRequestedContext) {
+    return hydrated;
+  }
+
+  try {
+    const liveSnapshot = await getLiveStoreSnapshot();
+    if (
+      liveSnapshot.products.length === 0 &&
+      liveSnapshot.bills.length === 0 &&
+      liveSnapshot.expenses.length === 0
+    ) {
+      return hydrated;
+    }
+    return {
+      ...hydrated,
+      products: hydrated.products.length > 0 ? hydrated.products : liveSnapshot.products,
+      bills: hydrated.bills.length > 0 ? hydrated.bills : liveSnapshot.bills,
+      recentBills:
+        hydrated.recentBills.length > 0 ? hydrated.recentBills : liveSnapshot.recentBills,
+      todayBills: hydrated.todayBills.length > 0 ? hydrated.todayBills : liveSnapshot.todayBills,
+      expenses: hydrated.expenses.length > 0 ? hydrated.expenses : liveSnapshot.expenses,
+      accounts: hydrated.accounts.length > 0 ? hydrated.accounts : liveSnapshot.accounts,
+      activityLogs:
+        hydrated.activityLogs.length > 0 ? hydrated.activityLogs : liveSnapshot.activityLogs,
+      securityAlerts:
+        hydrated.securityAlerts?.length ? hydrated.securityAlerts : liveSnapshot.securityAlerts,
+      syncConflicts:
+        hydrated.syncConflicts?.length ? hydrated.syncConflicts : liveSnapshot.syncConflicts,
+      analytics: hydrated.analytics || liveSnapshot.analytics,
+      queryMatches: hydrated.queryMatches || liveSnapshot.queryMatches,
+      todayRevenue: hydrated.todayRevenue || liveSnapshot.todayRevenue,
+      todayBillsCount: hydrated.todayBillsCount || liveSnapshot.todayBillsCount,
+      todayExpenseTotal: hydrated.todayExpenseTotal || liveSnapshot.todayExpenseTotal,
+    };
+  } catch {
+    return hydrated;
+  }
 }
 
 // Write Audit Log to Firestore
@@ -2331,9 +2407,9 @@ const SERVER_APP_VERSION: string = (() => {
     const parsed = JSON.parse(raw) as { version?: string };
     return typeof parsed.version === "string" && parsed.version.trim()
       ? parsed.version.trim()
-      : "1.4.6";
+      : "1.4.7";
   } catch {
-    return "1.4.6";
+    return "1.4.7";
   }
 })();
 const SERVER_CREATOR_INFO = "Susuman Das (email: dassusuman2009@gmail.com)";
@@ -2427,6 +2503,10 @@ function buildFastStoreSystemPrompt(
     ? `USER: ${cu.displayName} (${cu.email || "signed in"}, UID: ${cu.uid}, Role: ${cu.role}, Admin: ${isAdminUser ? "YES" : "NO"}, Owner: ${cu.isSuperAdmin ? "YES" : "NO"}).`
     : `USER: Guest session (Admin: NO).`;
 
+  if (isCasualConversationalPrompt(prompt) || isFastGeneralQuestion(prompt)) {
+    return `You are Buzz AI, the SmartRooti store assistant inside Buzz POS (App Version: v${SERVER_APP_VERSION} | Creator & Developer: ${SERVER_CREATOR_INFO}).\nUSER ROLE: ${isAdminUser ? "verified Admin" : "Standard staff"}.\nAnswer this short general question directly in 1–2 sentences. Do not add a store pitch, inspect or mention store data, or create actions or A2UI.`;
+  }
+
   if (!isAdminUser) {
     const staffCatalog = snapshot.products.slice(0, 65).map((p) => ({
       name: p.name,
@@ -2450,9 +2530,11 @@ STRICT STAFF RULES:
 3. POLITELY REFUSE any request for profit, margins, buy/cost prices, store-wide revenue, historical bills, other staff's bills, Udhar/credit ledgers, store expenses, staff accounts, activity/stock modification logs, security alerts, or modifying/deleting any store data — explain that permanent Administrator privileges are required. NEVER output an \`\`\`action\`\`\` block.`;
   }
 
-  const recentHistoryText = Array.isArray(conversationHistory)
+  const contextIntent = classifyStoreContextIntent(prompt, conversationHistory);
+  const recentHistoryText = contextIntent.needsStoreData && Array.isArray(conversationHistory)
     ? conversationHistory
-        .slice(-8)
+        .filter((m) => m?.role === "user")
+        .slice(-2)
         .map((m) => String(m?.content || "").trim())
         .filter(Boolean)
         .join("\n")
@@ -2469,20 +2551,24 @@ STRICT STAFF RULES:
       .some((tok) => tok.length >= 3 && lowerPrompt.includes(tok));
   });
   const hasAnyDigits = /[\d\u09E6-\u09EF]/.test(combinedPrompt);
+  const actionMutationRegex =
+    /\b(add|added|create|created|new|put|place|update|set|change|edit|adjust|increase|decrease|reduce|restock|delete|remove|void|cancel|purge|clear|reset|log|record|promote|demote|confirm|recommend|suggest|barao|bariye|komao|komiye|koro|korun)\b/i;
+  const pendingWizardHistory =
+    /\b(add\s+a\s+new\s+product|what\s+should\s+be\s+the\s+(?:selling\s+)?price|initial\s+stock|which\s+category|how\s+many\s+units\s+to\s+add|select\s+a\s+user|change\s+role)\b/i.test(
+      recentHistoryText
+    );
   const needsActionSchema =
-    /\b(add|added|create|created|new|put|place|category|section|fresh|frozen|cold\s*drinks?|update|set|change|edit|adjust|increase|decrease|reduce|restock|delete|remove|void|cancel|purge|clear|reset|cost|expense|borrow|due|stock|price|rate|bill|receipt|transaction|product|item|image|photo|picture|pic|use|admin|role|promote|demote|confirm|details|barao|bariye|komao|komiye|koro|korun|dao|dam|stok)\b/i.test(
-      combinedPrompt
-    ) ||
-    /(?:add|update|set|change|increase|decrease|reduce|restock|delete|remove|stock|price|barao|komao)/i.test(
-      combinedPrompt
-    ) ||
+    actionMutationRegex.test(prompt) ||
+    pendingWizardHistory ||
     (matchesAnyCatalogProduct && hasAnyDigits) ||
-    /(স্টক|দাম|মূল্য|যোগ|বাড়াও|বাড়িয়ে|বাড়া|কমাও|কমিয়ে|ডিলিট|মুছে|প্রোডাক্ট|আইটেম|বিল|খরচ|হিসাব|সেট|চেঞ্জ|আপডেট|টাকা)/.test(
-      combinedPrompt
+    /(যোগ|বাড়াও|বাড়িয়ে|বাড়া|কমাও|কমিয়ে|ডিলিট|মুছে|সেট|চেঞ্জ|আপডেট)/.test(
+      prompt
     ) ||
     /[+-]\s*[\d\u09E6-\u09EF]+/.test(combinedPrompt);
 
-  const adminIntel = formatServerAdminIntelligenceSections(snapshot, prompt, conversationHistory);
+  const adminIntel = contextIntent.needsStoreData
+    ? formatServerAdminIntelligenceSections(snapshot, prompt, conversationHistory)
+    : "";
 
   if (!needsActionSchema) {
     const mentionsStoreDataOrProduct =
@@ -2564,6 +2650,7 @@ RECENT BILLS: ${JSON.stringify(billsBrief)}
 RECENT EXPENSES: ${JSON.stringify(expensesBrief)}
 ACTION RULES:
 1. INTERACTIVE A2UI DIALOGS WHEN FIELDS ARE MISSING: If the user wants to add/update stock, update a price, add a new product, or log an expense/udhaar WITHOUT providing all required fields (e.g. "I need to add stock"), NEVER emit \`\`\`action\`\`\` and DO NOT make them type everything manually — instead, emit a compact interactive \`\`\`a2ui\`\`\` v0.9 form Card (ChoicePicker of real CATALOG products + TextField for quantity/price/amount + primary Button with action.event.name = "update_stock"|"update_price"|"add_product"|"add_expense" bound via {"path":"/form/..."}). CRITICAL: NEVER emit a ChoicePicker, TextField, Slider, DateTimeInput, or CheckBox Card without a primary fullWidth \`Button\` in \`Column.children\`! Only ask in plain text if they explicitly say "ask me details".
+A2UI FORM SUBMISSION: Every A2UI input card is a clarification step. Its submitted values go back to Buzz AI, which must return a separate native action confirmation card; the form button itself never authorizes a store mutation.
 2. Product categories for ADD_PRODUCT: ONLY "fresh", "frozen", or "cold drinks".
 3. Permanent Admins MAY promote/demote other users via UPDATE_ROLE (never demote themselves or the primary owner; if user or role is missing, ask or emit a compact A2UI user/role ChoicePicker first).
 4. When all required fields are known, you MUST append at the very end of your reply:
@@ -4498,7 +4585,12 @@ export async function executeAiQuery(
     hasMedia,
     conversationHistory || []
   );
-  const trimmedHistory = fastTier ? (conversationHistory || []).slice(-10) : conversationHistory;
+  const trimmedHistory =
+    isCasualConversationalPrompt(prompt) || (!hasMedia && isFastGeneralQuestion(prompt))
+    ? []
+    : fastTier
+      ? (conversationHistory || []).slice(-10)
+      : conversationHistory;
   const contents = buildValidServerGeminiContents(trimmedHistory, prompt, attachments, false);
   const fallbackFrameContents = hasDirectAttachments
     ? buildValidServerGeminiContents(trimmedHistory, prompt, attachments, true)
@@ -4517,7 +4609,8 @@ export async function executeAiQuery(
           contents: activeContents,
           config: {
             systemInstruction,
-            maxOutputTokens: 1536,
+            maxOutputTokens:
+              isCasualConversationalPrompt(prompt) || isFastGeneralQuestion(prompt) ? 256 : 1536,
             ...(model === "gemini-3.5-flash-lite" || model === "gemini-3.1-flash-lite"
               ? {
                   thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
@@ -5025,61 +5118,23 @@ app.post("/api/gemini/chat", async (req, res) => {
       "Analyze the attached media (images/videos), extract any visible text or spoken audio, and summarize what is shown.";
     const status = getSafeStatusMessage(cleanPrompt);
 
-    const promptNeedsHistory =
-      /[\u0980-\u09FF\u0900-\u097F]/.test(cleanPrompt) ||
-      /\b(profit|margin|loss|revenue|sale|sales|chart|graph|trend|analytics|dashboard|report|summary|30|days|week|month|year|top|best|worst|udhar|udhaar|credit|baki|due|borrow|expense|cost|overview|performance|today|yesterday|compare|history|historical|bill|bills|order|orders|transaction|transactions|receipt|receipts|audit|activity|log|logs|who\s+(?:sold|made|billed|changed|modified|updated|added|restocked|deleted))\b/i.test(
-        cleanPrompt
-      );
-
-    // 1. Hydrate from Client Real-Time Context (0ms) or Retrieve Cached Database State only when required
+    // Casual chat uses a minimal request snapshot and never triggers a database refresh.
     let snapshot: StoreSnapshot;
-    const hydrated = hydrateSnapshotFromClientContext(req.body?.storeContext);
-    if (hydrated) {
-      snapshot = hydrated;
-      const isHydratedAdmin = Boolean(
-        snapshot.accessLevel === "admin" ||
-          snapshot.currentUser?.isAdmin ||
-          snapshot.currentUser?.isSuperAdmin
+    try {
+      snapshot = await resolveAiRequestSnapshot(
+        req.body?.storeContext,
+        cleanPrompt,
+        conversationHistory || []
       );
-      const missingRequiredHistory =
-        snapshot.products.length === 0 ||
-        (promptNeedsHistory &&
-          (!snapshot.analytics ||
-            !snapshot.analytics.last30Days ||
-            snapshot.analytics.allTime?.totalRecordedBills === 0));
-      if (isHydratedAdmin && db && missingRequiredHistory) {
-        try {
-          const liveSnap = await getLiveStoreSnapshot();
-          if (
-            liveSnap.products.length > 0 ||
-            liveSnap.bills.length > 0 ||
-            liveSnap.expenses.length > 0
-          ) {
-            snapshot = {
-              ...snapshot,
-              products: snapshot.products.length > 0 ? snapshot.products : liveSnap.products,
-              bills: liveSnap.bills.length > 0 ? liveSnap.bills : snapshot.bills,
-              recentBills:
-                liveSnap.recentBills.length > 0 ? liveSnap.recentBills : snapshot.recentBills,
-              expenses: liveSnap.expenses.length > 0 ? liveSnap.expenses : snapshot.expenses,
-              analytics: liveSnap.analytics || snapshot.analytics,
-            };
-          }
-        } catch {}
-      }
-    } else {
-      try {
-        snapshot = await getLiveStoreSnapshot();
-      } catch (dbErr: any) {
-        console.error("Firestore live snapshot failed:", dbErr);
-        res.status(503).json({
-          reply: "Live store data is temporarily unavailable. Please verify connection and try again.",
-          action: null,
-          thought: "Database lookup failed",
-          error: "Firestore unavailable",
-        });
-        return;
-      }
+    } catch (dbErr: any) {
+      console.error("Firestore live snapshot failed:", dbErr);
+      res.status(503).json({
+        reply: "Live store data is temporarily unavailable. Please verify connection and try again.",
+        action: null,
+        thought: "Database lookup failed",
+        error: "Firestore unavailable",
+      });
+      return;
     }
 
     // 2. Query Real Gemini AI & Validate Action Card
@@ -5198,61 +5253,23 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
     req.on("aborted", markClientDisconnected);
     res.on("close", markClientDisconnected);
 
-    const promptNeedsHistory =
-      /[\u0980-\u09FF\u0900-\u097F]/.test(cleanPrompt) ||
-      /\b(profit|margin|loss|revenue|sale|sales|chart|graph|trend|analytics|dashboard|report|summary|30|days|week|month|year|top|best|worst|udhar|udhaar|credit|baki|due|borrow|expense|cost|overview|performance|today|yesterday|compare|history|historical|bill|bills|order|orders|transaction|transactions|receipt|receipts|audit|activity|log|logs|who\s+(?:sold|made|billed|changed|modified|updated|added|restocked|deleted))\b/i.test(
-        cleanPrompt
-      );
-
-    // 1. Hydrate from Client Real-Time Context (0ms) or Fetch Cached Database State only when required
+    // Casual chat uses a minimal request snapshot and never triggers a database refresh.
     let snapshot: StoreSnapshot;
-    const hydrated = hydrateSnapshotFromClientContext(req.body?.storeContext);
-    if (hydrated) {
-      snapshot = hydrated;
-      const isHydratedAdmin = Boolean(
-        snapshot.accessLevel === "admin" ||
-          snapshot.currentUser?.isAdmin ||
-          snapshot.currentUser?.isSuperAdmin
+    try {
+      snapshot = await resolveAiRequestSnapshot(
+        req.body?.storeContext,
+        cleanPrompt,
+        conversationHistory || []
       );
-      const missingRequiredHistory =
-        snapshot.products.length === 0 ||
-        (promptNeedsHistory &&
-          (!snapshot.analytics ||
-            !snapshot.analytics.last30Days ||
-            snapshot.analytics.allTime?.totalRecordedBills === 0));
-      if (isHydratedAdmin && db && missingRequiredHistory) {
-        try {
-          const liveSnap = await getLiveStoreSnapshot();
-          if (
-            liveSnap.products.length > 0 ||
-            liveSnap.bills.length > 0 ||
-            liveSnap.expenses.length > 0
-          ) {
-            snapshot = {
-              ...snapshot,
-              products: snapshot.products.length > 0 ? snapshot.products : liveSnap.products,
-              bills: liveSnap.bills.length > 0 ? liveSnap.bills : snapshot.bills,
-              recentBills:
-                liveSnap.recentBills.length > 0 ? liveSnap.recentBills : snapshot.recentBills,
-              expenses: liveSnap.expenses.length > 0 ? liveSnap.expenses : snapshot.expenses,
-              analytics: liveSnap.analytics || snapshot.analytics,
-            };
-          }
-        } catch {}
-      }
-    } else {
-      try {
-        snapshot = await getLiveStoreSnapshot();
-      } catch (dbErr: any) {
-        console.error("Firestore stream snapshot error:", dbErr);
-        res.write(
-          `data: ${JSON.stringify({
-            error: "Live store data is temporarily unavailable.",
-          })}\n\n`
-        );
-        res.end();
-        return;
-      }
+    } catch (dbErr: any) {
+      console.error("Firestore stream snapshot error:", dbErr);
+      res.write(
+        `data: ${JSON.stringify({
+          error: "Live store data is temporarily unavailable.",
+        })}\n\n`
+      );
+      res.end();
+      return;
     }
 
     // 2. Stream Response with Two-Tier Adaptive Speed (100% Live AI — No Canned/Dummy Replies)
@@ -5268,6 +5285,7 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
         (m: any) => Array.isArray(m?.attachments) && m.attachments.length > 0
       );
     const hasAnyStreamMedia = hasAttachments || hasHistoryMedia;
+    const contextIntent = classifyStoreContextIntent(cleanPrompt, conversationHistory || []);
     const fastStreamTier = isFastShortTier(cleanPrompt, hasAnyStreamMedia);
     const systemInstruction = buildAdaptiveStoreSystemPrompt(
       snapshot,
@@ -5275,9 +5293,13 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
       hasAnyStreamMedia,
       conversationHistory || []
     );
-    const trimmedHistory = fastStreamTier
-      ? (conversationHistory || []).slice(-10)
-      : conversationHistory;
+    const trimmedHistory =
+      isCasualConversationalPrompt(cleanPrompt) ||
+      (!hasAnyStreamMedia && isFastGeneralQuestion(cleanPrompt))
+      ? []
+      : fastStreamTier
+        ? (conversationHistory || []).slice(-10)
+        : conversationHistory;
     const contents = buildValidServerGeminiContents(
       trimmedHistory,
       cleanPrompt,
@@ -5362,7 +5384,16 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
                   contents,
                   config: {
                     systemInstruction,
-                    maxOutputTokens: 4096,
+                  maxOutputTokens:
+                      isCasualConversationalPrompt(cleanPrompt) || isFastGeneralQuestion(cleanPrompt)
+                        ? 256
+                        : contextIntent.needsAnalytics ||
+                          contextIntent.needsHistory ||
+                          /\b(add|create|update|set|change|edit|adjust|restock|delete|remove|recommend|suggest|chart|graph|report|30\s*days?|month)\b/i.test(
+                            cleanPrompt
+                          )
+                        ? 4096
+                        : 1024,
                     ...(model === "gemini-3.5-flash-lite" || model === "gemini-3.1-flash-lite"
                       ? {
                           thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
@@ -5378,7 +5409,7 @@ app.post("/api/gemini/chat-stream", async (req, res) => {
                 let emittedLocalA2uiCount = 0;
                 for await (const chunk of stream) {
                   if (clientAborted || res.writableEnded) break;
-                  resetInactivity(hasAnyStreamMedia ? 16000 : 8000);
+                  resetInactivity(hasAnyStreamMedia ? 16000 : 3800);
                   const chunkText = chunk.text || "";
                   if (chunkText) {
                     fullOutput += chunkText;

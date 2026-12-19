@@ -474,7 +474,8 @@ export function extractAndStripAiActions(rawText: string): {
 export function stripStreamingJsonTail(accumulatedRaw: string): string {
   const { cleanText } = extractAndStripAiActions(accumulatedRaw);
   return cleanText
-    .replace(/```(?:a2ui|a2ui-jsonl|action|json)?\s*[\s\S]*$/gi, "")
+    .replace(/```(?:a2ui|a2ui-jsonl|action|json)\b[\s\S]*$/gi, "")
+    .replace(/```\s*\n?\s*\{[\s\S]*$/gi, "")
     .replace(
       /\{\s*"(?:createSurface|updateComponents|updateDataModel|deleteSurface|kicker|options|choices|sendTemplate|confirmLabel|customMode|type|actionType|name|productName|products|title)"[\s\S]*$/gi,
       ""

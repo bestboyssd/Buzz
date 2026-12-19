@@ -213,14 +213,50 @@ export function shouldTriggerSheetUpwardDragShake(
   return Number.isFinite(offsetY) && offsetY < SHEET_UPWARD_DRAG_SHAKE_OFFSET_PX;
 }
 
-/**
- * Formats short casual greetings, playful interjections (e.g. "yo", "hi", "meow", "ghop ghop"),
- * and short non-action conversational prompts with an explicit 1-2 sentence question target
- * ("... and ask how you can help with SmartRooti today?") so Gemini's thinking router responds
- * in ~0.8s-1.2s without stopping after a 2-word laugh ("Ha ha") or deliberating for 7s.
- */
+/** Identifies standalone general questions and greetings that need no Buzz store context. */
+export function isFastGeneralQuestion(rawPrompt: string): boolean {
+  const prompt = String(rawPrompt || "")
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/^[\s"'`([{]+|[\s"'`.,!?;:…।॥)\]}]+$/gu, "")
+    .trim();
+  if (!prompt || prompt.length > 120) return false;
+
+  if (/^(?:hi+|hey+|hello+|hullo+|yo+|sup|what'?s up|wassup|how are you|how's it going|are you there|tell me a joke|who are you|what can you do|namaste|nomoskar|good morning|good afternoon|good evening|gm|ge|thanks?|thank you|thx|হাই|হ্যালো|নমস্কার|কেমন আছো|কেমন আছেন|কি খবর|কী খবর|नमस्ते|नमस्कार|हाय|हैलो|कैसे हो|कैसे हैं|धन्यवाद)(?:\s+(?:there|buzz|buddy|friend|সবাই|আপনি|भाई|दोस्त))?$/iu.test(prompt)) {
+    return true;
+  }
+
+  const storeOrMutationTerms =
+    /\b(?:buzz\s*pos|smartrooti|store|inventory|catalog|products?|items?|stock|restock|price|selling|buy|cost|bill|receipt|transaction|sales?|revenue|profit|margin|expenses?|udhar|udhaar|credit|cashier|customer|staff|admins?|accounts?|users?|roles?|sync|quantity|units?|orders?|how\s+many|how\s+much|add|create|update|set|change|edit|adjust|increase|decrease|reduce|delete|remove|void|cancel|purge|clear|reset|recommend|suggest|images?|photos?|pictures?|videos?|clips?|attachments?|uploads?|analyze|describe)\b/i;
+  if (storeOrMutationTerms.test(prompt)) return false;
+
+  const asksCurrentAppVersion = /\b(?:app\s+)?version\b.{0,24}\b(?:this|the\s+app|buzz)\b/i.test(prompt);
+  if (
+    !asksCurrentAppVersion &&
+    /\b(?:it|this|that|these|those|them|they|again|same|also|previous|earlier|before|above|below|else|more|elaborate|continue|repeat|meaning)\b/i.test(prompt)
+  ) {
+    return false;
+  }
+
+  // Short bare or conversational follow-ups depend on prior turns
+  if (
+    /^(?:why|how|what|who|when|where|explain|clarify|elaborate|continue)(?:\s+(?:not|now|then|so|though|about))?$/i.test(prompt) ||
+    /^(?:what|how)\s+about\b/i.test(prompt)
+  ) {
+    return false;
+  }
+
+  const standaloneMath =
+    /^[-+]?\d+(?:\.\d+)?\s*(?:[+\-*/x×÷])\s*[-+]?\d+(?:\.\d+)?(?:\s*[=.?])?$/i;
+  const generalQuestionStart =
+    /^(?:what|who|where|when|why|how|is|are|can|could|do|does|did|will|would|should|define|explain|tell\s+me)\b/i;
+  return standaloneMath.test(prompt) || generalQuestionStart.test(prompt);
+}
+
+/** Keeps fast-path questions intact for backend classification. */
 export function formatOutgoingPromptForFastLiveGemini(rawPrompt: string): string {
   const trimmed = String(rawPrompt || "").trim();
+  if (isFastGeneralQuestion(trimmed)) return trimmed;
   if (!trimmed || trimmed.length > 52 || /\((?:Greet|Reply)\b/i.test(trimmed)) {
     return trimmed;
   }

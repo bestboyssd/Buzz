@@ -1,5 +1,5 @@
 import { Capacitor } from "@capacitor/core";
-import { CLOUDFLARE_EDGE_AI_URL } from "./geminiApi";
+import { CLOUDFLARE_EDGE_AI_URL } from "./gemini/edgeConfig";
 import {
   getDeviceId,
   showLocalNotification,

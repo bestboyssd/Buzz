@@ -1753,7 +1753,7 @@ async function handleLatestRelease(request, env) {
 
   const ghHeaders = {
     Accept: "application/vnd.github+json",
-    "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.6",
+    "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.7",
   };
 
   let payload = null;
@@ -1787,7 +1787,7 @@ async function handleLatestRelease(request, env) {
       const redir = await fetch("https://github.com/bestboyssd/Buzz/releases/latest", {
         method: "GET",
         redirect: "manual",
-        headers: { "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.6" },
+        headers: { "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.7" },
       });
       const loc = redir.headers.get("location") || "";
       const tagMatch = loc.match(/\/releases\/tag\/([^/?#]+)/i);
@@ -1802,7 +1802,7 @@ async function handleLatestRelease(request, env) {
           const releasePageRes = await fetch(htmlUrl, {
             headers: {
               Accept: "text/html",
-              "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.6",
+              "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.7",
             },
           });
           if (releasePageRes.ok) {
@@ -1866,7 +1866,7 @@ async function handleApkDownloadProxy(request, url, env) {
   }
 
   const upstreamHeaders = new Headers({
-    "User-Agent": "Buzz-POS-Cloudflare-Edge/1.3.8",
+    "User-Agent": "Buzz-POS-Cloudflare-Edge/1.4.7",
     Accept: "application/octet-stream, application/vnd.android.package-archive, */*",
   });
   const rangeHeader = request.headers.get("Range");
@@ -2588,10 +2588,53 @@ async function handleBackupsDownload(url, env) {
 // 6. BUZZ AI — GEMINI 3.5 FLASH-LITE ONLY (CHAT, STREAMING, TRANSCRIBE & VISION)
 // ============================================================================
 
-function buildStoreSystemPrompt(ctx = {}, rawPrompt = "", history = []) {
+function isCasualWorkerPrompt(rawPrompt) {
+  const prompt = String(rawPrompt || "")
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/^[\s"'`([{]+|[\s"'`.,!?;:…।॥)\]}]+$/gu, "")
+    .trim();
+  return /^(?:hi+|hey+|hello+|hullo+|yo+|sup|what'?s up|wassup|how are you|how's it going|are you there|tell me a joke|who are you|what can you do|namaste|nomoskar|good morning|good afternoon|good evening|gm|ge|হাই|হ্যালো|নমস্কার|কেমন আছো|কেমন আছেন|কি খবর|কী খবর|नमस्ते|नमस्कार|हाय|हैलो|कैसे हो|कैसे हैं|क्या हाल है|धन्यवाद|thanks?|thank you|thx|ধন্যবাদ)(?:\s+(?:there|buzz|buddy|friend|সবাই|আপনি|भाई|दोस्त))?$/iu.test(
+    prompt
+  );
+}
+
+function isFastGeneralWorkerPrompt(rawPrompt) {
+  if (isCasualWorkerPrompt(rawPrompt)) return true;
+  const prompt = String(rawPrompt || "")
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/^[\s"'`([{]+|[\s"'`.,!?;:…।॥)\]}]+$/gu, "")
+    .trim();
+  if (!prompt || prompt.length > 120) return false;
+  const hasContextualReference =
+    /\b(?:it|this|that|these|those|them|they|again|same|also|previous|earlier|before|above|below)\b/i.test(prompt);
+  const asksCurrentAppVersion = /\b(?:app\s+)?version\b.{0,24}\b(?:this|the\s+app|buzz)\b/i.test(prompt);
+  if (
+    /\b(?:buzz\s*pos|smartrooti|store|inventory|catalog|products?|items?|stock|restock|price|selling|buy|cost|bill|receipt|transaction|sales?|revenue|profit|margin|expenses?|udhar|udhaar|credit|cashier|customer|staff|admins?|accounts?|users?|roles?|sync|quantity|units?|orders?|how\s+many|how\s+much|add|create|update|set|change|edit|adjust|increase|decrease|reduce|delete|remove|void|cancel|purge|clear|reset|recommend|suggest|images?|photos?|pictures?|videos?|clips?|attachments?|uploads?|analyze|describe)\b/i.test(prompt) ||
+    (hasContextualReference && !asksCurrentAppVersion) ||
+    /\b(?:else|more|elaborate|continue|repeat|meaning)\b/i.test(prompt) ||
+    /^(?:why|how|what|who|when|where|explain|clarify|elaborate|continue)(?:\s+(?:not|now|then|so|though|about))?$/i.test(prompt) ||
+    /^(?:what|how)\s+about\b/i.test(prompt)
+  ) {
+    return false;
+  }
+  return (
+    /^[-+]?\d+(?:\.\d+)?\s*(?:[+\-*/x×÷])\s*[-+]?\d+(?:\.\d+)?(?:\s*[=.?])?$/i.test(prompt) ||
+    /^(?:what|who|where|when|why|how|is|are|can|could|do|does|did|will|would|should|define|explain|tell\s+me)\b/i.test(
+      prompt
+    )
+  );
+}
+
+function resolveWorkerPromptIntent(ctx = {}, rawPrompt = "", history = []) {
   const cu = ctx.currentUser;
-  // Fail-closed RBAC: only explicitly verified Admins/SuperAdmins receive privileged store history & mutations
   const isAdminUser = Boolean(cu?.isAdmin || cu?.isSuperAdmin);
+  const appVersion = String(ctx.appVersion || "1.4.7").replace(/^v/i, "");
+  const userLine = cu
+    ? `USER: ${cu.displayName || "Store User"} (${cu.email || "n/a"}, Role: ${cu.role || "user"}, Admin: ${isAdminUser ? "YES" : "NO"}, Owner: ${cu.isSuperAdmin ? "YES" : "NO"}).`
+    : "USER: Guest Session (Admin: NO).";
+
   const products = Array.isArray(ctx.products) ? ctx.products : [];
   const recentBills = Array.isArray(ctx.recentBills) ? ctx.recentBills : [];
   const expenses = isAdminUser && Array.isArray(ctx.otherCosts) ? ctx.otherCosts : [];
@@ -2612,10 +2655,6 @@ function buildStoreSystemPrompt(ctx = {}, rawPrompt = "", history = []) {
   const billsCountToday = Number(ctx.billsCountToday || 0);
   const totalExpense = expenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
 
-  const userLine = cu
-    ? `USER: ${cu.displayName || "Store User"} (${cu.email || "n/a"}, Role: ${cu.role || "user"}, Admin: ${isAdminUser ? "YES" : "NO"}, Owner: ${cu.isSuperAdmin ? "YES" : "NO"}).`
-    : "USER: Guest Session (Admin: NO).";
-
   const pLower = String(rawPrompt || "").toLowerCase();
   const recentHistoryText = Array.isArray(history)
     ? history
@@ -2633,20 +2672,45 @@ function buildStoreSystemPrompt(ctx = {}, rawPrompt = "", history = []) {
     return n && (combinedLower.includes(n) || n.split(/\s+/).some((t) => t.length >= 3 && combinedLower.includes(t)));
   });
 
-  const actionKeywordRegex =
-    /\b(add|added|create|created|new|put|place|category|section|fresh|frozen|cold\s*drinks?|update|set|change|edit|adjust|increase|decrease|reduce|restock|delete|remove|void|cancel|purge|clear|reset|cost|expense|borrow|due|stock|price|rate|bill|receipt|transaction|product|item|image|photo|picture|pic|use|admin|role|promote|demote|confirm|details|barao|bariye|komao|komiye|koro|korun|dao|dam|stok)\b/i;
+  const actionMutationRegex =
+    /\b(add|added|create|created|new|put|place|update|set|change|edit|adjust|increase|decrease|reduce|restock|delete|remove|void|cancel|purge|clear|reset|log|record|promote|demote|confirm|recommend|suggest|barao|bariye|komao|komiye|koro|korun)\b/i;
+
+  const pendingWizardHistory =
+    /\b(add\s+a\s+new\s+product|what\s+should\s+be\s+the\s+(?:selling\s+)?price|initial\s+stock|which\s+category|how\s+many\s+units\s+to\s+add|select\s+a\s+user|change\s+role)\b/i.test(
+      recentHistoryText
+    );
 
   const needsAction =
     isAdminUser &&
-    (actionKeywordRegex.test(pLower) ||
-      actionKeywordRegex.test(recentHistoryText.toLowerCase()) ||
+    (actionMutationRegex.test(pLower) ||
+      pendingWizardHistory ||
       (matchesProduct && /[\d\u09E6-\u09EF]/.test(combinedActionSearch)) ||
-      hasIndicChars);
+      (hasIndicChars && actionMutationRegex.test(combinedLower)));
+
+  const wantsChartOrLookupA2ui =
+    isAdminUser &&
+    (/\b(chart|charts|graph|graphs|plot|visual|visualize|visualise|dashboard|trend\s+chart|line\s+chart|bar\s+chart|area\s+chart|30\s*days?|last\s+month|this\s+month|monthly|full\s+month|whole\s+month|udhar|udhaar|credit|baki|due|borrow|last\s+bill|recent\s+bill|compare)\b/i.test(
+      combinedLower
+    ) ||
+      /\b(category|section)\b/i.test(pLower));
+
+  const wantsAnalyticsPrompt =
+    needsAction ||
+    wantsChartOrLookupA2ui ||
+    /\b(profit|profits|margin|loss|revenue|sales?|turnover|analytics|report|summary|performance|today|yesterday|week|month|year|top|best|worst|expense|expenses|cost|costs|cashier)\b/i.test(
+      combinedLower
+    );
+
+  const wantsLongSeries =
+    wantsChartOrLookupA2ui ||
+    /\b(30\s*days?|12\s*months?|monthly|month|year|all[\s-]?time|daily\s+series|trend|chart|graph|history)\b/i.test(
+      combinedLower
+    );
 
   const needsCatalog =
     needsAction ||
     matchesProduct ||
-    /\b(product|products|catalog|inventory|stock|price|cost|item|items|sell|sold|buy|restock|out\s+of|low|recommend|suggest|list|show|many|much|left|available|profit|margin|chart|graph)\b/i.test(
+    /\b(product|products|catalog|inventory|stock|price|cost|item|items|sell|sold|buy|restock|out\s+of|low|recommend|suggest|list|show|many|much|left|available|profit|margin|chart|graph|category|categories)\b/i.test(
       combinedLower
     );
   const needsBills =
@@ -2668,7 +2732,81 @@ function buildStoreSystemPrompt(ctx = {}, rawPrompt = "", history = []) {
       combinedLower
     );
 
-  const appVersion = String(ctx.appVersion || "1.4.6").replace(/^v/i, "");
+  return {
+    cu,
+    isAdminUser,
+    appVersion,
+    userLine,
+    products,
+    recentBills,
+    expenses,
+    accounts,
+    activityLogs,
+    securityAlerts,
+    syncConflicts,
+    analytics,
+    queryMatches,
+    outOfStock,
+    lowStock,
+    totalRevenueToday,
+    billsCountToday,
+    totalExpense,
+    combinedLower,
+    needsAction,
+    wantsChartOrLookupA2ui,
+    wantsAnalyticsPrompt,
+    wantsLongSeries,
+    needsCatalog,
+    needsBills,
+    needsExpenses,
+    needsStaff,
+    needsLogs,
+  };
+}
+
+function buildStoreSystemPrompt(ctx = {}, rawPrompt = "", history = [], allowCasualReply = true) {
+  const cu = ctx.currentUser;
+  // Fail-closed RBAC: only explicitly verified Admins/SuperAdmins receive privileged store history & mutations
+  const isAdminUser = Boolean(cu?.isAdmin || cu?.isSuperAdmin);
+  const appVersion = String(ctx.appVersion || "1.4.7").replace(/^v/i, "");
+  const userLine = cu
+    ? `USER: ${cu.displayName || "Store User"} (${cu.email || "n/a"}, Role: ${cu.role || "user"}, Admin: ${isAdminUser ? "YES" : "NO"}, Owner: ${cu.isSuperAdmin ? "YES" : "NO"}).`
+    : "USER: Guest Session (Admin: NO).";
+
+  if (allowCasualReply && isFastGeneralWorkerPrompt(rawPrompt)) {
+    return [
+      `You are Buzz AI, the SmartRooti store assistant inside Buzz POS (App Version: v${appVersion} | Creator & Developer: Susuman Das, email: dassusuman2009@gmail.com).`,
+      `USER ROLE: ${isAdminUser ? "verified Admin" : "Standard staff"}.`,
+      "This is a short general question outside Buzz store operations. Answer it directly in 1–2 short sentences. Do not add a store pitch, inspect or mention store data, or create actions or A2UI.",
+    ].join("\n\n");
+  }
+
+  const {
+    products,
+    recentBills,
+    expenses,
+    accounts,
+    activityLogs,
+    securityAlerts,
+    syncConflicts,
+    analytics,
+    queryMatches,
+    outOfStock,
+    lowStock,
+    totalRevenueToday,
+    billsCountToday,
+    totalExpense,
+    combinedLower,
+    needsAction,
+    wantsChartOrLookupA2ui,
+    wantsAnalyticsPrompt,
+    wantsLongSeries,
+    needsCatalog,
+    needsBills,
+    needsExpenses,
+    needsStaff,
+    needsLogs,
+  } = resolveWorkerPromptIntent(ctx, rawPrompt, history);
 
   // STRICT STAFF / NORMAL USER BRANCH — zero financial analytics, zero buy prices, zero audit logs, zero other staff's bills, zero store mutations
   if (!isAdminUser) {
@@ -2718,7 +2856,7 @@ function buildStoreSystemPrompt(ctx = {}, rawPrompt = "", history = []) {
     `STORE SUMMARY: ${products.length} products (${outOfStock.length} out-of-stock, ${lowStock.length} low-stock <=50 frozen / <=5 others) | Today Sales: ₹${totalRevenueToday.toLocaleString("en-IN")} (${billsCountToday} bills) | Expenses Loaded: ₹${totalExpense.toLocaleString("en-IN")} (${expenses.length} records).`,
   ];
 
-  if (analytics) {
+  if (analytics && (wantsAnalyticsPrompt || wantsChartOrLookupA2ui)) {
     const t = analytics.today || {};
     const d7 = analytics.last7Days || {};
     const d30 = analytics.last30Days || {};
@@ -2734,7 +2872,7 @@ function buildStoreSystemPrompt(ctx = {}, rawPrompt = "", history = []) {
     ];
     sections.push(summaryLines.join("\n"));
 
-    if (Array.isArray(analytics.dailySeries30d) && analytics.dailySeries30d.length > 0) {
+    if (wantsLongSeries && Array.isArray(analytics.dailySeries30d) && analytics.dailySeries30d.length > 0) {
       const dailyLines = analytics.dailySeries30d
         .map(
           (d) =>
@@ -2746,7 +2884,7 @@ function buildStoreSystemPrompt(ctx = {}, rawPrompt = "", history = []) {
       );
     }
 
-    if (Array.isArray(analytics.monthlySeries12m) && analytics.monthlySeries12m.length > 0) {
+    if (wantsLongSeries && Array.isArray(analytics.monthlySeries12m) && analytics.monthlySeries12m.length > 0) {
       const activeMonths = analytics.monthlySeries12m.filter((m) => m.billsCount > 0 || m.revenue > 0 || m.expenses > 0);
       if (activeMonths.length > 0) {
         sections.push(
@@ -2890,17 +3028,20 @@ function buildStoreSystemPrompt(ctx = {}, rawPrompt = "", history = []) {
     );
   }
 
-  sections.push(
-    `CRITICAL ADMIN DATA ACCURACY RULES:
+  if (needsAction || wantsChartOrLookupA2ui) {
+    sections.push(
+      `CRITICAL ADMIN DATA ACCURACY RULES:
 - NEVER say sales or profit data is ₹0 when FINANCIAL ANALYTICS or 30-DAY DAILY PROFIT & SALES SERIES has non-zero figures (even if Today's revenue happens to be ₹0!).
 - FULL-MONTH 30-DAY CHARTS: When asked for a 30-day or monthly profit/sales chart or trend, ALWAYS plot ALL 30 daily points from 30-DAY DAILY PROFIT & SALES SERIES (never abbreviate to 3 sample days!) inside a Recharts \`\`\`a2ui\`\`\` Chart (area/bar/line, height: 180) paired with a 2×2 KpiCard Grid (Net Profit, Revenue, Bills & Expenses, Peak Day) — put the full daily breakdown table behind a \`Modal\` trigger Button so the card fits in ONE phone screen!
 - LOOKUP / UDHAR QUERIES (AUTONOMOUS CHOICE): When asked about a specific historical bill, who made the last udhaar, or who modified stock, inspect HISTORICAL BILL SEARCH MATCHES, UDHAR / CREDIT RECORD MATCHES, and ACTIVITY & STOCK MODIFICATION AUDIT MATCHES and cite every real saved field (customer name, phone, amount, paid/remaining, category, date/time, items, note, recorded by). YOU decide autonomously whether to reply cleanly in plain text OR attach a compact \`\`\`a2ui\`\`\` detail Card (with MetricRows) displaying those saved fields.
 - USER ROLE MANAGEMENT (ADMIN ONLY): Permanent Admins CAN change user roles via Buzz AI. If an Admin says "I want to change a role" without naming the user, show a compact single-screen \`\`\`a2ui\`\`\` ChoicePicker of registered accounts from STAFF DIRECTORY (excluding the primary owner) with \`sendTemplate: "Change role of {choice}"\`. Once user is picked, show a 2-option ChoicePicker (Admin vs Standard User). Once both user & target role are known, emit \`\`\`action\`\`\` with \`UPDATE_ROLE\` (never demote the Admin themselves or the primary owner).`
-  );
+    );
+  }
 
   const a2uiInstructions = `\nADAPTIVE GENERATIVE UI POLICY (GOOGLE A2UI v0.9) — ACT LIKE AN INTERFACE DESIGNER & SHOW ONLY WHEN GENUINELY NECESSARY:
 - WHEN TO SHOW A2UI vs PLAIN TEXT (4-TIER DECISION RULE):
   1. INTERACTIVE ACTION DIALOGS (ALWAYS SHOW A2UI when fields are missing — saves manual typing!): When an Admin wants to add/restock stock ("I need to add stock"), update a price, add a new product, or log an expense/udhaar without giving all required parameters, emit a compact interactive \`\`\`a2ui\`\`\` form Card (ChoicePicker of real CATALOG products + TextField for quantity/price/amount + primary Button with action.event.name = "update_stock"|"update_price"|"add_product"|"add_expense" bound via {"path":"/form/..."}) so the user taps/enters directly instead of typing product names manually.
+  A2UI FORM SUBMISSION: Every A2UI input card is a clarification step. Its submitted values go back to Buzz AI, which must return a separate native action confirmation card; the form button itself never authorizes a store mutation.
   2. CHARTS & FULL-MONTH ANALYTICS (ALWAYS SHOW A2UI): For 30-day/monthly profit, revenue, or sales charts, ALWAYS emit a 2×2 KpiCard Grid + full 30-day Recharts Chart (ALL 30 daily points from 30-DAY DAILY PROFIT & SALES SERIES, height: 180) + Modal daily breakdown table, with 3–4 crisp insights in prose above it.
   3. SINGLE-RECORD LOOKUPS (AI AUTONOMOUS CHOICE): For questions like "Who made the last udhaar?" or "Show the last bill", YOU decide autonomously — answer cleanly in plain text with the person's name and all saved details, OR render a compact \`\`\`a2ui\`\`\` detail Card (MetricRows) showing the exact fields entered when it was created.
   4. SIMPLE GREETINGS & SHORT FACTUAL Q&A (PLAIN TEXT ONLY): Do NOT emit \`\`\`a2ui\`\`\` for greetings, thanks, or simple 1-line answers.
@@ -2977,9 +3118,13 @@ COMPACT ONE-PHONE-SCREEN EXAMPLES:
    - UPDATE_ROLE: {"type":"UPDATE_ROLE","userId":"...","userName":"...","userEmail":"...","newRole":"admin"|"user","isAdminRole":true}
    - PURGE_STORE_DATA: {"type":"PURGE_STORE_DATA","target":"products"|"bills"|"both","productsCount":${products.length},"billsCount":${recentBills.length}}${a2uiInstructions}`
     );
-  } else {
+  } else if (wantsChartOrLookupA2ui) {
     sections.push(
       `RULES: Reply directly, warmly, and concisely in the exact language of the user's latest message (English, Bengali, or Hindi). Use ₹ for currency. Do not emit any \`\`\`action\`\`\` block unless the user explicitly asks to modify store data.${a2uiInstructions}`
+    );
+  } else {
+    sections.push(
+      `RULES: Reply directly, warmly, and concisely in the exact same language as the user's latest message (if English, reply strictly in English; if Bengali or Hindi, match that script/language). Use ₹ for currency. Cite exact stock, price, or summary figures from STORE SUMMARY, CATALOG, or FINANCIAL ANALYTICS above, never invent unlisted items, and do NOT emit \`\`\`action\`\`\` or \`\`\`a2ui\`\`\` JSON blocks for this read-only answer.`
     );
   }
 
@@ -3090,6 +3235,7 @@ function formatFastWorkerPrompt(rawPrompt) {
   if (!trimmed || trimmed.length > 52 || /\((?:Greet|Reply)\b/i.test(trimmed)) {
     return trimmed;
   }
+  if (isFastGeneralWorkerPrompt(trimmed)) return trimmed;
   if (
     /[\d\u09E6-\u09EF\u0980-\u09FF\u0900-\u097F]/.test(trimmed) ||
     /\b(add|create|new|update|set|change|edit|adjust|increase|decrease|reduce|restock|delete|remove|void|cancel|purge|clear|reset|cost|expense|borrow|due|stock|price|rate|bill|receipt|transaction|product|item|catalog|inventory|image|photo|picture|pic|video|clip|media|use|admin|role|promote|demote|revenue|sale|sales|profit|margin|low|out\s+of|recommend|suggest|list|show|many|much|left|available|pi|calculate|math|barao|bariye|komao|komiye|koro|korun|dao|dam|stok|koto|ache|bikri|taka)\b/i.test(
@@ -3108,7 +3254,7 @@ function formatFastWorkerPrompt(rawPrompt) {
   return `${trimmed} (Reply playfully and warmly in 1-2 complete sentences and ask how you can help with SmartRooti today?)`;
 }
 
-function isTruncatedWorkerReply(rawReply) {
+function isTruncatedWorkerReply(rawReply, didStreamStopCleanly = true) {
   const text = String(rawReply || "").trim();
   if (!text) return true;
 
@@ -3141,7 +3287,7 @@ function isTruncatedWorkerReply(rawReply) {
 
   if (!hasTerminalEnding) {
     if (
-      lastLine.length < 24 ||
+      lastLine.length < 18 ||
       /\b(?:and|or|but|with|to|for|of|in|on|at|by|from|that|which|who|is|are|was|were|be|been|have|has|had|will|would|can|could|should|a|an|the|my|your|our|their|its|very|pretty|really|so|too|quite|just|also|like|as|because|if|when|while)$/i.test(
         lastLine
       ) ||
@@ -3155,7 +3301,7 @@ function isTruncatedWorkerReply(rawReply) {
     const isListOrKeyValueLine =
       /^(?:[-•*▪▸]|\d+[.)])\s+/.test(lastLineRaw) ||
       /^[^:\n]{1,32}:\s+\S+/.test(lastLineRaw);
-    if (!isListOrKeyValueLine && /\s/.test(lastLine)) {
+    if (!didStreamStopCleanly && !isListOrKeyValueLine && /\s/.test(lastLine)) {
       return true;
     }
   }
@@ -3164,12 +3310,14 @@ function isTruncatedWorkerReply(rawReply) {
 }
 
 export function buildGeminiChatPayload(prompt, history, storeContext, attachments) {
-  const systemPrompt = buildStoreSystemPrompt(storeContext, prompt, history);
+  const fastGeneralRequest = isFastGeneralWorkerPrompt(prompt) && (!Array.isArray(attachments) || attachments.length === 0);
+  const workerIntent = resolveWorkerPromptIntent(storeContext, prompt, history);
+  const systemPrompt = buildStoreSystemPrompt(storeContext, prompt, history, fastGeneralRequest);
   const contents = [];
   let hasAnyHistoryMedia = false;
 
   if (Array.isArray(history)) {
-    const recentTurns = history.slice(-10);
+    const recentTurns = fastGeneralRequest ? [] : history.slice(-10);
     let mediaTurnsIncluded = 0;
     for (let i = 0; i < recentTurns.length; i++) {
       const turn = recentTurns[i];
@@ -3237,7 +3385,11 @@ export function buildGeminiChatPayload(prompt, history, storeContext, attachment
     },
     contents,
     generationConfig: {
-      maxOutputTokens: 4096,
+      maxOutputTokens: fastGeneralRequest
+        ? 256
+        : workerIntent.needsAction || workerIntent.wantsChartOrLookupA2ui || hasAnyMedia
+        ? 4096
+        : 1024,
       thinkingConfig: {
         thinkingLevel: "MINIMAL",
       },
@@ -3810,15 +3962,18 @@ async function handleChatStream(request, env) {
   let fallbackThought = "";
   let lastErr = null;
 
+  const decoder = new TextDecoder();
+  const hasStreamMedia = Array.isArray(attachments) && attachments.length > 0;
+
   try {
     const endpoint = `${GEMINI_API_BASE}/${CLOUDFLARE_GEMINI_MODEL}:streamGenerateContent?alt=sse`;
     const bodyJson = JSON.stringify(payload);
     let streamSettled = false;
     const streamControllers = [];
 
-    // First-byte adaptive tail-latency hedging (0ms / 900ms / 1800ms):
-    // Settle ONLY after reading the first actual non-empty streamed chunk so stalled HTTP-200
-    // TPU replicas never cancel backup hedges prematurely.
+    // First-token adaptive tail-latency hedging (0ms / 900ms / 1800ms):
+    // Settle ONLY after decoding at least one visible candidate text token (or completion),
+    // so thought-only packets or slow shards never cancel backup hedges prematurely.
     const fireStreamAttempt = (delayMs) =>
       new Promise((resolve, reject) => {
         const timer = setTimeout(async () => {
@@ -3832,7 +3987,7 @@ async function handleChatStream(request, env) {
             try {
               ctrl.abort();
             } catch {}
-          }, 6500);
+          }, hasStreamMedia ? 16000 : 6500);
           let reader = null;
           try {
             const upstream = await fetch(endpoint, {
@@ -3849,15 +4004,35 @@ async function handleChatStream(request, env) {
               throw new Error(`Gemini stream (${upstream.status}): ${errText.slice(0, 220)}`);
             }
             reader = upstream.body.getReader();
-            let firstValue = null;
-            while (true) {
+            let preBuffer = "";
+            const initialLines = [];
+            let hasVisibleText = false;
+            while (!hasVisibleText) {
               const step = await reader.read();
               if (step.done) {
-                throw new Error("Upstream stream closed before first chunk");
+                if (initialLines.length === 0 && !preBuffer.trim()) {
+                  throw new Error("Upstream stream closed before first chunk");
+                }
+                break;
               }
               if (step.value && step.value.length > 0) {
-                firstValue = step.value;
-                break;
+                preBuffer += decoder.decode(step.value, { stream: true });
+                const splitLines = preBuffer.split("\n");
+                preBuffer = splitLines.pop() || "";
+                for (const rawLine of splitLines) {
+                  initialLines.push(rawLine);
+                  const trimmed = rawLine.trim();
+                  if (!trimmed.startsWith("data:")) continue;
+                  const payloadStr = trimmed.slice(5).trim();
+                  if (!payloadStr || payloadStr === "[DONE]") continue;
+                  try {
+                    const parsed = JSON.parse(payloadStr);
+                    const extracted = extractGeminiCandidateParts(parsed);
+                    if (extracted.text && extracted.text.length > 0) {
+                      hasVisibleText = true;
+                    }
+                  } catch {}
+                }
               }
             }
             if (streamSettled) {
@@ -3879,7 +4054,7 @@ async function handleChatStream(request, env) {
                 } catch {}
               }
             }
-            resolve({ reader, firstValue });
+            resolve({ reader, initialLines, preBuffer, ctrl });
           } catch (err) {
             clearTimeout(attemptTimeout);
             if (reader && streamSettled) {
@@ -3916,7 +4091,6 @@ async function handleChatStream(request, env) {
   }
 
   const encoder = new TextEncoder();
-  const decoder = new TextDecoder();
 
   const sseStream = new ReadableStream({
     async start(controller) {
@@ -3926,10 +4100,17 @@ async function handleChatStream(request, env) {
 
       try {
         let fullRaw = "";
+        let streamedProse = "";
         let streamedThought = fallbackThought;
         let lastFinishReason = "";
         let streamReadFailed = false;
         let emittedA2uiCount = 0;
+
+        const emitProseChunk = (text) => {
+          if (!text) return;
+          streamedProse += text;
+          sendEvent({ chunk: text });
+        };
 
         const maybeEmitIncrementalA2ui = () => {
           if (!fullRaw.includes("```a2ui") && !fullRaw.includes('"createSurface"')) return;
@@ -3954,12 +4135,12 @@ async function handleChatStream(request, env) {
             if (text) {
               const prevLen = fullRaw.length;
               fullRaw += text;
-              const fenceIdx = fullRaw.search(/```(?:a2ui|a2ui-jsonl|action)\b/i);
+              const fenceIdx = fullRaw.search(/```(?:a2ui|a2ui-jsonl|action|json)\b/i);
               if (fenceIdx === -1) {
-                sendEvent({ chunk: text });
+                emitProseChunk(text);
               } else if (fenceIdx > prevLen) {
                 const safePrefix = fullRaw.slice(prevLen, fenceIdx);
-                if (safePrefix) sendEvent({ chunk: safePrefix });
+                emitProseChunk(safePrefix);
               }
               maybeEmitIncrementalA2ui();
             }
@@ -3967,20 +4148,29 @@ async function handleChatStream(request, env) {
         };
 
         if (upstreamWinner) {
-          const { reader, firstValue } = upstreamWinner;
-          let buffer = "";
+          const { reader, initialLines, preBuffer, ctrl } = upstreamWinner;
+          let buffer = preBuffer || "";
+          const midChunkTimeoutMs = hasStreamMedia ? 8000 : 2500;
 
           try {
-            if (firstValue) {
-              buffer += decoder.decode(firstValue, { stream: true });
-              const initialLines = buffer.split("\n");
-              buffer = initialLines.pop() || "";
+            if (Array.isArray(initialLines)) {
               for (const rawLine of initialLines) {
                 consumeSseDataLine(rawLine);
               }
             }
             while (true) {
-              const { done, value } = await reader.read();
+              let chunkTimer = null;
+              const step = await Promise.race([
+                reader.read().finally(() => {
+                  if (chunkTimer) clearTimeout(chunkTimer);
+                }),
+                new Promise((_, reject) => {
+                  chunkTimer = setTimeout(() => {
+                    reject(new Error("Mid-stream chunk timeout"));
+                  }, midChunkTimeoutMs);
+                }),
+              ]);
+              const { done, value } = step;
               if (done) break;
               buffer += decoder.decode(value, { stream: true });
               const lines = buffer.split("\n");
@@ -3997,7 +4187,13 @@ async function handleChatStream(request, env) {
               }
             }
           } catch {
-            // Upstream HTTP/2 stream dropped mid-generation; fall through to recovery below
+            // Upstream HTTP/2 stream dropped or stalled mid-generation; cancel stalled read & recover
+            try {
+              await reader.cancel();
+            } catch {}
+            try {
+              ctrl?.abort();
+            } catch {}
             streamReadFailed = true;
           }
         } else if (fallbackRawText) {
@@ -4005,7 +4201,7 @@ async function handleChatStream(request, env) {
           lastFinishReason = "STOP";
           const preParsedFallback = parseAssistantOutput(fallbackRawText);
           if (preParsedFallback.reply) {
-            sendEvent({ chunk: preParsedFallback.reply });
+            emitProseChunk(preParsedFallback.reply);
           }
           if (preParsedFallback.a2uiMessages.length > 0) {
             emittedA2uiCount = preParsedFallback.a2uiMessages.length;
@@ -4016,22 +4212,33 @@ async function handleChatStream(request, env) {
         let { reply, action, thought, a2uiMessages } = parseAssistantOutput(fullRaw);
         const didStreamStopCleanly = !upstreamWinner || (!streamReadFailed && lastFinishReason === "STOP");
 
-        // If the upstream stream dropped before finishReason: "STOP" or cut off mid-sentence
-        // (e.g. "আপনার একদম সঠিক প্রশ্ন! আমার আগের উত্তরে ভুলে ₹"), automatically fetch a complete
-        // live response from runGeminiGenerateContent before emitting done: true.
+        // Recover only when the stream failed mid-flight OR was genuinely cut off mid-sentence
         if (
           !action &&
           (!a2uiMessages || a2uiMessages.length === 0) &&
-          (!didStreamStopCleanly || isTruncatedWorkerReply(reply))
+          (!didStreamStopCleanly || isTruncatedWorkerReply(reply, didStreamStopCleanly))
         ) {
           try {
             const recovery = await runGeminiGenerateContent(env, payload);
             const parsedRec = parseAssistantOutput(recovery.rawText);
             if (
               (parsedRec.reply &&
-                (!isTruncatedWorkerReply(parsedRec.reply) || parsedRec.reply.length > (reply || "").length)) ||
+                (!isTruncatedWorkerReply(parsedRec.reply, true) || parsedRec.reply.length > (reply || "").length)) ||
               (parsedRec.a2uiMessages && parsedRec.a2uiMessages.length > 0)
             ) {
+              if (parsedRec.reply && parsedRec.reply !== streamedProse) {
+                if (!streamedProse || parsedRec.reply.startsWith(streamedProse)) {
+                  const delta = streamedProse
+                    ? parsedRec.reply.slice(streamedProse.length)
+                    : parsedRec.reply;
+                  if (delta) {
+                    emitProseChunk(delta);
+                  }
+                } else {
+                  streamedProse = parsedRec.reply;
+                  sendEvent({ replaceChunk: parsedRec.reply });
+                }
+              }
               reply = parsedRec.reply;
               action = parsedRec.action;
               a2uiMessages = parsedRec.a2uiMessages || [];
@@ -4824,7 +5031,7 @@ export default {
         status: "ok",
         ok: true,
         service: "buzz-ai-cloudflare-worker",
-        version: "1.4.6",
+        version: "1.4.7",
         provider: "google-gemini-api",
         model: CLOUDFLARE_GEMINI_MODEL,
         geminiConfigured: Boolean(apiKey),

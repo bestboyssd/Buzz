@@ -45,7 +45,7 @@ import {
   SHEET_VARIANTS,
   SHEET_ITEM_VARIANTS,
 } from "../components/products/productSheetAnimations";
-import { normalizeProductCategory } from "../lib/geminiApi";
+import { normalizeProductCategory } from "../lib/gemini/edgeConfig";
 import {
   getExpiryStatus,
   isFrozenCategory,

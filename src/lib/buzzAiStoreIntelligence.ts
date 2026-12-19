@@ -220,6 +220,147 @@ export interface RoleAwareContextInput {
   savedBuyPrices?: Record<string, number>;
 }
 
+export interface StoreContextIntent {
+  needsCatalog: boolean;
+  needsBills: boolean;
+  needsExpenses: boolean;
+  needsStaff: boolean;
+  needsActivity: boolean;
+  needsSecurity: boolean;
+  needsConflicts: boolean;
+  needsAnalytics: boolean;
+  needsHistory: boolean;
+  needsStoreData: boolean;
+}
+
+const EMPTY_STORE_CONTEXT_INTENT: StoreContextIntent = {
+  needsCatalog: false,
+  needsBills: false,
+  needsExpenses: false,
+  needsStaff: false,
+  needsActivity: false,
+  needsSecurity: false,
+  needsConflicts: false,
+  needsAnalytics: false,
+  needsHistory: false,
+  needsStoreData: false,
+};
+
+export function isCasualConversationalPrompt(rawPrompt: string): boolean {
+  const prompt = String(rawPrompt || "")
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/^[\s"'`([{]+|[\s"'`.,!?;:…।॥)\]}]+$/g, "")
+    .trim();
+  if (!prompt || prompt.length > 72) return false;
+
+  return /^(?:hi+|hey+|hello+|hullo+|yo+|sup|what'?s up|wassup|how are you|how's it going|are you there|tell me a joke|who are you|what can you do|namaste|nomoskar|good morning|good afternoon|good evening|gm|ge|হাই|হ্যালো|নমস্কার|নমস্কারম|কেমন আছো|কেমন আছেন|কি খবর|কী খবর|তুমি কেমন|নমস্কার|नमस्ते|नमस्कार|हाय|हैलो|कैसे हो|कैसे हैं|क्या हाल है|तुम कैसे हो|धन्यवाद|thanks?|thank you|thx|ধন্যবাদ|ধন্যবাদ আপনাকে)(?:\s+(?:there|buzz|buddy|friend|সবাই|আপনি|भाई|दोस्त))?$/iu.test(
+    prompt
+  );
+}
+
+export function classifyStoreContextIntent(
+  rawPrompt: string,
+  history: Array<{ role?: string; content?: string }> = []
+): StoreContextIntent {
+  if (isCasualConversationalPrompt(rawPrompt)) return { ...EMPTY_STORE_CONTEXT_INTENT };
+
+  const prompt = String(rawPrompt || "").trim();
+  const promptLooksLikeFollowup =
+    prompt.length <= 72 &&
+    /^(?:yes|yeah|yep|yup|ok|okay|sure|go ahead|do it|confirm|confirmed|apply|apply it|that one|this one|the first|the second|the third|first one|second one|third one|next|last one|again|show (?:it|them|those|that|more|details)|tell me more|explain (?:it|that|those|them)|which (?:one|product|item|option)|what about (?:it|that|those|them)|how about (?:it|that|those|them)|\d+(?:\.\d+)?|₹\s*\d+(?:\.\d+)?|rs\.?\s*\d+(?:\.\d+)?|make it(?:\s+\S+){0,5}|set it(?:\s+to)?(?:\s+\S+){0,5}|and\s+\S+(?:\s+\S+){0,5}|what about\s+\S+(?:\s+\S+){0,5}|how about\s+\S+(?:\s+\S+){0,5}|পছন্দ|হ্যাঁ|ঠিক আছে|করো|করুন|এটাই|এটা|তাহলে|আরও|হ্যাঁ করো|हाँ|ठीक है|करो|कीजिए|यही|इसे|फिर|और)\s*[.!?।॥,₹\d\s]*$/iu.test(
+      prompt
+    );
+  const inheritedUserText = promptLooksLikeFollowup
+    ? history
+        .filter((turn) => turn?.role === "user" && turn?.content)
+        .slice(-2)
+        .map((turn) => String(turn.content))
+        .join(" ")
+    : "";
+  const searchText = `${prompt} ${inheritedUserText}`.trim();
+  if (!searchText) return { ...EMPTY_STORE_CONTEXT_INTENT };
+
+  const query = parseHistoricalQueryIntent(searchText);
+  const lower = searchText.toLowerCase();
+  const catalogIntent =
+    /\b(?:add|create|new|update|set|change|edit|adjust|increase|decrease|reduce|restock|delete|remove|purge|clear|product|products|catalog|inventory|stock|price|cost|item|items|sell|sold|buy|out\s+of|low|recommend|suggest|list|show|available|image|photo|picture|pic)\b/i.test(
+      searchText
+    ) || /স্টক|মজুত|পণ্য|প্রোডাক্ট|দাম|মূল্য|বিক্রি|তালিকা|ইনভেন্টরি|স্টক|सामान|उत्पाद|स्टॉक|भंडार|दाम|कीमत|मूल्य|बिक्री|सूची|इन्वेंटरी/u.test(searchText);
+  // Product names can be written in Bengali/Hindi without a generic word like "stock".
+  // Include the catalog for those questions while still keeping bills and logs out unless asked.
+  const hasIndicScript = /[\u0980-\u09FF\u0900-\u097F]/u.test(searchText);
+  const billsIntent =
+    query.wantsBills ||
+    /\b(?:bill|bills|order|orders|transaction|transactions|receipt|receipts|sale|sales|sold|revenue|cashier|customer)\b/i.test(
+      searchText
+    ) || /বিল|রসিদ|লেনদেন|বিক্রি|বিক্রয়|ক্যাশিয়ার|গ্রাহক|बिल|रसीद|लेनदेन|बिक्री|कैशियर|ग्राहक/u.test(searchText);
+  const expensesIntent =
+    query.wantsExpenses ||
+    /\b(?:expense|expenses|cost|costs|spend|spent|outlay|borrow|due|udhar|udhaar|credit|baki)\b/i.test(
+      searchText
+    ) || /খরচ|ব্যয়|ধার|বাকি|উধার|ঋণ|खर्च|उधार|बाकी|कर्ज़|कर्ज/u.test(searchText);
+  const staffIntent =
+    /\b(?:staff|admin|admins|user|users|account|accounts|team|member|role|directory|employee|cashier)\b/i.test(
+      searchText
+    ) || /কর্মী|স্টাফ|অ্যাডমিন|ব্যবহারকারী|ভূমিকা|कर्मचारी|स्टाफ|एडमिन|उपयोगकर्ता|भूमिका/u.test(searchText);
+  const activityIntent =
+    query.wantsActivity ||
+    /\b(?:who\s+(?:sold|made|billed|changed|modified|updated|added|restocked|deleted)|modified|modify|changed|change|edited|updated|deleted|removed|added|restocked|audit|activity|logs?|trail|happened)\b/i.test(
+      searchText
+    ) || /কে\s*(?:যোগ|পরিবর্তন|আপডেট|মুছ|বদল)|পরিবর্তন|কার্যকলাপ|লগ|इतिहास|किसने|बदला|अपडेट|गतिविधि|लॉग/u.test(searchText);
+  const securityIntent = query.wantsSecurity || /\b(?:security|failed login|pin|hack|intruder|attempts?)\b/i.test(searchText);
+  const conflictIntent = query.wantsConflicts || /\b(?:conflict|offline|sync|rejected bill)\b/i.test(searchText);
+  const analyticsIntent =
+    /\b(?:profit|margin|loss|revenue|sales?|turnover|chart|graph|trend|analytics|dashboard|report|summary|performance|today|yesterday|compare|overview|top|best|worst|30\s*days?|week|month|year)\b/i.test(
+      searchText
+    ) || /লাভ|মুনাফা|রাজস্ব|বিক্রি|আয়|আয়|রিপোর্ট|চার্ট|বিশ্লেষণ|আজকের|গতকাল|মাস|সপ্তাহ|लाभ|मुनाफ़ा|राजस्व|बिक्री|आय|रिपोर्ट|चार्ट|विश्लेषण|आज|कल|महीने|सप्ताह/u.test(searchText);
+  const needsAnalytics = analyticsIntent || query.wantsUdhar;
+  const needsBills = billsIntent || needsAnalytics;
+  const needsExpenses = expensesIntent || needsAnalytics;
+  const needsHistory =
+    query.wantsBills ||
+    query.wantsUdhar ||
+    query.wantsActivity ||
+    query.wantsExpenses ||
+    query.wantsSecurity ||
+    query.wantsConflicts ||
+    securityIntent ||
+    conflictIntent ||
+    activityIntent ||
+    /\b(?:history|historical|last|latest|recent|yesterday|ago|who\s+(?:sold|made|changed|modified|updated|added|deleted))\b/i.test(
+      searchText
+    );
+  const needsCatalog =
+    catalogIntent ||
+    hasIndicScript ||
+    (needsAnalytics && /\b(?:top|best|worst)\b/i.test(searchText));
+  const needsStaff = staffIntent || activityIntent;
+  const needsStoreData =
+    needsCatalog ||
+    needsBills ||
+    needsExpenses ||
+    needsStaff ||
+    activityIntent ||
+    securityIntent ||
+    conflictIntent ||
+    needsAnalytics ||
+    needsHistory;
+
+  return {
+    needsCatalog,
+    needsBills,
+    needsExpenses,
+    needsStaff,
+    needsActivity: activityIntent,
+    needsSecurity: securityIntent,
+    needsConflicts: conflictIntent,
+    needsAnalytics,
+    needsHistory,
+    needsStoreData,
+  };
+}
+
 const MS_PER_DAY = 86_400_000;
 
 function round2(n: number): number {
@@ -1051,6 +1192,29 @@ export function searchStoreHistoryForAdmin(params: {
   const targetMonthIndex = promptOnlyQuery.targetMonthIndex ?? query.targetMonthIndex;
   const targetDayOfMonth = promptOnlyQuery.targetDayOfMonth ?? query.targetDayOfMonth;
 
+  const hasHistoryIntent =
+    query.wantsBills ||
+    query.wantsUdhar ||
+    query.wantsActivity ||
+    query.wantsExpenses ||
+    query.wantsSecurity ||
+    query.wantsConflicts ||
+    targetDaysAgo !== undefined ||
+    windowDays !== undefined ||
+    targetAmount !== undefined ||
+    (targetMonthIndex !== undefined && targetDayOfMonth !== undefined);
+  if (!hasHistoryIntent) {
+    return {
+      querySummary: "no historical lookup requested",
+      matchedBills: [],
+      matchedUdhar: [],
+      matchedActivityLogs: [],
+      matchedExpenses: [],
+      matchedSecurityAlerts: [],
+      matchedSyncConflicts: [],
+    };
+  }
+
   const scoreTimestamp = (ts: number): number => {
     if (!ts) return 0;
     const daysAgo = computeDaysAgo(ts, todayStartMs);
@@ -1377,7 +1541,9 @@ export function searchStoreHistoryForAdmin(params: {
 export function buildRoleAwareStoreContext(input: RoleAwareContextInput) {
   const nowMs = input.nowMs ?? Date.now();
   const todayStartMs = startOfLocalDayMs(nowMs);
-  const savedBuyPrices = resolveSavedBuyPrices(input.savedBuyPrices);
+  const hasPrompt = Boolean(String(input.prompt || "").trim());
+  const intent = classifyStoreContextIntent(input.prompt || "", input.history || []);
+  const savedBuyPrices = intent.needsStoreData ? resolveSavedBuyPrices(input.savedBuyPrices) : {};
 
   // Fail-closed: only explicitly verified permanent Admins/SuperAdmins receive admin visibility
   const isAdmin = Boolean(input.currentUser?.isAdmin || input.currentUser?.isSuperAdmin);
@@ -1407,6 +1573,47 @@ export function buildRoleAwareStoreContext(input: RoleAwareContextInput) {
   const products = Array.isArray(input.products) ? input.products : [];
   const bills = Array.isArray(input.bills) ? input.bills : [];
 
+  if (hasPrompt && !intent.needsStoreData) {
+    return {
+      accessLevel: isAdmin ? ("admin" as const) : ("staff" as const),
+      products: [],
+      recentBills: [],
+      otherCosts: [],
+      accounts: [],
+      activityLogs: [],
+      securityAlerts: [],
+      syncConflicts: [],
+      totalRevenueToday: 0,
+      billsCountToday: 0,
+      currentUser,
+    };
+  }
+
+  if (!hasPrompt) {
+    const compactProducts = products.slice(0, isAdmin ? 150 : 120).map((p) => ({
+      id: String(p?.id || ""),
+      name: String(p?.name || ""),
+      price: Math.max(0, Number(p?.price) || 0),
+      ...(isAdmin ? { costPrice: Math.max(0, Number(p?.costPrice) || 0) } : {}),
+      stock: Math.max(0, Number(p?.stock) || 0),
+      category: normalizeCategory(p?.category, p?.name),
+      ...(isAdmin ? { soldCount: Math.max(0, Number(p?.soldCount) || 0) } : {}),
+    }));
+    return {
+      accessLevel: isAdmin ? ("admin" as const) : ("staff" as const),
+      products: compactProducts,
+      recentBills: [],
+      otherCosts: [],
+      accounts: isAdmin ? (input.accounts || []).slice(0, 30) : [],
+      activityLogs: [],
+      securityAlerts: [],
+      syncConflicts: [],
+      totalRevenueToday: 0,
+      billsCountToday: 0,
+      currentUser,
+    };
+  }
+
   if (!isAdmin) {
     // STRICT STAFF / NORMAL USER SCOPE:
     // - Selling catalog only (NO costPrice, NO batches, NO profit)
@@ -1414,7 +1621,7 @@ export function buildRoleAwareStoreContext(input: RoleAwareContextInput) {
     const userUid = currentUser.uid.trim();
     const userEmail = currentUser.email.trim().toLowerCase();
 
-    const staffProducts = products.slice(0, 120).map((p) => ({
+    const staffProducts = (intent.needsCatalog || !hasPrompt ? products.slice(0, 120) : []).map((p) => ({
       id: String(p?.id || ""),
       name: String(p?.name || ""),
       price: Math.max(0, Number(p?.price) || 0),
@@ -1422,7 +1629,7 @@ export function buildRoleAwareStoreContext(input: RoleAwareContextInput) {
       category: normalizeCategory(p?.category, p?.name),
     }));
 
-    const ownTodayBills = bills
+    const ownTodayBills = (intent.needsBills || !hasPrompt ? bills : [])
       .filter((b) => {
         if (!b || typeof b !== "object") return false;
         const ts = toTimestamp(b.date ?? b.timestamp ?? b.createdAt);
@@ -1462,30 +1669,34 @@ export function buildRoleAwareStoreContext(input: RoleAwareContextInput) {
 
   // FULL ADMINISTRATOR SCOPE:
   const { resolveActor } = resolveAccountLookup(input.accounts || []);
-  const analytics = computeAdminStoreAnalytics({
-    products,
-    bills,
-    otherCosts: input.otherCosts || [],
-    accounts: input.accounts || [],
-    nowMs,
-    savedBuyPrices,
-  });
+  const analytics = intent.needsAnalytics
+    ? computeAdminStoreAnalytics({
+        products,
+        bills,
+        otherCosts: input.otherCosts || [],
+        accounts: input.accounts || [],
+        nowMs,
+        savedBuyPrices,
+      })
+    : undefined;
 
-  const queryMatches = searchStoreHistoryForAdmin({
-    prompt: input.prompt || "",
-    history: input.history || [],
-    products,
-    bills,
-    otherCosts: input.otherCosts || [],
-    accounts: input.accounts || [],
-    activityLogs: input.activityLogs || [],
-    securityAlerts: input.securityAlerts || [],
-    syncConflicts: input.syncConflicts || [],
-    nowMs,
-    savedBuyPrices,
-  });
+  const queryMatches = intent.needsHistory
+    ? searchStoreHistoryForAdmin({
+        prompt: input.prompt || "",
+        history: input.history || [],
+        products,
+        bills,
+        otherCosts: input.otherCosts || [],
+        accounts: input.accounts || [],
+        activityLogs: input.activityLogs || [],
+        securityAlerts: input.securityAlerts || [],
+        syncConflicts: input.syncConflicts || [],
+        nowMs,
+        savedBuyPrices,
+      })
+    : undefined;
 
-  const adminProducts = products.slice(0, 150).map((p) => {
+  const adminProducts = (intent.needsCatalog || !hasPrompt ? products.slice(0, 150) : []).map((p) => {
     const costPrice = resolveEffectiveUnitCost(p, savedBuyPrices);
     return {
       id: String(p?.id || ""),
@@ -1498,7 +1709,7 @@ export function buildRoleAwareStoreContext(input: RoleAwareContextInput) {
     };
   });
 
-  const recentBills = bills.slice(0, 20).map((b) => {
+  const recentBills = (intent.needsBills || !hasPrompt ? bills.slice(0, 20) : []).map((b) => {
     const ts = toTimestamp(b?.date ?? b?.timestamp ?? b?.createdAt);
     const breakdown = getBillUdharBreakdown(b);
     const actor = resolveActor(b);
@@ -1527,7 +1738,7 @@ export function buildRoleAwareStoreContext(input: RoleAwareContextInput) {
     };
   });
 
-  const normalizedExpenses = (input.otherCosts || []).slice(0, 30).map((c) => {
+  const normalizedExpenses = (intent.needsExpenses || !hasPrompt ? input.otherCosts || [] : []).slice(0, 30).map((c) => {
     const ts = toTimestamp(c?.date ?? c?.timestamp ?? c?.createdAt);
     const actor = resolveActor(c);
     return {
@@ -1547,7 +1758,7 @@ export function buildRoleAwareStoreContext(input: RoleAwareContextInput) {
     };
   });
 
-  const normalizedLogs = (input.activityLogs || []).slice(0, 35).map((l) => {
+  const normalizedLogs = (intent.needsActivity || !hasPrompt ? input.activityLogs || [] : []).slice(0, 35).map((l) => {
     const ts = toTimestamp(l?.timestamp ?? l?.date ?? l?.createdAt);
     const actor = resolveActor(l);
     return {
@@ -1562,7 +1773,7 @@ export function buildRoleAwareStoreContext(input: RoleAwareContextInput) {
     };
   });
 
-  const normalizedAccounts = (input.accounts || []).slice(0, 30).map((a) => ({
+  const normalizedAccounts = (intent.needsStaff || !hasPrompt ? input.accounts || [] : []).slice(0, 30).map((a) => ({
     uid: String(a?.uid || ""),
     displayName: String(a?.displayName || "User"),
     email: String(a?.email || ""),
@@ -1580,12 +1791,12 @@ export function buildRoleAwareStoreContext(input: RoleAwareContextInput) {
     otherCosts: normalizedExpenses,
     accounts: normalizedAccounts,
     activityLogs: normalizedLogs,
-    securityAlerts: queryMatches.matchedSecurityAlerts,
-    syncConflicts: queryMatches.matchedSyncConflicts,
-    totalRevenueToday: analytics.today.revenue,
-    billsCountToday: analytics.today.billsCount,
-    analytics,
-    queryMatches,
+    securityAlerts: queryMatches?.matchedSecurityAlerts || [],
+    syncConflicts: queryMatches?.matchedSyncConflicts || [],
+    totalRevenueToday: analytics?.today.revenue || 0,
+    billsCountToday: analytics?.today.billsCount || 0,
+    ...(analytics ? { analytics } : {}),
+    ...(queryMatches ? { queryMatches } : {}),
     currentUser,
   };
 }

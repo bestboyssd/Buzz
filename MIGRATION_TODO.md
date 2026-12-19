@@ -1,4 +1,4 @@
-# Handover & Architecture Guide — Buzz POS (`v1.4.6`)
+# Handover & Architecture Guide — Buzz POS (`v1.4.7`)
 
 > [!WARNING]
 > ### 🛑 CRITICAL AGENT RULES — READ FIRST
@@ -13,7 +13,7 @@
 >      1. Pull latest changes from the GitHub repo (`git pull origin main`).
 >      2. Build web assets (`npm run build`) and sync Capacitor (`npx cap sync android`).
 >      3. Build the Android APK (`cd android && ./gradlew assembleDebug` or release build).
->      4. Upload/publish the APK to GitHub Releases under tag `vX.Y.Z` (matching the version in `package.json` / `metadata.json`, e.g., `v1.4.6`) with only the `Buzz-vX.Y.Z.apk` asset (do not upload generic `Buzz.apk` and never upload any experimental `Buzz-Exp` APK).
+>      4. Upload/publish the APK to GitHub Releases under tag `vX.Y.Z` (matching the version in `package.json` / `metadata.json`, e.g., `v1.4.7`) with only the `Buzz-vX.Y.Z.apk` asset (do not upload generic `Buzz.apk` and never upload any experimental `Buzz-Exp` APK).
 >    * When the user says **`update`**:
 >      1. Verify you are on `main` and **no experimental files** (`exp/security`, `buzz-exp`, `buzz-ai-exp`, `.firebaserc`, `android/app/google-services.json`, `.gravitas/`) are included.
 >      2. Stage only the production-ready changed files (`git add <files>`), commit with a clear message (`git commit -m "..."`), and push to `origin/main` (`git push origin main`).
@@ -21,14 +21,14 @@
 > ---
 >
 > > [!IMPORTANT]
-> > ### ✅ COMPLETED IN `v1.4.6` — GOOGLE A2UI INTERACTIVE CARDS & ZERO-ASSUMPTION BUZZ AI
-> > * **Completed (`[x]`)**: Integrated Google A2UI (`@a2ui/react`, `@a2ui/web_core` v0.9) into Buzz AI with minimal 1-card-at-a-time, max-3-option picker cards (including `Custom` inputs for price `₹`, stock `units`, and freeform text + Enter-to-confirm + right-aligned hints), autonomous AI compact card authoring (`sendTemplate` / `customMode`), and zero-assumption interception (`interceptAssumedProductAction`) so Buzz AI never guesses missing price, stock, or category.
+> > ### ✅ COMPLETED IN `v1.4.7` — BUZZ AI LATENCY, CODE-SPLITTING, STREAMING & A2UI HARDENING
+> > * **Completed (`[x]`)**: Deployed `buzz-ai` v1.4.7 with read-only fast-path intent routing (`resolveWorkerPromptIntent`), mid-stream read watchdogs + `replaceChunk` recovery, client route/AI/`recharts` code-splitting (`edgeConfig.ts`, `BuzzChartCanvas.tsx`, cutting startup bundle from `3,682 kB` to `1,682 kB`), `React.memo` + `requestAnimationFrame` chunk batching, client/Worker hedge deduplication (`resolveClientStreamHedgeStrategy`), two-step A2UI stock-picker fail-closed Admin RBAC (`a2uiProtocol.ts`), and `v1.4.5` `Send Notification` UI parity.
 > > * **Experimental Isolation Reminder**: Local `exp/security` (`Buzz Exp`, `com.smartrooti.billing.exp`, `buzz-exp`, `buzz-ai-exp`) remains local-only on the owner's phone. Keep all work scoped cleanly on `main` using `buzz-8521` / `tidy-byte-g5xj8` / `https://buzz-ai.dassusuman2009.workers.dev`.
-> 7. **🚀 MANDATORY ANTIGRAVITY CLOUDFLARE SERVER & APK DEPLOYMENT DIRECTIVE (`v1.4.6`)** — *See `/ANTIGRAVITY_PROMPT.md` for the ready-to-paste Antigravity deployment checklist*:
->    * [ ] **Redeploy `cloudflare-worker/buzz-ai.mjs` (`v1.4.6`) to Cloudflare (`https://buzz-ai.dassusuman2009.workers.dev`, Account `004b1e645593363772bd49517a72bd63`)**:
->      * Includes **Autonomous Compact A2UI Cards & Zero-Assumption Buzz AI (`v1.4.6`)**:
+> 7. **✅ COMPLETED ANTIGRAVITY CLOUDFLARE SERVER & v1.4.7 SYNC (`v1.4.7`)** — *See `/ANTIGRAVITY_PROMPT.md` for reference checklist*:
+>    * [x] **Deployed `cloudflare-worker/buzz-ai.mjs` (`v1.4.7`) to Cloudflare (`https://buzz-ai.dassusuman2009.workers.dev`, Account `004b1e645593363772bd49517a72bd63`)**:
+>      * Includes **Live Store Snapshot Caching, Self-Healed A2UI Cards & `v1.4.7` Version Sync**, plus **Autonomous Compact A2UI Cards & Zero-Assumption Buzz AI (`v1.4.6`)**:
 >        * Teaches the compact 1-card, max-3-option `a2ui` picker grammar (`kicker`, `title`, `subtitle`, `options` with optional `hint`, `customMode`, `sendTemplate`) on every turn so Buzz AI can create interactive cards for product suggestions, price/stock/category pickers, or any follow-up choice while forbidding silent assumptions on missing fields.
->        * Extracts both standard A2UI v0.9 JSONL and compact card objects cleanly in `extractA2uiFromTextWorker`, and updates Worker `/api/health` and system prompt version awareness to **`v1.4.6`**.
+>        * Extracts both standard A2UI v0.9 JSONL and compact card objects cleanly in `extractA2uiFromTextWorker`, and updates Worker `/api/health` and system prompt version awareness to **`v1.4.7`**.
 >      * Includes **Video Attachment Processing & AI Queue Dispatch Fixes (`v1.4.5`)**:
 >        * Supports video inline parts & keyframe snapshots (`extractImageInlineParts`), recent attachment history forwarding, uniform/black canvas detection in `mediaAndSpeechUtils.ts` & `AdminAIAssistant.tsx`, and prevents auto-dispatching queued AI messages while generating or preparing attachments.
 >      * Includes **Partial Payment & Udhar Split Ledger, Udhar Category Alignment & 12:00 AM IST Digest Accuracy (`v1.4.4`)**:
@@ -44,9 +44,9 @@
 >        * Compacted `buildStoreSystemPrompt` by ~75% using intent-scoped sections and explicit **Creator & Developer Awareness (`Susuman Das, email: dassusuman2009@gmail.com`)** and **App Version Awareness (`v1.4.4`)**.
 >      * Includes **Frozen Item Low-Stock Threshold (`<= 50` for Frozen items only)**, **Per-Account Cross-Device Event Acknowledgment (`POST /api/events/ack`)**, **Cross-Device Edge AI Chat History Sync (`GET/POST /api/chat/history`)**, and `collectBatchExpiryEvents()`.
 >      * Continues using **ONLY `gemini-3.5-flash-lite`** for `/api/gemini/chat`, `/api/gemini/chat-stream`, `/api/gemini/transcribe`, and `/api/gemini/analyze-media`, and **`gemini-3.8-flash-lite-tts`** (`"Kore"` voice) for `/api/gemini/tts`.
->    * [ ] **Build Native Android APK (`Buzz-v1.4.6.apk`) & Publish to GitHub Release `v1.4.6`**:
->      * Includes **Buzz AI Interactive A2UI Quick-Pick Cards & Zero-Assumption Safeguards (`v1.4.6`)** (`src/lib/a2uiProtocol.ts`, `src/components/ai/a2uiCatalog.tsx`, `src/components/ai/BuzzA2uiMessageSurface.tsx`, `src/components/AdminAIAssistant.tsx`, `src/lib/aiActionParser.ts`, `cloudflare-worker/buzz-ai.mjs`, `server.ts` — minimal 1-card-at-a-time, max-3-option picker cards with right-aligned option hints, `₹` / `units` / text `Custom` inputs, Enter-to-confirm, autonomous AI compact card authoring via `sendTemplate`, and `interceptAssumedProductAction` to prevent silent assumptions on missing price/stock/category), plus all `v1.4.5` video/media fixes and `v1.4.4` Partial Udhar, Z-Report, and SplashScreen updates.
->      * Run `npx tsx --test --test-force-exit src/lib/*.test.ts`, `npm run build`, `npx cap sync android`, `node scripts/patch-capacitor-android.mjs`, `cd android && ./gradlew assembleDebug` (or `assembleRelease`), and upload `Buzz-v1.4.6.apk` to GitHub Release `v1.4.6`.
+>    * [x] **Built Native Android APK (`Buzz-v1.4.7.apk`) locally (GitHub Releases upload skipped unless explicitly requested)**:
+>      * Includes **Live Store Snapshot Caching & A2UI Refinement (`v1.4.7`)** plus **Buzz AI Interactive A2UI Quick-Pick Cards & Zero-Assumption Safeguards (`v1.4.6`)** (`src/lib/a2uiProtocol.ts`, `src/components/ai/a2uiCatalog.tsx`, `src/components/ai/BuzzA2uiMessageSurface.tsx`, `src/components/AdminAIAssistant.tsx`, `src/lib/aiActionParser.ts`, `cloudflare-worker/buzz-ai.mjs`, `server.ts` — minimal 1-card-at-a-time, max-3-option picker cards with right-aligned option hints, `₹` / `units` / text `Custom` inputs, Enter-to-confirm, autonomous AI compact card authoring via `sendTemplate`, and `interceptAssumedProductAction` to prevent silent assumptions on missing price/stock/category), plus all `v1.4.5` video/media fixes and `v1.4.4` Partial Udhar, Z-Report, and SplashScreen updates.
+>      * Run `npx tsx --test --test-force-exit src/lib/*.test.ts`, `npm run build`, `npx cap sync android`, `node scripts/patch-capacitor-android.mjs`, `cd android && ./gradlew assembleDebug` (or `assembleRelease`), and upload `Buzz-v1.4.7.apk` to GitHub Release `v1.4.7`.
 > 8. **✅ NOTIFICATION SYSTEM AUDIT & FIXES COMPLETED (`v1.4.1`)**:
 >    * [x] **Native Android Background Single-Owner Lock & Hidden WebView Guard (`BuzzNotificationWorker.java`, `MainActivity.java`, `cloudflareEvents.ts`, `utils.ts`, `main.tsx`)**:
 >      * Fixed a bug where `MainActivity.onPause()` calling `resumeTimers()` kept the WebView WebSocket alive while backgrounded (`document.visibilityState !== "visible"`), causing `handleIncomingCloudflareEvent` and `showLocalNotification` to advance `last_cf_cursor` and mark alerts handled in `BuzzNativeAlertPrefs` before returning early on `Capacitor.isNativePlatform()`, silently swallowing background Android notifications.
@@ -81,15 +81,15 @@
 ---
 
 ## 📱 1. Application Overview & Tech Stack
-* **App Name**: Buzz (`Buzz - v1.4.6`)
+* **App Name**: Buzz (`Buzz - v1.4.7`)
 * **Android Package / Namespace**: `com.smartrooti.billing`
-* **Version**: `1.4.6` (`versionCode 146`, `versionName "1.4.6"`) synchronized across:
-  * `package.json` (`"version": "1.4.6"`)
-  * `metadata.json` (`"name": "Buzz - v1.4.6"`)
-  * `index.html` (`<title>Buzz - v1.4.6</title>`)
-  * `android/app/build.gradle` (`versionCode 146`, `versionName "1.4.6"`)
-  * `cloudflare-worker/buzz-ai.mjs` (`version: "1.4.6"`)
-  * `src/lib/versionCheck.ts` (`getInitialBundledVersion()` resolves the highest semver between `package.json` and `metadata.json`, returning `"1.4.6"`)
+* **Version**: `1.4.7` (`versionCode 147`, `versionName "1.4.7"`) synchronized across:
+  * `package.json` (`"version": "1.4.7"`)
+  * `metadata.json` (`"name": "Buzz - v1.4.7"`)
+  * `index.html` (`<title>Buzz - v1.4.7</title>`)
+  * `android/app/build.gradle` (`versionCode 147`, `versionName "1.4.7"`)
+  * `cloudflare-worker/buzz-ai.mjs` (`version: "1.4.7"`)
+  * `src/lib/versionCheck.ts` (`getInitialBundledVersion()` resolves the highest semver between `package.json` and `metadata.json`, returning `"1.4.7"`)
   * `src/pages/Settings.tsx` (`getAppVersion()` resolves via `versionCheck.ts` / `package.json`)
 * **Core Tech Stack**:
   * **Frontend**: React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + `motion/react` + `lucide-react` + `recharts`.
